@@ -202,14 +202,54 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
         new Set(['.html', '.xml', '.txt', '.webmanifest', '.svg', '_headers']),
       ),
       ...walkTextFiles(path.join(REPO_ROOT, 'docs'), new Set(['.md'])),
+      ...walkTextFiles(path.join(REPO_ROOT, '.agents'), new Set(['.md', '.mjs', '.js'])),
     ];
 
+    const siblingRepoDir = 'krista' + '-game';
     for (const filePath of filesToCheck) {
       const content = fs.readFileSync(filePath, 'utf8');
       for (const prefix of forbiddenPrefixes) {
         expect(
           content.includes(prefix),
           `Found non-portable machine path "${prefix}" in ${path.relative(REPO_ROOT, filePath)}`,
+        ).toBe(false);
+      }
+      if (path.basename(filePath) !== 'AGENTS.md') {
+        expect(
+          content.includes(siblingRepoDir),
+          `Found external sibling repo path "${siblingRepoDir}" in ${path.relative(REPO_ROOT, filePath)}`,
+        ).toBe(false);
+      }
+    }
+  });
+
+  it('enforces workspace/scratch boundary rules and zero hardcoded OS temp paths in automation scripts', () => {
+    const agentsMd = fs.readFileSync(path.join(REPO_ROOT, 'AGENTS.md'), 'utf8');
+    expect(agentsMd).toContain('<appDataDir>/brain/<conversation-id>/scratch/');
+    expect(agentsMd).toContain('TMPDIR=<appDataDir>/brain/<conversation-id>/scratch');
+    expect(agentsMd).toContain('/' + 'tmp');
+    expect(agentsMd).toContain('/var/' + 'tmp');
+    expect(agentsMd).toContain('/var/' + 'folders');
+    expect(agentsMd).toContain('ShredBlocks');
+
+    const forbiddenTempDirs = [
+      '/' + 'tmp/',
+      '/private/' + 'tmp',
+      '/var/' + 'tmp',
+      '/var/' + 'folders',
+    ];
+    const automationScripts = [
+      ...walkTextFiles(path.join(REPO_ROOT, 'scripts'), new Set(['.ts'])),
+      ...walkTextFiles(path.join(REPO_ROOT, '.agents'), new Set(['.mjs', '.js'])),
+    ];
+    expect(automationScripts.length).toBeGreaterThan(0);
+
+    for (const scriptPath of automationScripts) {
+      const content = fs.readFileSync(scriptPath, 'utf8');
+      for (const dir of forbiddenTempDirs) {
+        expect(
+          content.includes(dir),
+          `Found hardcoded OS temp path "${dir}" in ${path.relative(REPO_ROOT, scriptPath)}`,
         ).toBe(false);
       }
     }

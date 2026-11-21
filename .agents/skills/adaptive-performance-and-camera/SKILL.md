@@ -87,7 +87,7 @@ npm run lint && npx vitest run --coverage
 ```
 For visual HUD, DPR, layout, and headless frame-time/idle-lock verification against built WebGPU assets:
 ```bash
-npm run build && npm run probe:ui -- --out-dir /path/to/out
-npm run probe:perf -- --out /path/to/perf-report.json
+npm run build && npm run probe:ui -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
+npm run probe:perf -- --out <appDataDir>/brain/<conversation-id>/scratch/perf-report.json
 ```
 Confirm all tests in `usePerformanceAdaptation.test.ts`, `FractalCanvas.test.tsx`, `DebugPanel.test.tsx`, `fractals.test.ts`, `screenshot.test.ts`, `harness.test.ts`, and `App.test.tsx` (plus DPR helper tests) pass.

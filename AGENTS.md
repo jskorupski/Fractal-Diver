@@ -67,21 +67,30 @@ This file defines repository conventions, architectural invariants, and verifica
 
 ---
 
-## 4. Development & Verification Commands
+## 4. Workspace & Scratch Directory Boundary (Zero External Reads)
+
+- **Auto-Approved Scope Only**: All `read_file`, `write_file`, `edit_file`, `list_dir`, `grep_search`, and `find_by_name` calls — and every temporary script, screenshot, Chrome profile, or report the agent inspects — **must** stay strictly inside either the repository workspace root or `<appDataDir>/brain/<conversation-id>/` (using `<appDataDir>/brain/<conversation-id>/scratch/` for temporary scripts/outputs, `<appDataDir>/brain/<conversation-id>/` for user-facing artifacts, or workspace-local gitignored `test-results/`).
+- **Never Stage or Read in `/tmp`, `/private/tmp`, `/var/tmp`, or `/var/folders`**: Even though child processes in `run_command` can touch OS temp directories, native file tools (`read_file`, `list_dir`, `grep_search`, `find_by_name`) require manual user approval outside the workspace and `<appDataDir>/brain/<conversation-id>/`. Never write temporary files to `/tmp` or `/var/tmp`, and never call `read_file` on `/tmp`, `/private/tmp`, `/var/tmp`, or `/var/folders`.
+- **Route `os.tmpdir()` CLIs (`modern-web-guidance`, etc.) into `scratch/`**: CLIs such as `npx -y modern-web-guidance@latest retrieve "<id>"` write `> 9.5 KB` overflow files to Node's `os.tmpdir()` (`$TMPDIR` -> `/var/folders/.../T/` on macOS). Ensure `<appDataDir>/brain/<conversation-id>/scratch` exists first (`mkdir -p` in sandbox) and pass `TMPDIR=<appDataDir>/brain/<conversation-id>/scratch` (using the literal path, no `$VAR` shell expansion or `env` wrapper) when invoking any CLI that writes temp output for `read_file`, so overflow files land directly inside `scratch/` with zero external read prompts.
+- **Self-Contained Repository — Never Read Sibling Projects (`ShredBlocks` / `krista-game`, etc.)**: Fractal Diver's Playwright WebGPU visual/perf harness (`scripts/`), icon/OG generator (`scripts/generate-icons.ts`), SEO/bundle suite (`src/seo.test.ts`), and silent offline PWA (`public/sw.js`, `src/utils/pwa.ts`, `vite.config.ts`) are 100% self-contained here. Never read, list, grep, or copy from sibling repositories (such as `ShredBlocks` / `krista-game` or `personal-site`) — even when mentioned conversationally for contrast — unless the user explicitly asks to inspect or modify that external directory in the current turn.
+
+---
+
+## 5. Development & Verification Commands
 
 - `npm run lint` — TypeScript check (`tsc --noEmit`).
 - `npm test` — Run all Vitest unit and WGSL CPU shader tests (`vitest run`).
 - `npx vitest run --coverage` — Run unit tests with V8 coverage report.
 - `npm run dev` — Start local Vite dev server (`0.0.0.0:3000`; note WebGPU requires `localhost` or HTTPS).
 - `npm run build` / `npm run preview` / `npm run deploy` — Production bundle and Cloudflare Workers SPA deployment.
-- `npm run probe:ui -- --out-dir <dir>` — Run headless Chrome Metal WebGPU visual probe, blackout check, contact sheet, & layout audit against fresh `dist/` (requires `npm run build` first).
-- `npm run probe:catalog -- --out-dir <dir>` — Probe default views of all registered fractals (`catalog`) on desktop against fresh `dist/`.
-- `npm run probe:perf -- --out <file> [--baseline <file>]` — Measure `dist/` JS/CSS bundle byte totals, 0-RAF idle sleep, interactive orbit+zoom frame-time p50/p95 & FPS, and optional baseline comparison against fresh `dist/`.
-- `npm run generate:icons -- --out-dir <dir>` — Regenerate favicons, PWA icons, and `public/og-image.jpg` (from `scripts/assets/og-hero-source.jpg`, or pass `--capture-live-og` against fresh `dist/`).
+- `npm run probe:ui -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe` — Run headless Chrome Metal WebGPU visual probe, blackout check, contact sheet, & layout audit against fresh `dist/` (requires `npm run build` first; omitting `--out-dir` defaults to gitignored `test-results/ui-probe`).
+- `npm run probe:catalog -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/catalog-probe` — Probe default views of all registered fractals (`catalog`) on desktop against fresh `dist/`.
+- `npm run probe:perf -- --out <appDataDir>/brain/<conversation-id>/scratch/perf-report.json [--baseline <file>]` — Measure `dist/` JS/CSS bundle byte totals, 0-RAF idle sleep, interactive orbit+zoom frame-time p50/p95 & FPS, and optional baseline comparison against fresh `dist/` (omitting `--out` defaults to gitignored `test-results/perf-probe/perf-report.json`).
+- `npm run generate:icons -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/icons` — Regenerate favicons, PWA icons, and `public/og-image.jpg` (from `scripts/assets/og-hero-source.jpg`, or pass `--capture-live-og` against fresh `dist/`; omitting `--out-dir` defaults to gitignored `test-results/icons`).
 
 ---
 
-## 5. Architecture Docs & Specialized Workspace Skills
+## 6. Architecture Docs & Specialized Workspace Skills
 
 - **System Architecture & Math Overview**: [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
 - **Workspace Skills** (under `.agents/skills/`, loaded on demand):

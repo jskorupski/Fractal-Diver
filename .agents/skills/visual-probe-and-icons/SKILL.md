@@ -14,6 +14,7 @@ Use this skill when inspecting live UI geometry across mobile/desktop viewports,
 - **Dependencies**: `@playwright/test` and `tsx` (installed as devDependencies in `package.json`).
 - **System Chrome (`channel: 'chrome'`)**: Headless Chrome on macOS uses `--use-angle=metal`, `--enable-gpu-rasterization`, `--ignore-gpu-blocklist`, and `--enable-unsafe-webgpu` (falls back to bundled Chromium if system Chrome is unavailable).
 - **Sandbox Execution**: Chromium child-process sandboxing and local `vite preview` TCP loopback binding (`127.0.0.1`) require running Chromium/Playwright scripts with **`BypassSandbox: true`** as standalone commands (never chained with `npm run build` in the same shell call — run `npm run build` first with `BypassSandbox: false`).
+- **Output Directory Scope**: Always direct `--out-dir` / `--out` paths that will be inspected with `read_file` to `<appDataDir>/brain/<conversation-id>/scratch/...` (or `<appDataDir>/brain/<conversation-id>/...` when embedding in an artifact, or omit `--out-dir` / `--out` to use gitignored `test-results/...`). Never write or read temporary probe outputs in `/tmp`, `/var/tmp`, or `/var/folders`.
 
 ---
 
@@ -36,19 +37,19 @@ Always build `dist/` first (`npm run build`), because `startPreviewServer()` che
 
 ```bash
 # Default scenes (default, mandelbox, parameters, slicer) on mobile + desktop
-npm run probe:ui -- --out-dir /path/to/output
+npm run probe:ui -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
 
 # Probe every registered fractal default view dynamically (0..N)
-npm run probe:catalog -- --out-dir /path/to/output
+npm run probe:catalog -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/catalog-probe
 
 # Ad-hoc camera/parameter/panel check for a new fractal or UI control
-npm run probe:ui -- --view-json '{"fractalType":4,"zoom":0.27,"offset":[-3.0,0.08,2.3]}' --panels params --viewports desktop --out-dir /path/to/output
+npm run probe:ui -- --view-json '{"fractalType":4,"zoom":0.27,"offset":[-3.0,0.08,2.3]}' --panels params --viewports desktop --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
 
 # Full preset matrix across all scenes and viewports
-npm run probe:ui -- --scene catalog,parameters,slicer,debug,select-open --viewports all --out-dir /path/to/output
+npm run probe:ui -- --scene catalog,parameters,slicer,debug,select-open --viewports all --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
 
 # Bundle byte audit, 0-RAF idle sleep, and 60-frame orbit+zoom performance benchmark
-npm run probe:perf -- --out /path/to/perf-report.json
+npm run probe:perf -- --out <appDataDir>/brain/<conversation-id>/scratch/perf-report.json
 ```
 
 The harness (`scripts/lib/agent-harness.ts`) and `scripts/ui-probe.ts` automatically:
@@ -65,9 +66,9 @@ The harness (`scripts/lib/agent-harness.ts`) and `scripts/ui-probe.ts` automatic
 Generates the complete asset suite in `public/` from `scripts/assets/logo.svg` + `scripts/assets/og-hero-source.jpg` (or live WebGPU capture via `--capture-live-og`):
 
 ```bash
-npm run generate:icons -- --out-dir /path/to/preview-sheet
-npm run generate:icons -- --og-source /path/to/hero.jpg --out-dir /path/to/preview-sheet
-npm run generate:icons -- --capture-live-og --out-dir /path/to/preview-sheet
+npm run generate:icons -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/icons
+npm run generate:icons -- --og-source <appDataDir>/brain/<conversation-id>/scratch/hero.jpg --out-dir <appDataDir>/brain/<conversation-id>/scratch/icons
+npm run generate:icons -- --capture-live-og --out-dir <appDataDir>/brain/<conversation-id>/scratch/icons
 ```
 
 Outputs in `public/`:

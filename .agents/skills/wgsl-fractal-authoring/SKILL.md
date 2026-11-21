@@ -77,7 +77,7 @@ After editing [`src/shaders/fractalEngine.ts`](../../../src/shaders/fractalEngin
    ```
 3. **Headless WebGPU Visual Catalog Verification**:
    ```bash
-   npm run build && npm run probe:catalog -- --out-dir /path/to/out
+   npm run build && npm run probe:catalog -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/catalog-probe
    ```
    Inspect `probe-contact-sheet.png` to confirm every fractal renders cleanly with no WebGPU blackouts (`lit` non-black ratio) or runtime errors.
 Confirm `probe-raymarch.mjs` exits `0` with no `NaN`/`Infinity`/unexpected blackouts and all Vitest suites pass.

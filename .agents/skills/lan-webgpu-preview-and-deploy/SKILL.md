@@ -29,13 +29,13 @@ Use the included dual HTTP + self-signed HTTPS script whenever the user asks to 
    ```
    The script automatically:
    - Detects the machine's primary IPv4 LAN interface via `os.networkInterfaces()` (never guess an IP).
-   - Generates an ephemeral 1-day self-signed TLS cert in `/tmp/fractal-diver-lan-{key,cert}.pem` with `subjectAltName=IP:<LAN_IP>,DNS:localhost`.
+   - Generates an ephemeral 1-day self-signed TLS cert inside gitignored `test-results/.lan-certs/` (or `--cert-dir <dir>`) with `subjectAltName=IP:<LAN_IP>,DNS:localhost`, reads the PEM key/cert into memory, and unlinks the files immediately (zero `/tmp` usage).
    - Starts Vite HTTP on `0.0.0.0:3000` and Vite HTTPS on `0.0.0.0:3443`.
 2. **Share only local LAN URLs** (never expose external tunnels):
    - Give the user `https://<detected-lan-ip>:3443/` (recommended for WebGPU) and `http://<detected-lan-ip>:3000/`.
    - Remind them to accept the browser's one-time self-signed certificate warning ("Advanced -> Proceed") and press `Cmd + R` after shader edits so Three.js recompiles `MeshBasicNodeMaterial`.
 3. **Clean Shutdown**:
-   - Terminate the background task cleanly (`manage_task` `kill`); the script's signal handler unlinks the `/tmp/fractal-diver-lan-*.pem` files automatically, or verify with `rm -f /tmp/fractal-diver-lan-key.pem /tmp/fractal-diver-lan-cert.pem` and `lsof -i :3000 -i :3443 || true`.
+   - Terminate the background task cleanly (`manage_task` `kill`); certificates were already unlinked from disk at startup, and verify ports are free with `lsof -i :3000 -i :3443 || true`.
 
 ---
 
@@ -62,9 +62,9 @@ Run these steps in order before committing or deploying:
    ```
 3. **Visual WebGPU UI, Offline PWA, Perf & Catalog Check** (`npm run probe:ui` / `npm run probe:catalog` / `npm run probe:perf` against fresh `dist/`):
    ```bash
-   npm run probe:ui -- --out-dir /path/to/out
-   npm run probe:catalog -- --out-dir /path/to/out
-   npm run probe:perf -- --out /path/to/perf-report.json
+   npm run probe:ui -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
+   npm run probe:catalog -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/catalog-probe
+   npm run probe:perf -- --out <appDataDir>/brain/<conversation-id>/scratch/perf-report.json
    ```
 4. **Local Workers preview** (optional):
    ```bash
