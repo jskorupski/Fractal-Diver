@@ -198,4 +198,33 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
       }
     }
   });
+
+  it('uses MIT license consistently across LICENSE, package.json, index.html, README, and src/', () => {
+    const licenseText = fs.readFileSync(path.join(REPO_ROOT, 'LICENSE'), 'utf8');
+    expect(licenseText).toContain('MIT License');
+    expect(licenseText).toContain('Copyright (c) 2026 James Skorupski');
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+    expect(pkg.license).toBe('MIT');
+
+    const html = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
+    const ldMatch = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/i.exec(html);
+    expect(ldMatch).not.toBeNull();
+    const schema = JSON.parse(ldMatch![1]);
+    expect(schema.license).toBe('https://opensource.org/license/mit');
+
+    const staleLicense = 'Apache' + '-2.0';
+    const filesToCheck = [
+      path.join(REPO_ROOT, 'README.md'),
+      path.join(REPO_ROOT, 'index.html'),
+      ...walkTextFiles(path.join(REPO_ROOT, 'src'), new Set(['.ts', '.tsx'])),
+    ];
+    for (const filePath of filesToCheck) {
+      const content = fs.readFileSync(filePath, 'utf8');
+      expect(
+        content.includes(staleLicense),
+        `Found stale license reference in ${path.relative(REPO_ROOT, filePath)}`,
+      ).toBe(false);
+    }
+  });
 });

@@ -1,101 +1,108 @@
-# 🌀 Fractal Diver
+# Fractal Diver
 
-<img src="public/logo.svg" alt="Fractal Diver Logo" width="256" />
+[![Fractal Diver — Real-Time 3D WebGPU Fractal Explorer](public/og-image.jpg)](https://fractal.skorupski.org)
 
-> **Dive into the infinite.** A real-time 3D fractal explorer powered by WebGPU and custom WGSL raymarching shaders.
+**[Launch Live Explorer — fractal.skorupski.org](https://fractal.skorupski.org)** · [Fractals](#six-3d-worlds) · [Controls](#controls) · [How It Works](#how-it-works) · [Local Development](#local-development) · [Architecture Docs](docs/ARCHITECTURE.md)
 
-**Live Demo:** [fractal.skorupski.org](https://fractal.skorupski.org)
+> **Dive into the infinite.** Explore and slice six real-time 3D fractals directly in your browser—no downloads or plugins required.
 
-Fractal Diver lets you fly through six classic three-dimensional fractals in real time right in your browser. Built on **WebGPU** and **Three.js Shading Language (TSL)**, it combines analytic and Iterated Function System (IFS) distance estimators with a closed-loop adaptive performance engine—maintaining fluid camera motion while you explore and progressively refining surface detail the moment you stop. Built with Gemini.
+**Fractal Diver** is an interactive WebGPU fractal explorer driven by custom WGSL raymarching shaders. It balances responsive frame rates during camera flight with crisp multi-pass refinement the moment you stop, so deep zooms remain smooth on both desktops and phones.
 
 ---
 
-**Author:** James Skorupski
+## Six 3D Worlds
 
-## ✨ Features
+| Fractal | Mathematical Family | Character & Live Parameters |
+| :--- | :--- | :--- |
+| **Mandelbulb** | Triplex power iteration (`z -> z^p + c`) | Organic bulbs and deep filigree canyons · Tunable `Power` |
+| **Menger Sponge** | Recursive orthogonal cross-channel IFS | Infinite cubic architecture and light wells · Tunable `Scale` |
+| **Julia Set** | 3D hypercomplex quadratic attractor | Sculpted spirals and flowing tendrils · Tunable `C Real` & `C Imag` |
+| **Sierpinski Tetrahedron** | Kaleidoscopic IFS (`KIFS`) | Self-similar tetrahedral crystalline lattices · Tunable `Scale` |
+| **Mandelbox** | Box-fold + spherical inversion | Interlocking vaults, columns, and nested spheres · Tunable `Scale`, `Min Radius`, `Fixed Radius` |
+| **Apollonian Gasket** | Periodic Kleinian sphere inversion | Infinite sphere-packing foam extending through 3D space · Tunable `Scale` |
 
-- **Six Real-Time 3D Fractals**:
-  - **Mandelbulb** — Triplex spherical power fractal ($z_{n+1} = z_n^p + c$) with organic canyons and bulbs.
-  - **Menger Sponge** — Recursive orthogonal cross-channel IFS with infinitely nested architectural cavities.
-  - **3D Julia Set** — Hypercomplex quadratic attractor with live-tunable real and imaginary constants.
-  - **Sierpinski Tetrahedron** — Kaleidoscopic IFS (KIFS) folded across tetrahedral symmetry planes.
-  - **Mandelbox** — Tom Lowe's box-and-sphere folding fractal combining cubic reflections with spherical inversions.
-  - **Apollonian Gasket** — Periodic Kleinian sphere-packing foam.
-- **High-Fidelity WebGPU Shading Pipeline**:
-  - **Sub-Pixel Cone Clamping**: Bounds raymarching hit thresholds and normal filter kernels by the angular footprint of a screen pixel to eliminate sub-pixel surface aliasing.
-  - **4-Tap Tetrahedral Normals**: Evaluates surface gradients in fractal space using Inigo Quilez's 4-sample tetrahedral central-difference stencil.
-  - **Hybrid Ambient Occlusion**: Blends multi-sample fractal-space distance occlusion with crevasse step-count shading.
-  - **Camera-Relative Studio Lighting & ACES Tonemapping**: Two-point key/fill lighting attached to the camera rig, Blinn-Phong ridge highlights, Fresnel rim glow, orbit-trap color palettes, and ACES filmic tonemapping.
-- **Closed-Loop Adaptive Performance & Pixel-Budget DPR**:
-  - Uses an asymmetric Exponential Moving Average (EMA) frame-time controller paired with viewport-aware device pixel ratio (DPR) scaling (up to **1.5×** interactively and **2.25×** when settled on high-DPI phones/tablets in `0.25×` quantized steps, while bounding large desktop viewports to avoid fragment overload).
-  - Targets **30 FPS** during interaction via a strict **4-tier non-destructive cascade** (**Dynamic Resolution / DPR → grazing-ray step cap → pixel-bounded surface epsilon → emergency-only iteration floor**), keeping fractal iterations locked to zoom-LOD during normal motion so 3D topology never pops.
-  - Seamlessly inherits the interactive baseline on release, progressively refines surface detail at **5 FPS**, and locks the on-demand render loop at **0% GPU** once converged.
-- **Deep-Zoom Camera Physics & No-Clip Interior Diving**:
-  - **Near-Window No-Clip Diving**: Close-up geometry right in front of the camera lens disappears through a near-clipping window while signed fractal interiors are raymarched as double-sided hollow shells with secant zero-crossing refinement—letting you dive seamlessly through outer walls into interior chambers without camera pushback or GPU stalls.
-  - Frame-rate independent quaternion SLERP rotation and damped translation.
-  - **Progressive Zoom Deceleration**: Automatically scales down zoom increments and rotation sensitivity logarithmically as magnification increases so you can navigate delicate micro-structures without overshooting.
-- **Real-Time CSG Slicer & Live Parameters**:
-  - Slice cleanly through any fractal along the **X**, **Y**, or **Z** axis using Constructive Solid Geometry (CSG) half-space subtraction to inspect internal chambers.
-  - Adjust fractal power, scale, folding radii, Julia constants, and primary/accent color tones in real time.
-- **Ultra-HD Wallpaper Export**:
-  - One-click offscreen WebGPU capture with 2× supersampling (up to 4K UHD), ACES filmic tone mapping (`SRGBColorSpace`), and high-quality bicubic downsampling.
+## Features
 
-## 🎮 Controls
+- **Seamless Interior Diving & Deep-Zoom Physics**: Signed fractals march interiors as double-sided hollow shells with a near-lens clipping window—fly straight through outer walls into hollow chambers without camera pushback, while logarithmic zoom and rotation scaling keep fine micro-details controllable.
+- **Real-Time CSG Slicer**: Slice through any fractal along the **X**, **Y**, or **Z** axis with a live offset slider using Constructive Solid Geometry (`CSG`) half-space subtraction to expose hidden cross-sections.
+- **Live Shader & Palette Studio**: Adjust geometric constants and primary/accent color palettes interactively while inspecting visual structure.
+- **Adaptive Performance & Idle Refinement**: Targets smooth **30 FPS** motion during drags and scrolls, then progressively sharpens surface edges, detail depth, and distance Ambient Occlusion when idle before locking the render loop at **0% GPU** once converged.
+- **4K Ultra-HD Wallpaper Export**: Capture settled scenes via an offscreen `WebGPURenderer` pass with up to `2×` supersampling (capped at `3840px`), `ACESFilmicToneMapping`, and high-smoothing JPEG export.
+- **Desktop, Touch & Installable PWA**: Built with responsive pointer and multi-touch gestures plus standalone app icon and Web App Manifest support.
+
+## Controls
 
 | Action | Desktop (Mouse & Keyboard) | Mobile / Touch |
 | :--- | :--- | :--- |
 | **Orbit / Rotate** | Left-click + drag | 1-finger drag |
-| **Pan Camera** | Right-click + drag (or `Shift` + Left-click + drag) | 2-finger drag |
-| **Zoom In / Out** | Scroll wheel / trackpad pinch | 2-finger pinch |
-| **Slice Interior** | Toggle **Slicer** in bottom toolbar | Toggle **Slicer** in bottom toolbar |
-| **Tune Parameters** | Click **Settings** (gear icon) | Tap **Settings** (gear icon) |
-| **Save Wallpaper** | Click **Camera** icon | Tap **Camera** icon |
+| **Pan Camera** | Right-click + drag or `Shift` + Left-click + drag | 2-finger drag |
+| **Zoom In / Out** | Scroll wheel or trackpad pinch | 2-finger pinch |
+| **Switch Fractal** | Select from bottom fractal menu | Tap bottom fractal menu |
+| **Slice Interior** | Toggle **Slicer** and pick **X / Y / Z** + offset | Tap **Slicer** and pick **X / Y / Z** + offset |
+| **Tune Parameters & Colors** | Click **Settings** (sliders icon) | Tap **Settings** (sliders icon) |
+| **Save 4K Wallpaper** | Click **Camera** icon | Tap **Camera** icon |
 | **Reset View** | Click **Reset** | Tap **Reset** icon |
+| **Telemetry & Quality Overrides** | Click **Bug** icon (top-right) for FPS / DPR / manual tuning | Tap **Bug** icon (top-right) |
 
-## 🛠️ Tech Stack & Architecture
+## Browser Requirements
 
-- **UI & State**: React 19 + TypeScript + Vite
-- **Rendering Engine**: Three.js (`WebGPURenderer` + TSL / WGSL Node Shaders) + React Three Fiber (`demand` frameloop)
-- **Styling**: Tailwind CSS v4 + Lucide Icons
-- **Testing**: Vitest + React Testing Library + V8 Coverage + Playwright (Headless WebGPU Visual Harness)
-- **Deployment**: Cloudflare Workers / Static Assets (`wrangler`)
-- **Contributor Docs**: [Architecture Guide](docs/ARCHITECTURE.md) · [Agent Workspace Rules](AGENTS.md)
+Fractal Diver requires **WebGPU** hardware acceleration:
 
-## 🚀 Getting Started
+- **Chrome / Edge 113+** (macOS, Windows, ChromeOS, Android with compatible GPU drivers)
+- **Safari 18+** (macOS Sequoia+, iOS / iPadOS 18+)
+- **Firefox** (builds with WebGPU enabled)
+
+> [!NOTE]
+> Browsers restrict `navigator.gpu` (**WebGPU**) to Secure Contexts (`https://...` or `http://localhost`). When testing a local server from another laptop or phone over Wi-Fi, serve over HTTPS—see the [LAN preview workflow](.agents/skills/lan-webgpu-preview-and-deploy/SKILL.md).
+
+## How It Works
+
+For curious engineers, here is how the rendering and adaptation loop fits together under the hood:
+
+- **Pure WGSL Raymarching Pipeline (`src/shaders/fractalEngine.ts`)**: Sub-pixel cone clamping prevents sparkling aliasing noise on razor-thin ridges, while 4-tap tetrahedral surface normals, hybrid distance + crevasse Ambient Occlusion, studio two-point lighting, and ACES filmic tonemapping run inside a single `three/tsl` `wgslFn` shader.
+- **4-Tier Non-Destructive Adaptive Controller (`src/hooks/usePerformanceAdaptation.ts`, `src/utils/dpr.ts`)**: Asymmetric Exponential Moving Average (`EMA`) frame-time control sheds load strictly in priority order (**Dynamic DPR (`0.25×` steps) → grazing-ray step cap → pixel-bounded epsilon → emergency iteration floor**) so 3D geometry never pops during normal exploration.
+- **On-Demand React Three Fiber Lifecycle (`src/components/FractalCanvas.tsx`)**: Orchestrates `React 19`, `Three.js` `WebGPURenderer`, `ResizeObserver`-backed physical pixel uniforms, exponential camera damping (`SLERP`), and `device.lost` recovery with `frameloop: 'demand'`.
+- **Zero-Drift Testing & Visual Probing**: An in-memory WGSL-to-JS Pratt-parser transpiler (`src/shaders/fractalEngine.test.ts`) executes live shaders on CPU in Vitest, paired with a Playwright headless Chrome Metal WebGPU probe (`scripts/ui-probe.ts`) for blackout and multi-viewport layout checks.
+
+See the [Architecture Guide](docs/ARCHITECTURE.md) for coordinate transforms, equations, and per-fractal calibration tables.
+
+## Local Development
 
 ### Prerequisites
 
 - **Node.js** 22+
-- A browser with **WebGPU** support (Chrome 113+, Edge 113+, Firefox Nightly, or Safari 18+).
+- A **WebGPU-capable** browser (for interactive local preview)
 
-### Installation & Local Development
+### Quick Start
 
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/jskorupski/Fractal-Diver.git
-   cd Fractal-Diver
-   ```
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-3. Start the development server:
-   ```bash
-   npm run dev
-   ```
-   Open [http://localhost:3000](http://localhost:3000) in a WebGPU-capable browser.
+```bash
+git clone https://github.com/jskorupski/Fractal-Diver.git
+cd Fractal-Diver
+npm install
+npm run dev
+```
 
-## 🧪 Scripts & Testing
+Open [`http://localhost:3000`](http://localhost:3000) in a WebGPU-capable browser.
 
-- `npm test` — Run the unit test suite via Vitest.
-- `npx vitest run --coverage` — Run unit tests with V8 code coverage report.
-- `npm run lint` — Type-check the project with TypeScript (`tsc --noEmit`).
-- `npm run build` — Build the production bundle into `dist/`.
-- `npm run preview` — Build and preview locally via Cloudflare Wrangler.
-- `npm run probe:ui -- --out-dir <dir>` — Run the Playwright headless Chrome/WebGPU UI, blackout, contact-sheet & layout audit probe against `dist/` (run `npm run build` first; supports `--scene catalog`, `--view-json`, `--panels`).
-- `npm run probe:catalog -- --out-dir <dir>` — Render and verify all registered fractals (`catalog`) on desktop against `dist/`.
-- `npm run generate:icons -- --out-dir <dir>` — Regenerate optimized SVG/ICO/PNG favicons, maskable PWA icons, and `public/og-image.jpg` (from `scripts/assets/og-hero-source.jpg`, or pass `--og-source <path>` / `--capture-live-og`).
+### Scripts
 
-## 📄 License
+| Command | Description |
+| :--- | :--- |
+| `npm run dev` | Start the Vite development server on port `3000` |
+| `npm test` | Run all Vitest unit, SEO, harness, and CPU WGSL shader tests |
+| `npx vitest run --coverage` | Run the unit test suite with V8 code coverage reporting |
+| `npm run lint` | Run strict TypeScript type checking across `src/` and `scripts/` |
+| `npm run build` | Build the production bundle into `dist/` |
+| `npm run preview` | Build and preview locally via Cloudflare Wrangler |
+| `npm run probe:ui -- --out-dir <dir>` | Capture settled headless WebGPU screenshots, blackout stats, and layout audits (`dist/` required) |
+| `npm run probe:catalog -- --out-dir <dir>` | Render and visually verify every registered fractal in one contact sheet (`dist/` required) |
+| `npm run generate:icons -- --out-dir <dir>` | Regenerate SVG/ICO/PNG favicons, PWA icons, and `public/og-image.jpg` |
+| `npm run deploy` | Build and deploy static assets to Cloudflare Workers |
 
-This project is licensed under the Apache-2.0 License.
+Contributor and coding-agent conventions are documented in [AGENTS.md](AGENTS.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## License
+
+Released under the [MIT License](LICENSE).
+
+Created by **James Skorupski**.

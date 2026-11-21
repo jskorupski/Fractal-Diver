@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: MIT
  */
 
 import { useRef, useCallback, TouchEvent as ReactTouchEvent, MouseEvent as ReactMouseEvent, useEffect } from 'react';
