@@ -18,6 +18,78 @@ import { useFractalInteraction } from './hooks/useFractalInteraction';
 import { getDprBounds } from './utils/dpr';
 import { takeWallpaperScreenshot } from './utils/screenshot';
 
+export interface FractalViewDebugUpdate {
+  fractalType?: number;
+  zoom?: number;
+  offset?: [number, number, number];
+  rotation?: [number, number, number, number];
+  rotationEuler?: [number, number, number];
+  parameters?: Partial<{
+    qualityOffset: number;
+    param1: number;
+    param2: number;
+    param3: number;
+    baseColor: string;
+    accentColor: string;
+  }>;
+  slicer?: Partial<{
+    enabled: boolean;
+    offset: number;
+    axis: number;
+  }>;
+}
+
+export interface FractalPanelsDebugUpdate {
+  paramsEnabled?: boolean;
+  slicerExpanded?: boolean;
+  debugExpanded?: boolean;
+}
+
+export interface FractalDiverDebugBridge {
+  getState: () => {
+    fractalType: number;
+    isSettledQualityLocked: boolean;
+    settleTime: number;
+    renderCount: number;
+    fps: number;
+    dpr: number;
+    viewportSize: { width: number; height: number };
+    panels: {
+      paramsEnabled: boolean;
+      slicerExpanded: boolean;
+      debugExpanded: boolean;
+    };
+    view: {
+      zoom: number;
+      offset: [number, number, number];
+      rotation: [number, number, number, number];
+      parameters: {
+        qualityOffset: number;
+        param1: number;
+        param2: number;
+        param3: number;
+        baseColor?: string;
+        accentColor?: string;
+      };
+      slicer: {
+        enabled: boolean;
+        offset: number;
+        axis: number;
+      };
+    } | null;
+  };
+  setFractalType: (type: number) => void;
+  setView: (updates: FractalViewDebugUpdate) => void;
+  setPanels: (panels: FractalPanelsDebugUpdate) => void;
+  resetView: (type?: number) => void;
+}
+
+declare global {
+  interface Window {
+    __FRACTAL_DIVER_DEBUG__?: FractalDiverDebugBridge;
+  }
+}
+
 /**
  * Main Application Component.
  * Manages the state for fractal selection, camera controls, and UI overlays.
@@ -83,7 +155,7 @@ export default function App() {
   }));
   
   // Refs for tracking state across frames without triggering re-renders
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLElement>(null);
   const settleTimeRef = useRef<number>(0);
   const renderCountRef = useRef<number>(0);
   const fpsRef = useRef<number>(0);
@@ -238,6 +310,125 @@ export default function App() {
     };
   }, [handleWheel]);
 
+  // Keep latest snapshots in refs so window.__FRACTAL_DIVER_DEBUG__ never reads stale closures
+  const fractalTypeRef = useRef(fractalType);
+  fractalTypeRef.current = fractalType;
+  const fractalViewsRef = useRef(fractalViews);
+  fractalViewsRef.current = fractalViews;
+  const isSettledQualityLockedRef = useRef(isSettledQualityLocked);
+  isSettledQualityLockedRef.current = isSettledQualityLocked;
+  const viewportSizeRef = useRef(viewportSize);
+  viewportSizeRef.current = viewportSize;
+  const panelsRef = useRef({ paramsEnabled, slicerExpanded, debugExpanded });
+  panelsRef.current = { paramsEnabled, slicerExpanded, debugExpanded };
+
+  // Expose typed headless automation & visual-probe debug bridge
+  useEffect(() => {
+    const applyFractalType = (nextType: number) => {
+      if (!FRACTAL_CONFIGS[nextType.toString()]) return;
+      fractalTypeRef.current = nextType;
+      settleTimeRef.current = 0;
+      setIsSettledQualityLocked(false);
+      setFractalType(nextType);
+    };
+
+    const bridge: FractalDiverDebugBridge = {
+      getState: () => {
+        const activeType = fractalTypeRef.current;
+        const activeView = fractalViewsRef.current[activeType];
+        return {
+          fractalType: activeType,
+          isSettledQualityLocked: isSettledQualityLockedRef.current,
+          settleTime: settleTimeRef.current,
+          renderCount: renderCountRef.current,
+          fps: fpsRef.current,
+          dpr: dprRef.current,
+          viewportSize: { ...viewportSizeRef.current },
+          panels: { ...panelsRef.current },
+          view: activeView
+            ? {
+                zoom: activeView.zoom,
+                offset: [activeView.offset.x, activeView.offset.y, activeView.offset.z],
+                rotation: [
+                  activeView.rotation.x,
+                  activeView.rotation.y,
+                  activeView.rotation.z,
+                  activeView.rotation.w
+                ],
+                parameters: { ...activeView.parameters },
+                slicer: { ...activeView.slicer }
+              }
+            : null
+        };
+      },
+      setFractalType: applyFractalType,
+      setView: (updates) => {
+        const targetType =
+          updates.fractalType !== undefined ? updates.fractalType : fractalTypeRef.current;
+        if (!FRACTAL_CONFIGS[targetType.toString()]) return;
+        if (updates.fractalType !== undefined) {
+          applyFractalType(targetType);
+        } else {
+          settleTimeRef.current = 0;
+          setIsSettledQualityLocked(false);
+        }
+        setFractalViews((prev) => {
+          const current = prev[targetType];
+          if (!current) return prev;
+          return {
+            ...prev,
+            [targetType]: {
+              ...current,
+              ...(updates.zoom !== undefined ? { zoom: updates.zoom } : {}),
+              ...(updates.offset ? { offset: new THREE.Vector3(...updates.offset) } : {}),
+              ...(updates.rotationEuler
+                ? {
+                    rotation: new THREE.Quaternion().setFromEuler(
+                      new THREE.Euler(...updates.rotationEuler)
+                    )
+                  }
+                : updates.rotation
+                  ? { rotation: new THREE.Quaternion(...updates.rotation) }
+                  : {}),
+              parameters: updates.parameters
+                ? { ...current.parameters, ...updates.parameters }
+                : current.parameters,
+              slicer: updates.slicer ? { ...current.slicer, ...updates.slicer } : current.slicer
+            }
+          };
+        });
+      },
+      setPanels: (panels) => {
+        if (panels.paramsEnabled !== undefined) setParamsEnabled(panels.paramsEnabled);
+        if (panels.slicerExpanded !== undefined) setSlicerExpanded(panels.slicerExpanded);
+        if (panels.debugExpanded !== undefined) setDebugExpanded(panels.debugExpanded);
+      },
+      resetView: (type) => {
+        const targetType = type !== undefined ? type : fractalTypeRef.current;
+        const config = FRACTAL_CONFIGS[targetType.toString()];
+        if (!config) return;
+        applyFractalType(targetType);
+        setFractalViews((prev) => ({
+          ...prev,
+          [targetType]: {
+            zoom: config.zoom,
+            offset: new THREE.Vector3(...config.offset),
+            rotation: new THREE.Quaternion().setFromEuler(config.rotation),
+            parameters: { qualityOffset: 0, ...config.parameters },
+            slicer: { ...config.slicer }
+          }
+        }));
+      }
+    };
+
+    window.__FRACTAL_DIVER_DEBUG__ = bridge;
+    return () => {
+      if (window.__FRACTAL_DIVER_DEBUG__ === bridge) {
+        delete window.__FRACTAL_DIVER_DEBUG__;
+      }
+    };
+  }, []);
+
   /**
    * Callback for frame timings from the renderer.
    * This is the "Pulse" of the application, orchestrating performance adaptation,
@@ -342,7 +533,7 @@ export default function App() {
   };
 
   return (
-    <div 
+    <main 
       className="w-full h-[100dvh] bg-black relative touch-none overflow-hidden" 
       ref={containerRef}
       data-testid="app-container"
@@ -518,6 +709,6 @@ export default function App() {
           setDraggingParam={setDraggingParam}
         />
       </div>
-    </div>
+    </main>
   );
 }

@@ -57,7 +57,7 @@ Fractal Diver lets you fly through six classic three-dimensional fractals in rea
 - **UI & State**: React 19 + TypeScript + Vite
 - **Rendering Engine**: Three.js (`WebGPURenderer` + TSL / WGSL Node Shaders) + React Three Fiber (`demand` frameloop)
 - **Styling**: Tailwind CSS v4 + Lucide Icons
-- **Testing**: Vitest + React Testing Library + V8 Coverage
+- **Testing**: Vitest + React Testing Library + V8 Coverage + Playwright (Headless WebGPU Visual Harness)
 - **Deployment**: Cloudflare Workers / Static Assets (`wrangler`)
 - **Contributor Docs**: [Architecture Guide](docs/ARCHITECTURE.md) · [Agent Workspace Rules](AGENTS.md)
 
@@ -92,6 +92,9 @@ Fractal Diver lets you fly through six classic three-dimensional fractals in rea
 - `npm run lint` — Type-check the project with TypeScript (`tsc --noEmit`).
 - `npm run build` — Build the production bundle into `dist/`.
 - `npm run preview` — Build and preview locally via Cloudflare Wrangler.
+- `npm run probe:ui -- --out-dir <dir>` — Run the Playwright headless Chrome/WebGPU UI, blackout, contact-sheet & layout audit probe against `dist/` (run `npm run build` first; supports `--scene catalog`, `--view-json`, `--panels`).
+- `npm run probe:catalog -- --out-dir <dir>` — Render and verify all registered fractals (`catalog`) on desktop against `dist/`.
+- `npm run generate:icons -- --out-dir <dir>` — Regenerate optimized SVG/ICO/PNG favicons, maskable PWA icons, and `public/og-image.jpg` (from `scripts/assets/og-hero-source.jpg`, or pass `--og-source <path>` / `--capture-live-og`).
 
 ## 📄 License
 

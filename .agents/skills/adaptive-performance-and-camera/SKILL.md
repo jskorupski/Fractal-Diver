@@ -64,6 +64,7 @@ Inside [`src/hooks/useFractalInteraction.ts`](../../../src/hooks/useFractalInter
 - **Progressive Zoom Deceleration (`getZoomDamping`) & Rotation Scaling (`getRotationScale`)**:
   - Zoom-in slows logarithmically as magnification deepens (`1 / (1 + 0.35 * max(0, log2(zoom / defaultZoom)))`), while zoom-out gets a `min(1.0, damping * 1.35)` recovery boost.
   - Camera transforms smooth inside `FractalMesh` via frame-rate independent exponential damping (`1 - Math.exp(-12 * delta)`).
+- **Camera Coordinate Mapping**: `globalPoint = (currentPoint - uniformOffset) / uniformZoom + uniformOffset`, so larger `zoom` zooms **in** (smaller zooms out) and `offset` shifts in world space (`uv.x ≈ -dot(camRight, offset) * zoom / 3.33`).
 - **Throttle**: Mouse/touch/wheel state updates are throttled at `~60 Hz` (`16ms`) with `wheelTimeoutRef` ending wheel interaction after `200ms`.
 
 ---
@@ -83,4 +84,8 @@ After any changes to performance adaptation, canvas lifecycle, camera interactio
 ```bash
 npm run lint && npx vitest run --coverage
 ```
-Confirm all tests in `usePerformanceAdaptation.test.ts`, `FractalCanvas.test.tsx`, `DebugPanel.test.tsx`, `fractals.test.ts`, `screenshot.test.ts`, and `App.test.tsx` (plus any DPR helper tests) pass.
+For visual HUD, DPR, and layout verification against built WebGPU assets:
+```bash
+npm run build && npm run probe:ui -- --out-dir /path/to/out
+```
+Confirm all tests in `usePerformanceAdaptation.test.ts`, `FractalCanvas.test.tsx`, `DebugPanel.test.tsx`, `fractals.test.ts`, `screenshot.test.ts`, `harness.test.ts`, and `App.test.tsx` (plus DPR helper tests) pass.

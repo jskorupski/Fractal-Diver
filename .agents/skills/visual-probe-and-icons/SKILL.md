@@ -1,0 +1,84 @@
+---
+name: visual-probe-and-icons
+description: Drive Fractal Diver's headless Chrome WebGPU visual verification probe (`npm run probe:ui`), regenerate optimized SVG/ICO/PNG favicons and the cropped/composed fractal Open Graph preview card (`npm run generate:icons`), and verify layout geometry and SEO metadata.
+---
+
+# Visual Probe, Icons & Social Preview Workflow
+
+Use this skill when inspecting live UI geometry across mobile/desktop viewports, capturing settled WebGPU screenshots without UI overlap errors, updating `window.__FRACTAL_DIVER_DEBUG__`, or regenerating favicons, PWA icons, and `public/og-image.jpg`.
+
+---
+
+## 1. Prerequisites & Sandbox Constraints
+
+- **Dependencies**: `@playwright/test` and `tsx` (installed as devDependencies in `package.json`).
+- **System Chrome (`channel: 'chrome'`)**: Headless Chrome on macOS uses `--use-angle=metal`, `--enable-gpu-rasterization`, `--ignore-gpu-blocklist`, and `--enable-unsafe-webgpu` (falls back to bundled Chromium if system Chrome is unavailable).
+- **Sandbox Execution**: Chromium child-process sandboxing and local `vite preview` TCP loopback binding (`127.0.0.1`) require running Chromium/Playwright scripts with **`BypassSandbox: true`** as standalone commands (never chained with `npm run build` in the same shell call — run `npm run build` first with `BypassSandbox: false`).
+
+---
+
+## 2. Programmatic Debug Bridge (`window.__FRACTAL_DIVER_DEBUG__`)
+
+Registered in `src/App.tsx` on mount and removed on unmount. Avoid clicking fragile coordinate positions when setting exact fractal views — drive state cleanly through:
+
+- `getState()`: Returns `{ fractalType, isSettledQualityLocked, settleTime, renderCount, fps, dpr, viewportSize, panels, view }`.
+- `setFractalType(type: number)`: Switches active fractal (`0`–`5`) and resets `settleTime` + quality lock.
+- `setView(updates)`: Atomically updates `fractalType`, `zoom`, `offset` (`[x, y, z]`), `rotation` or `rotationEuler` (`[x, y, z]`), `parameters`, and `slicer`.
+  - **Coordinate Reminder**: `globalPoint = (currentPoint - uniformOffset) / uniformZoom + uniformOffset` in `src/shaders/fractalEngine.ts`. Larger `zoom` zooms **in**; `offset` shifts in world space.
+- `setPanels({ paramsEnabled, slicerExpanded, debugExpanded })`: Opens or closes HUD panels programmatically.
+- `resetView(type?: number)`: Restores default `FRACTAL_CONFIGS` view for the given or current fractal.
+
+---
+
+## 3. UI & WebGPU Visual Probe (`scripts/ui-probe.ts`)
+
+Always build `dist/` first (`npm run build`), because `startPreviewServer()` checks `dist/index.html` mtime against `src/`, `public/`, `index.html`, `package.json`, and `vite.config.ts`.
+
+```bash
+# Default scenes (default, mandelbox, parameters, slicer) on mobile + desktop
+npm run probe:ui -- --out-dir /path/to/output
+
+# Probe every registered fractal default view dynamically (0..N)
+npm run probe:catalog -- --out-dir /path/to/output
+
+# Ad-hoc camera/parameter/panel check for a new fractal or UI control
+npm run probe:ui -- --view-json '{"fractalType":4,"zoom":0.27,"offset":[-3.0,0.08,2.3]}' --panels params --viewports desktop --out-dir /path/to/output
+
+# Full preset matrix across all scenes and viewports
+npm run probe:ui -- --scene catalog,parameters,slicer,debug --viewports all --out-dir /path/to/output
+```
+
+The harness (`scripts/lib/agent-harness.ts`) and `scripts/ui-probe.ts` automatically:
+1. Inject the `globalThis.__name` string shim via `context.addInitScript(...)` so `page.evaluate()` never throws `ReferenceError: __name is not defined`.
+2. Wait until `isSettledQualityLocked === true && settleTime >= 0.99` plus 3 animation frames so WebGPU exponential camera damping and settled refinement finish before capturing.
+3. Audit horizontal overflow (`scrollWidth <= innerWidth`), `<main>`/`<header>`/`<h1>` landmarks, `<canvas>` coverage, control viewport containment, panel collisions, and zero app console/page/request errors (ignoring offline GA4 tag requests).
+4. Measure center-region `nonBlackRatio` and `lumaStdDev` per screenshot (`blackout` fails strict mode when `< 2%` lit pixels) and write `<prefix>probe-contact-sheet.png` whenever `>= 2` screenshots are captured so you can visually inspect every view with a single `read_file` call.
+
+---
+
+## 4. Icon Suite & Social OG Card (`scripts/generate-icons.ts`)
+
+Generates the complete asset suite in `public/` from `public/logo.svg` + `scripts/assets/og-hero-source.jpg` (or live WebGPU capture via `--capture-live-og`):
+
+```bash
+npm run generate:icons -- --out-dir /path/to/preview-sheet
+npm run generate:icons -- --og-source /path/to/hero.jpg --out-dir /path/to/preview-sheet
+npm run generate:icons -- --capture-live-og --out-dir /path/to/preview-sheet
+```
+
+Outputs in `public/`:
+- `favicon.svg` & `icon-maskable.svg` (`< 45 KB`, cropped diamond mark with collinear `C`->`L` simplification and consecutive-fill grouping; wordmark excluded; maskable stays within W3C `80%` safe zone).
+- `favicon.ico` (3-entry multi-resolution `16x16`, `32x32`, `48x48` PNG-in-ICO).
+- `favicon-32x32.png`, `favicon-48x48.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-192.png`, `icon-maskable-512.png`, and opaque `#000000` `apple-touch-icon.png` (`180x180`).
+- `og-image.jpg` (`1200x630` JPEG, encoded `<= 240 KB` cleanly under WhatsApp's `300 KB` limit).
+- `<out-dir>/launcher-and-og-preview.png` verification contact sheet for visual inspection.
+
+After regenerating assets, rebuild `dist/` (`npm run build`) and verify with `npm test` (`src/seo.test.ts` checks HTML/OG/Twitter/JSON-LD, `manifest.webmanifest`, binary ICO/PNG/JPEG dimensions & size limits, and `REPO-PORTABILITY-01`).
+
+---
+
+## 5. Session Pitfalls & Camera/Color Math
+
+- **Raymarcher `zoom` & `offset` Framing**: `globalPoint = (currentPoint - uniformOffset) / uniformZoom + uniformOffset` (`src/shaders/fractalEngine.ts`). Larger `uniformZoom` zooms **in** (smaller zooms out); `uniformOffset` translates in world space (`uv.x ≈ -dot(camRight, offset) * zoom / 3.33`).
+- **Orbit-Trap Color Polarity**: `hitOrbitTrap` near `0.0` (deep cavities and folds) maps to `baseColor`, while `1.0` (outer architectural surfaces) maps to `accentColor`.
+- **Playwright Context & Local Binary Hygiene**: Always allocate browser contexts with `createConfiguredContext(...)` (`scripts/lib/agent-harness.ts`) so `globalThis.__name` is defined before `page.evaluate()`, run local scripts via `./node_modules/.bin/*` or `npm run ...` (never `npx` online lookups), and run `npm run build` (`BypassSandbox: false`) before standalone Chromium scripts (`BypassSandbox: true`).

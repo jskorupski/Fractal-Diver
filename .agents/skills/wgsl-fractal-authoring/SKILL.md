@@ -18,7 +18,7 @@ For exact formulas, thresholds, and root-cause analyses of past shader fixes, re
 ## 1. 7-File Checklist for Adding or Modifying a Fractal
 
 1. **[`src/shaders/fractalEngine.ts`](../../../src/shaders/fractalEngine.ts)**:
-   - Implement `fn get<Name>Data(...) -> vec2<f32>` returning `vec2<f32>(distance, orbitTrapFactor)` with `orbitTrapFactor` normalized to `[0.0, 1.0]`.
+   - Implement `fn get<Name>Data(...) -> vec2<f32>` returning `vec2<f32>(distance, orbitTrapFactor)` with `orbitTrapFactor` normalized to `[0.0, 1.0]` (`0.0` maps to `baseColor` in deep cavities; `1.0` maps to `accentColor` on outer surfaces).
    - Wire `else if (fractalType == N)` inside `getFractalData`. Remember `params` packs `(qualityOffset, param1, param2, param3)` -> `params.y` is `param1`, `params.z` is `param2`, `params.w` is `param3`.
 2. **[`src/constants/fractals.ts`](../../../src/constants/fractals.ts)**:
    - Add `"N"` to `FRACTAL_NAMES` and `FRACTAL_CONFIGS`.
@@ -75,4 +75,9 @@ After editing [`src/shaders/fractalEngine.ts`](../../../src/shaders/fractalEngin
    ```bash
    npm run lint && npm test
    ```
-Confirm `probe-raymarch.mjs` exits `0` with no `NaN`/`Infinity`/unexpected blackouts and all 80+ Vitest specs pass.
+3. **Headless WebGPU Visual Catalog Verification**:
+   ```bash
+   npm run build && npm run probe:catalog -- --out-dir /path/to/out
+   ```
+   Inspect `probe-contact-sheet.png` to confirm every fractal renders cleanly with no WebGPU blackouts (`lit` non-black ratio) or runtime errors.
+Confirm `probe-raymarch.mjs` exits `0` with no `NaN`/`Infinity`/unexpected blackouts and all Vitest suites pass.

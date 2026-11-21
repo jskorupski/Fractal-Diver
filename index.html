@@ -2,16 +2,105 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Real-time 3D WebGPU fractal explorer with custom WGSL raymarching shaders and adaptive performance." />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Fractal Diver — Real-Time 3D WebGPU Fractal Explorer</title>
+    <meta
+      name="description"
+      content="Explore real-time 3D mathematical fractals in your browser with WebGPU and custom WGSL raymarching shaders: Mandelbulb, Mandelbox, Menger Sponge, Julia Quaternion, Sierpinski, and Apollonian Gasket."
+    />
+    <meta
+      name="robots"
+      content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+    />
+    <meta name="author" content="James Skorupski" />
+    <meta name="application-name" content="Fractal Diver" />
     <meta name="theme-color" content="#000000" />
-    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
-    <title>Fractal Diver</title>
+    <meta name="color-scheme" content="dark" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Fractal Diver" />
+    <link rel="canonical" href="https://fractal.skorupski.org/" />
+
+    <!-- Favicons & App Icons -->
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+
+    <!-- Open Graph / Social Share Preview -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Fractal Diver" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content="https://fractal.skorupski.org/" />
+    <meta property="og:title" content="Fractal Diver — Real-Time 3D WebGPU Fractal Explorer" />
+    <meta
+      property="og:description"
+      content="Dive into real-time 3D WebGPU fractals powered by custom WGSL raymarching shaders, interactive CSG slicing, live palette tuning, and 4K wallpaper capture."
+    />
+    <meta property="og:image" content="https://fractal.skorupski.org/og-image.jpg" />
+    <meta property="og:image:secure_url" content="https://fractal.skorupski.org/og-image.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Fractal Diver WebGPU explorer showcasing a sculpted teal 3D Julia fractal spiral beside the Fractal Diver emblem."
+    />
+
+    <!-- Twitter / X Large Preview Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:url" content="https://fractal.skorupski.org/" />
+    <meta name="twitter:title" content="Fractal Diver — Real-Time 3D WebGPU Fractal Explorer" />
+    <meta
+      name="twitter:description"
+      content="Dive into real-time 3D WebGPU fractals powered by custom WGSL raymarching shaders, interactive CSG slicing, and 4K wallpaper capture."
+    />
+    <meta name="twitter:image" content="https://fractal.skorupski.org/og-image.jpg" />
+    <meta
+      name="twitter:image:alt"
+      content="Fractal Diver WebGPU explorer showcasing a sculpted teal 3D Julia fractal spiral."
+    />
+
+    <!-- Structured Data for Search Engines -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Fractal Diver",
+        "url": "https://fractal.skorupski.org/",
+        "applicationCategory": "MultimediaApplication",
+        "operatingSystem": "Any (WebGPU-capable browser)",
+        "browserRequirements": "Requires WebGPU and JavaScript",
+        "description": "Real-time 3D WebGPU fractal explorer with custom WGSL raymarching shaders, interactive CSG slicing, dynamic shader parameter & color customization, and 4K wallpaper export.",
+        "image": "https://fractal.skorupski.org/og-image.jpg",
+        "screenshot": "https://fractal.skorupski.org/og-image.jpg",
+        "featureList": [
+          "6 real-time 3D WGSL distance-estimated fractals (Mandelbulb, Menger Sponge, Julia Quaternion, Sierpinski Tetrahedron, Mandelbox, Apollonian Gasket)",
+          "Real-time CSG half-space slicer along X, Y, and Z axes",
+          "Interactive shader parameters and custom primary/accent color palette",
+          "4-tier closed-loop adaptive performance controller with progressive idle settling",
+          "High-resolution 4K wallpaper PNG/JPEG export"
+        ],
+        "author": {
+          "@type": "Person",
+          "name": "James Skorupski"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
+
     <!-- Google tag (gtag.js) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-6DV4H4P9ZF"></script>
     <script>
       window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
+      function gtag() {
+        dataLayer.push(arguments);
+      }
       gtag('js', new Date());
 
       gtag('config', 'G-6DV4H4P9ZF');
@@ -19,7 +108,17 @@
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <main>
+        <h1>Fractal Diver — Real-Time 3D WebGPU Fractal Explorer</h1>
+        <p>
+          Explore real-time 3D mathematical worlds directly in your browser using WebGPU and custom
+          WGSL raymarching shaders, including Mandelbulb, Menger Sponge, Julia Quaternion,
+          Sierpinski Tetrahedron, Mandelbox, and Apollonian Gasket.
+        </p>
+        <p>Enable JavaScript in a WebGPU-capable browser to launch the interactive explorer.</p>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

@@ -1,0 +1,201 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+const PUBLIC_DIR = path.join(REPO_ROOT, 'public');
+
+function readPngDimensions(buf: Buffer): { width: number; height: number } {
+  expect(buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
+  expect(buf.subarray(12, 16).toString('ascii')).toBe('IHDR');
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+  };
+}
+
+function readJpegDimensions(buf: Buffer): { width: number; height: number } {
+  expect(buf[0]).toBe(0xff);
+  expect(buf[1]).toBe(0xd8);
+
+  let offset = 2;
+  while (offset + 8 < buf.length) {
+    if (buf[offset] !== 0xff) {
+      offset += 1;
+      continue;
+    }
+    const marker = buf[offset + 1];
+    // SOF0 (0xC0) or SOF2 (0xC2)
+    if (marker === 0xc0 || marker === 0xc2) {
+      return {
+        height: buf.readUInt16BE(offset + 5),
+        width: buf.readUInt16BE(offset + 7),
+      };
+    }
+    if (marker === 0xd8 || marker === 0xd9 || marker === 0x00 || (marker >= 0xd0 && marker <= 0xd7)) {
+      offset += 2;
+      continue;
+    }
+    const segmentLength = buf.readUInt16BE(offset + 2);
+    offset += 2 + segmentLength;
+  }
+
+  throw new Error('JPEG SOF frame dimensions not found');
+}
+
+function walkTextFiles(dirPath: string, extensions: Set<string>, out: string[] = []): string[] {
+  if (!fs.existsSync(dirPath)) return out;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      walkTextFiles(full, extensions, out);
+    } else if (extensions.has(path.extname(entry.name)) || entry.name === '_headers') {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+describe('SEO, Social Metadata, Icons & Repo Portability', () => {
+  it('configures complete SEO, Open Graph, Twitter, JSON-LD, noscript, and GA4 tags in index.html', () => {
+    const html = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
+
+    expect(html).toContain('<title>Fractal Diver — Real-Time 3D WebGPU Fractal Explorer</title>');
+    expect(html).toContain('<link rel="canonical" href="https://fractal.skorupski.org/" />');
+    expect(html).toContain('max-image-preview:large');
+    expect(html).toContain('<meta name="theme-color" content="#000000" />');
+
+    // Icons & Manifest links
+    expect(html).toContain('<link rel="icon" href="/favicon.ico" sizes="48x48" />');
+    expect(html).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg" />');
+    expect(html).toContain('<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />');
+    expect(html).toContain('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />');
+    expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
+
+    // Open Graph
+    expect(html).toContain('property="og:type" content="website"');
+    expect(html).toContain('property="og:url" content="https://fractal.skorupski.org/"');
+    expect(html).toContain('property="og:image" content="https://fractal.skorupski.org/og-image.jpg"');
+    expect(html).toContain('property="og:image:type" content="image/jpeg"');
+    expect(html).toContain('property="og:image:width" content="1200"');
+    expect(html).toContain('property="og:image:height" content="630"');
+    expect(html).toContain('property="og:image:alt"');
+
+    // Twitter
+    expect(html).toContain('name="twitter:card" content="summary_large_image"');
+    expect(html).toContain('name="twitter:image" content="https://fractal.skorupski.org/og-image.jpg"');
+
+    // Structured data JSON-LD
+    const ldMatch = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/i.exec(html);
+    expect(ldMatch).not.toBeNull();
+    const schema = JSON.parse(ldMatch![1]);
+    expect(schema['@type']).toBe('WebApplication');
+    expect(schema.url).toBe('https://fractal.skorupski.org/');
+    expect(schema.image).toBe('https://fractal.skorupski.org/og-image.jpg');
+    expect(schema.screenshot).toBe('https://fractal.skorupski.org/og-image.jpg');
+
+    // Preserved analytics & noscript fallback
+    expect(html).toContain('G-6DV4H4P9ZF');
+    expect(html).toContain('<noscript>');
+    expect(html).toContain('<h1>Fractal Diver');
+  });
+
+  it('validates manifest.webmanifest, robots.txt, sitemap.xml, and Cloudflare _headers', () => {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(PUBLIC_DIR, 'manifest.webmanifest'), 'utf8'),
+    );
+    expect(manifest.short_name).toBe('Fractal Diver');
+    expect(manifest.start_url).toBe('/');
+    expect(Array.isArray(manifest.icons)).toBe(true);
+    expect(manifest.icons.some((i: { purpose: string }) => i.purpose === 'any')).toBe(true);
+    expect(manifest.icons.some((i: { purpose: string }) => i.purpose === 'maskable')).toBe(true);
+    expect(manifest.icons.every((i: { purpose: string }) => i.purpose !== 'any maskable')).toBe(true);
+
+    for (const asset of [...manifest.icons, ...(manifest.screenshots ?? [])]) {
+      const rel = String(asset.src).replace(/^\//, '');
+      expect(fs.existsSync(path.join(PUBLIC_DIR, rel))).toBe(true);
+    }
+
+    const robots = fs.readFileSync(path.join(PUBLIC_DIR, 'robots.txt'), 'utf8');
+    expect(robots).toContain('Allow: /');
+    expect(robots).toContain('Sitemap: https://fractal.skorupski.org/sitemap.xml');
+
+    const sitemap = fs.readFileSync(path.join(PUBLIC_DIR, 'sitemap.xml'), 'utf8');
+    expect(sitemap).toContain('<loc>https://fractal.skorupski.org/</loc>');
+    expect(sitemap).toContain('<image:loc>https://fractal.skorupski.org/og-image.jpg</image:loc>');
+
+    const headers = fs.readFileSync(path.join(PUBLIC_DIR, '_headers'), 'utf8');
+    expect(headers).toContain('X-Content-Type-Options: nosniff');
+    expect(headers).toContain('/og-image.jpg');
+    expect(headers).toContain('/assets/*');
+  });
+
+  it('verifies generated SVG, ICO, PNG launcher icons, and 1200x630 JPEG social preview card', () => {
+    for (const svgName of ['favicon.svg', 'icon-maskable.svg']) {
+      const svgPath = path.join(PUBLIC_DIR, svgName);
+      const stat = fs.statSync(svgPath);
+      const content = fs.readFileSync(svgPath, 'utf8');
+      expect(content.trimStart().startsWith('<svg')).toBe(true);
+      expect(content).toContain('viewBox="0 0 512 512"');
+      expect(stat.size).toBeLessThan(45 * 1024);
+    }
+
+    const icoBuf = fs.readFileSync(path.join(PUBLIC_DIR, 'favicon.ico'));
+    expect(icoBuf.subarray(0, 4).equals(Buffer.from([0x00, 0x00, 0x01, 0x00]))).toBe(true);
+    expect(icoBuf.readUInt16LE(4)).toBe(3);
+    const icoSizes = [0, 1, 2].map((idx) => icoBuf.readUInt8(6 + idx * 16));
+    expect(icoSizes).toEqual([16, 32, 48]);
+
+    const expectedPngSizes: Array<[string, number]> = [
+      ['favicon-32x32.png', 32],
+      ['favicon-48x48.png', 48],
+      ['icon-192.png', 192],
+      ['icon-512.png', 512],
+      ['icon-maskable-192.png', 192],
+      ['icon-maskable-512.png', 512],
+      ['apple-touch-icon.png', 180],
+    ];
+    for (const [filename, size] of expectedPngSizes) {
+      const dims = readPngDimensions(fs.readFileSync(path.join(PUBLIC_DIR, filename)));
+      expect(dims).toEqual({ width: size, height: size });
+    }
+
+    const ogPath = path.join(PUBLIC_DIR, 'og-image.jpg');
+    const ogBuf = fs.readFileSync(ogPath);
+    expect(ogBuf.length).toBeGreaterThan(30 * 1024);
+    expect(ogBuf.length).toBeLessThan(300 * 1024);
+    expect(readJpegDimensions(ogBuf)).toEqual({ width: 1200, height: 630 });
+  });
+
+  it('REPO-PORTABILITY-01: contains zero machine-local home or scratch directory paths', () => {
+    const forbiddenPrefixes = [
+      '/' + 'Users/',
+      '/' + 'home/',
+      'C:\\' + 'Users\\',
+      '.' + 'gemini/',
+    ];
+
+    const filesToCheck = [
+      path.join(REPO_ROOT, 'index.html'),
+      path.join(REPO_ROOT, 'AGENTS.md'),
+      path.join(REPO_ROOT, 'README.md'),
+      ...walkTextFiles(path.join(REPO_ROOT, 'src'), new Set(['.ts', '.tsx'])),
+      ...walkTextFiles(path.join(REPO_ROOT, 'scripts'), new Set(['.ts'])),
+      ...walkTextFiles(
+        PUBLIC_DIR,
+        new Set(['.html', '.xml', '.txt', '.webmanifest', '.svg', '_headers']),
+      ),
+      ...walkTextFiles(path.join(REPO_ROOT, 'docs'), new Set(['.md'])),
+    ];
+
+    for (const filePath of filesToCheck) {
+      const content = fs.readFileSync(filePath, 'utf8');
+      for (const prefix of forbiddenPrefixes) {
+        expect(
+          content.includes(prefix),
+          `Found non-portable machine path "${prefix}" in ${path.relative(REPO_ROOT, filePath)}`,
+        ).toBe(false);
+      }
+    }
+  });
+});

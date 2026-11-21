@@ -48,7 +48,7 @@ Use the included dual HTTP + self-signed HTTPS script whenever the user asks to 
 
 ## 4. Pre-Release Checks & Cloudflare Workers Deployment
 
-Static SPA hosting is configured in [`wrangler.jsonc`](../../../wrangler.jsonc) (`"not_found_handling": "single-page-application"`).
+Static SPA hosting is configured in [`wrangler.jsonc`](../../../wrangler.jsonc) (`"not_found_handling": "single-page-application"`) alongside caching/security rules in [`public/_headers`](../../../public/_headers).
 
 Run these steps in order before committing or deploying:
 
@@ -60,11 +60,16 @@ Run these steps in order before committing or deploying:
    ```bash
    npm run build
    ```
-3. **Local Workers preview** (optional):
+3. **Visual WebGPU UI & Catalog Check** (`npm run probe:ui` / `npm run probe:catalog` against fresh `dist/`):
+   ```bash
+   npm run probe:ui -- --out-dir /path/to/out
+   npm run probe:catalog -- --out-dir /path/to/out
+   ```
+4. **Local Workers preview** (optional):
    ```bash
    npm run preview
    ```
-4. **Deploy to Cloudflare Workers** (only when explicitly requested by the user):
+5. **Deploy to Cloudflare Workers** (only when explicitly requested by the user):
    ```bash
    npm run deploy
    ```

@@ -8,8 +8,8 @@ This file defines repository conventions, architectural invariants, and verifica
 
 - **UI & State**: React 19 + TypeScript (`~5.8`) + Vite 8 + Tailwind CSS v4 (`@tailwindcss/vite`).
 - **Rendering Engine**: `three` (`three/webgpu` `WebGPURenderer` & `MeshBasicNodeMaterial`, `three/tsl` `wgslFn`) orchestrated by `@react-three/fiber` (`createRoot` with `frameloop: 'demand'`).
-- **Testing**: Vitest 4 (`happy-dom`, `@testing-library/react`, `@vitest/coverage-v8`), including an in-memory CPU WGSL-to-JS transpiler in `src/shaders/fractalEngine.test.ts`.
-- **Deployment**: Cloudflare Workers static SPA assets (`wrangler.jsonc`).
+- **Testing**: Vitest 4 (`happy-dom`, `@testing-library/react`, `@vitest/coverage-v8`), including an in-memory CPU WGSL-to-JS transpiler in `src/shaders/fractalEngine.test.ts`, plus Playwright (`@playwright/test` + `tsx`) headless Metal WebGPU visual probing (`scripts/`).
+- **Deployment**: Cloudflare Workers static SPA assets (`wrangler.jsonc`, `public/_headers`).
 
 ---
 
@@ -17,7 +17,7 @@ This file defines repository conventions, architectural invariants, and verifica
 
 | Path | Responsibility |
 | :--- | :--- |
-| `src/App.tsx` | Top-level per-fractal view state (`fractalViews`), zoom-LOD iteration boosts (`maxZoomIterBoost`), `getDprBounds` viewport DPR bounds fed into `usePerformanceAdaptation`, `handleFrameTime` pulse, `settleTimeRef` transition, `isSettledQualityLocked` idle sleep lock, wallpaper trigger, debug overrides (`overrideKnobs`). |
+| `src/App.tsx` | Top-level `<main data-testid="app-container">` shell, per-fractal view state (`fractalViews`), zoom-LOD iteration boosts (`maxZoomIterBoost`), `getDprBounds` viewport DPR bounds fed into `usePerformanceAdaptation`, `handleFrameTime` pulse, `settleTimeRef` transition, `isSettledQualityLocked` idle sleep lock, wallpaper trigger, debug overrides (`overrideKnobs`), and `window.__FRACTAL_DIVER_DEBUG__` automation bridge. |
 | `src/shaders/fractalEngine.ts` | Pure WGSL raymarcher (`renderFractal`), 6 fractal Distance Estimators (`get*Data`), dispatcher + CSG half-space slicer (`getFractalData`), 4-tap tetrahedral normals, hybrid AO, studio lighting, ACES tonemapping, zoom-normalized fog. |
 | `src/shaders/fractalEngine.test.ts` | Pratt-parser WGSL-to-JS CPU transpiler (`compileWGSLModule`) and unit tests executing live `(renderFractal as any).functionNode.code`. |
 | `src/constants/fractals.ts` | `FRACTAL_NAMES` and `FRACTAL_CONFIGS` (`"0"`..`"5"`): initial camera views, adaptive iteration, step (`minInteractiveSteps`, `interactiveSteps`, `settledSteps`), and epsilon (`maxInteractiveEpsilon` capped at `0.0015–0.002`) bounds, sensitivity multipliers, shader parameters, slicer defaults. |
@@ -30,7 +30,13 @@ This file defines repository conventions, architectural invariants, and verifica
 | `src/components/SlicerControls.tsx` | X/Y/Z axis selector and offset slider (`[-2, 2]`) for CSG half-space slicing. |
 | `src/components/DebugPanel.tsx` | 2 Hz telemetry overlay (`FPS`, live `DPR`, `Settle`, frame spinner) and settled-mode overrides for epsilon, iterations, and steps (routed via `usePerformanceAdaptation.overrideKnobs`). |
 | `src/components/FractalSelector.tsx` | Fractal dropdown selector and Reset View button. |
-| `src/components/InteractionInstructions.tsx` | Fade-on-drag HUD control hints. |
+| `src/components/InteractionInstructions.tsx` | Fade-on-drag `<header>` landmark (`<h1>Fractal Diver</h1>`) and HUD control hints. |
+| `src/seo.test.ts` | Validates `index.html` SEO/OG/Twitter/JSON-LD/`<noscript>`/GA4 tags, PWA manifest, robots/sitemap/`_headers`, SVG/ICO/PNG/JPEG binary headers & size limits, and `REPO-PORTABILITY-01`. |
+| `src/harness.test.ts` | Unit tests for Playwright harness helpers (`parseViewportSpec`, `checkDistFreshness`, `expandSceneSpec`). |
+| `scripts/lib/agent-harness.ts` | Headless Chrome Metal WebGPU Playwright harness (`vite preview` lifecycle, `dist/` freshness check, `__name` string init shim, settled-frame waiter, DOM/landmark geometry audit). |
+| `scripts/ui-probe.ts` | CLI visual probe (`npm run probe:ui` / `npm run probe:catalog`) supporting `catalog`, `fractal-<id>`, `--view-json`, `--panels`, WebGPU blackout detection, `probe-contact-sheet.png`, and `probe-report.json`. |
+| `scripts/generate-icons.ts` | Extracts compact SVG diamond icons (`< 45 KB`), rasterizes PNGs + multi-res `favicon.ico`, composes `public/og-image.jpg` (`1200x630`, `< 300 KB`) from `scripts/assets/og-hero-source.jpg` (or optional `--capture-live-og` WebGPU render). |
+| `index.html` & `public/` | Canonical URL, Open Graph, Twitter `summary_large_image`, `WebApplication` JSON-LD, `manifest.webmanifest`, `robots.txt`, `sitemap.xml`, `_headers`, favicons, launcher icons, and `og-image.jpg`. |
 
 ---
 
@@ -51,6 +57,7 @@ This file defines repository conventions, architectural invariants, and verifica
    - Keep `[uniforms, renderFractal]` in the `MeshBasicNodeMaterial` `useMemo` dependencies for HMR shader recompilation.
 9. **Wallpaper Tone Mapping Parity**: Standalone `WebGPURenderer` instances (such as `src/utils/screenshot.ts`) do not inherit R3F defaults and **must** explicitly set `renderer.outputColorSpace = THREE.SRGBColorSpace` and `renderer.toneMapping = THREE.ACESFilmicToneMapping`.
 10. **4-Tier Non-Destructive Adaptive Performance Cascade**: Under 30 FPS (`33.3ms`) interactive lag, `usePerformanceAdaptation.ts` must shed load strictly in order: (1) `interactiveResolutionScale` -> DPR (`0.25x` steps), (2) grazing-ray `interactiveSteps` (`[config.minInteractiveSteps, config.interactiveSteps]`), (3) pixel-bounded `interactiveEpsilon` (`maxInteractiveEpsilon` capped at `0.0015–0.002` to prevent melted-clay tendril bloat), and (4) `interactiveIterations` **only** as an emergency floor after Tiers 1–3 are exhausted (otherwise locked at `defaultInteractiveIterations` + zoom-LOD boost). Fast interactive frames must recover strictly in reverse order (`interactiveIterations -> defaultInteractiveIterations` -> `interactiveEpsilon -> defaultInteractiveEpsilon` -> `interactiveSteps -> config.interactiveSteps` -> `interactiveResolutionScale -> 1.0`, applying sub-pixel `minInteractiveEpsilon` polish only once Tiers 1–2 are back at full defaults). In 5 FPS (`200ms`) settled mode, reset `settledResolutionScale = 1.0` on input release and under severe lag (`multiplier > 2.5`) shed `settledResolutionScale` toward `minSettledScale` before backing off `settledEpsilon`/`settledIterations` toward the interactive floor.
+11. **SEO, Social Preview & Repo Portability (`REPO-PORTABILITY-01`)**: Keep `<main data-testid="app-container">`, `<header>` + single `<h1>`, canonical/OG/Twitter/JSON-LD tags and GA4 snippet in `index.html`, `window.__FRACTAL_DIVER_DEBUG__` functional in `src/App.tsx`, `favicon.svg` & `icon-maskable.svg` `< 45 KB`, maskable artwork inside W3C `80%` safe zone, and `og-image.jpg` (`1200x630`) `< 300 KB`. Never commit machine-local filesystem or user home paths into tracked repository files (enforced by `src/seo.test.ts`).
 
 ---
 
@@ -61,6 +68,9 @@ This file defines repository conventions, architectural invariants, and verifica
 - `npx vitest run --coverage` — Run unit tests with V8 coverage report.
 - `npm run dev` — Start local Vite dev server (`0.0.0.0:3000`; note WebGPU requires `localhost` or HTTPS).
 - `npm run build` / `npm run preview` / `npm run deploy` — Production bundle and Cloudflare Workers SPA deployment.
+- `npm run probe:ui -- --out-dir <dir>` — Run headless Chrome Metal WebGPU visual probe, blackout check, contact sheet, & layout audit against fresh `dist/` (requires `npm run build` first).
+- `npm run probe:catalog -- --out-dir <dir>` — Probe default views of all registered fractals (`catalog`) on desktop against fresh `dist/`.
+- `npm run generate:icons -- --out-dir <dir>` — Regenerate favicons, PWA icons, and `public/og-image.jpg` (from `scripts/assets/og-hero-source.jpg`, or pass `--capture-live-og` against fresh `dist/`).
 
 ---
 
@@ -71,3 +81,4 @@ This file defines repository conventions, architectural invariants, and verifica
   - `wgsl-fractal-authoring` — Adding/editing WGSL fractal DEs, raymarching, lighting, CSG slicing, CPU WGSL transpiler tests, and `probe-raymarch.mjs`.
   - `adaptive-performance-and-camera` — Tuning EMA adaptation, `frameloop: 'demand'`, R3F/WebGPU lifecycle, deep-zoom camera physics, and 4K wallpaper capture.
   - `lan-webgpu-preview-and-deploy` — Ephemeral HTTPS LAN preview for WebGPU on external laptops/mobile devices, pre-release checks, and Cloudflare Workers deploy.
+  - `visual-probe-and-icons` — Driving `window.__FRACTAL_DIVER_DEBUG__`, running `npm run probe:ui` multi-viewport WebGPU captures, and regenerating `public/` icons & `og-image.jpg` via `npm run generate:icons`.

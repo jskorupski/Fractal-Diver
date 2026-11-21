@@ -504,4 +504,46 @@ describe('App Component', () => {
     fireEvent.click(screen.getByText('Slicer Controls'));
     expect(screen.queryByRole('slider', { name: /Slicer Offset/i })).not.toBeInTheDocument();
   });
+
+  it('renders semantic <main> and <header> landmarks with a single <h1> and exposes window.__FRACTAL_DIVER_DEBUG__', () => {
+    const { unmount } = render(<App />);
+
+    const mainEl = screen.getByTestId('app-container');
+    expect(mainEl.tagName.toLowerCase()).toBe('main');
+    expect(document.querySelectorAll('header').length).toBe(1);
+    expect(document.querySelectorAll('h1').length).toBe(1);
+
+    const bridge = window.__FRACTAL_DIVER_DEBUG__;
+    expect(bridge).toBeDefined();
+    expect(bridge!.getState().fractalType).toBe(0);
+
+    act(() => {
+      bridge!.setView({
+        fractalType: 4,
+        zoom: 0.27,
+        offset: [-3.0, 0.08, 2.3],
+        rotationEuler: [0.38, 0.66, -0.09],
+        parameters: { baseColor: '#ec4899', accentColor: '#22d3ee' },
+        slicer: { enabled: true, axis: 1, offset: 0.25 },
+      });
+      bridge!.setPanels({ paramsEnabled: true, debugExpanded: true });
+    });
+
+    const updated = bridge!.getState();
+    expect(updated.fractalType).toBe(4);
+    expect(updated.view?.zoom).toBeCloseTo(0.27);
+    expect(updated.view?.offset).toEqual([-3.0, 0.08, 2.3]);
+    expect(updated.view?.parameters.baseColor).toBe('#ec4899');
+    expect(updated.view?.slicer).toEqual({ enabled: true, axis: 1, offset: 0.25 });
+    expect(updated.panels.paramsEnabled).toBe(true);
+    expect(updated.panels.debugExpanded).toBe(true);
+
+    act(() => {
+      bridge!.resetView(0);
+    });
+    expect(bridge!.getState().fractalType).toBe(0);
+
+    unmount();
+    expect(window.__FRACTAL_DIVER_DEBUG__).toBeUndefined();
+  });
 });
