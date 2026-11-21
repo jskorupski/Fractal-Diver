@@ -3,19 +3,17 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createRoot, events, useFrame, useThree, extend } from '@react-three/fiber';
-import { useMemo, useRef, useEffect, useState, TouchEvent as ReactTouchEvent } from 'react';
+import { useMemo, useRef, useEffect, useState, useCallback, TouchEvent as ReactTouchEvent } from 'react';
 import * as THREE from 'three';
-import { Mesh, PlaneGeometry } from 'three';
 
-import { 
-  WebGPURenderer, 
-  MeshBasicNodeMaterial
+import {
+  WebGPURenderer,
+  MeshBasicNodeMaterial,
 } from 'three/webgpu';
-import { 
-  uniform, 
+import {
+  uniform,
   uv,
-  int
+  int,
 } from 'three/tsl';
 
 import { renderFractal } from '../shaders/fractalEngine';
@@ -27,7 +25,7 @@ import {
   LARGE_VIEWPORT_PIXEL_THRESHOLD,
   MIN_LARGE_VIEWPORT_INTERACTIVE_DPR,
   getDprBounds,
-  calculateTargetDpr
+  calculateTargetDpr,
 } from '../utils/dpr';
 
 export {
@@ -38,226 +36,8 @@ export {
   LARGE_VIEWPORT_PIXEL_THRESHOLD,
   MIN_LARGE_VIEWPORT_INTERACTIVE_DPR,
   getDprBounds,
-  calculateTargetDpr
+  calculateTargetDpr,
 };
-
-// Extend R3F with standard THREE objects
-extend({ Mesh, PlaneGeometry });
-
-/**
- * Props for the FractalMesh component.
- */
-interface FractalMeshProps {
-  fractalType: number;
-  zoom: number;
-  offset: THREE.Vector3;
-  rotation: THREE.Quaternion;
-  isInteracting: boolean;
-  interactionType: number;
-  dpr?: number;
-  adaptiveIterations: number;        // Max iterations during interaction (targets 30fps)
-  adaptiveSettledIterations: number; // Max iterations when settled (targets 5fps progressive refinement)
-  onFrameTime?: (delta: number, isMoving: boolean) => void;
-  settleTimeRef: React.MutableRefObject<number>;
-  isVisible: boolean;
-  interactiveSteps: number;
-  settledSteps: number;
-  interactiveEpsilon: number;
-  settledEpsilon: number;
-  slicerEnabled: boolean;
-  slicerOffset: number;
-  slicerAxis: number;
-  isSettledQualityLocked?: boolean;
-  parameters: {
-    qualityOffset: number;
-    param1: number;
-    param2: number;
-    param3: number;
-    baseColor?: string;
-    accentColor?: string;
-  };
-}
-
-/**
- * FractalMesh Component.
- * Renders a fullscreen viewport quad shaded by the `renderFractal` TSL node material.
- * Applies frame-rate independent exponential damping (`1 - exp(-12 * delta)`) to zoom,
- * offset, and quaternion rotation (SLERP), and drives the on-demand render loop until
- * camera motion settles and adaptive quality locks.
- */
-function FractalMesh({ 
-  fractalType, 
-  zoom, 
-  offset, 
-  rotation, 
-  isInteracting,
-  interactionType,
-  dpr = 1,
-  adaptiveIterations,
-  adaptiveSettledIterations,
-  onFrameTime,
-  settleTimeRef,
-  isVisible,
-  interactiveSteps,
-  settledSteps,
-  interactiveEpsilon,
-  settledEpsilon,
-  slicerEnabled,
-  slicerOffset,
-  slicerAxis,
-  isSettledQualityLocked,
-  parameters
-}: FractalMeshProps) {
-  const { size, viewport, invalidate } = useThree();
-  const materialRef = useRef<MeshBasicNodeMaterial>(null);
-  
-  // Refs for smoothed values
-  const smoothedZoom = useRef(zoom);
-  const smoothedOffset = useRef(offset.clone());
-  const smoothedRotation = useRef(rotation.clone());
-  
-  // Target rotation as quaternion
-  const targetRotation = useMemo(() => rotation.clone(), [rotation]);
-
-  const initialDpr = viewport.dpr || dpr || 1;
-
-  const uniforms = useMemo(() => ({
-    uniformResolution: uniform(new THREE.Vector2(size.width * initialDpr, size.height * initialDpr)),
-    uniformType: uniform(Math.floor(fractalType)),
-    uniformZoom: uniform(zoom),
-    uniformOffset: uniform(offset.clone()),
-    uniformRotation: uniform(new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(smoothedRotation.current))),
-    uniformInteracting: uniform(isInteracting ? 1.0 : 0.0),
-    uniformInteractionType: uniform(Math.floor(interactionType)),
-    uniformAdaptiveIterations: uniform(adaptiveIterations),
-    uniformAdaptiveSettledIterations: uniform(adaptiveSettledIterations),
-    uniformSettleTime: uniform(settleTimeRef.current),
-    uniformInteractiveSteps: uniform(interactiveSteps),
-    uniformSettledSteps: uniform(settledSteps),
-    uniformInteractiveEpsilon: uniform(interactiveEpsilon),
-    uniformSettledEpsilon: uniform(settledEpsilon),
-    uniformSlicerEnabled: uniform(slicerEnabled ? 1.0 : 0.0),
-    uniformSlicerOffset: uniform(slicerOffset),
-    uniformSlicerAxis: uniform(Math.floor(slicerAxis)),
-    uniformParameters: uniform(new THREE.Vector4(parameters.qualityOffset, parameters.param1, parameters.param2, parameters.param3)),
-    uniformBaseColor: uniform(new THREE.Color(parameters.baseColor || "#ffffff")),
-    uniformAccentColor: uniform(new THREE.Color(parameters.accentColor || "#ffffff"))
-  }), []);
-
-  // Force re-render when props change
-  useEffect(() => {
-    if (isVisible) {
-      invalidate();
-    }
-  }, [fractalType, zoom, offset, rotation, isInteracting, interactionType, adaptiveIterations, adaptiveSettledIterations, interactiveSteps, settledSteps, interactiveEpsilon, settledEpsilon, slicerEnabled, slicerOffset, slicerAxis, isVisible, invalidate, parameters]);
-
-  useEffect(() => {
-    const activeDpr = viewport.dpr || dpr || 1;
-    uniforms.uniformResolution.value.set(size.width * activeDpr, size.height * activeDpr);
-    invalidate();
-  }, [size, viewport.dpr, dpr, uniforms, invalidate]);
-
-  useFrame((_state, delta) => {
-    // If we are still smoothing, keep invalidating
-    const isStillSmoothing = 
-      Math.abs(smoothedZoom.current - zoom) > 0.0005 ||
-      smoothedOffset.current.distanceTo(offset) > 0.0005 ||
-      smoothedRotation.current.angleTo(targetRotation) > 0.0005;
-
-    // Always report frame time (clamping long idle/tab-switch gaps to 1.0s) so heavy frames
-    // (>=500ms) still trigger adaptive load shedding and allow settleTime to reach 1.0 and lock.
-    if (onFrameTime) {
-      onFrameTime(Math.min(delta, 1.0), isStillSmoothing);
-    }
-
-    // Smoothing factor (higher = faster response)
-    // We use a frame-rate independent lerp factor
-    const lerpFactor = 1.0 - Math.exp(-12 * delta);
-    
-    // Zoom smoothing
-    if (Math.abs(smoothedZoom.current - zoom) < 0.0005) {
-      smoothedZoom.current = zoom;
-    } else {
-      smoothedZoom.current = THREE.MathUtils.lerp(smoothedZoom.current, zoom, lerpFactor);
-    }
-    
-    // Offset smoothing
-    if (smoothedOffset.current.distanceTo(offset) < 0.0005) {
-      smoothedOffset.current.copy(offset);
-    } else {
-      smoothedOffset.current.lerp(offset, lerpFactor);
-    }
-    
-    // Rotation smoothing (SLERP)
-    if (smoothedRotation.current.angleTo(targetRotation) < 0.0005) {
-      smoothedRotation.current.copy(targetRotation);
-    } else {
-      smoothedRotation.current.slerp(targetRotation, lerpFactor);
-    }
-    
-    // Update uniforms
-    uniforms.uniformType.value = Math.floor(fractalType);
-    uniforms.uniformInteracting.value = isInteracting ? 1.0 : 0.0;
-    uniforms.uniformInteractionType.value = Math.floor(interactionType);
-    uniforms.uniformAdaptiveIterations.value = adaptiveIterations;
-    uniforms.uniformAdaptiveSettledIterations.value = adaptiveSettledIterations;
-    uniforms.uniformSettleTime.value = settleTimeRef.current;
-    uniforms.uniformInteractiveSteps.value = interactiveSteps;
-    uniforms.uniformSettledSteps.value = settledSteps;
-    uniforms.uniformInteractiveEpsilon.value = interactiveEpsilon;
-    uniforms.uniformSettledEpsilon.value = settledEpsilon;
-    uniforms.uniformZoom.value = smoothedZoom.current;
-    uniforms.uniformOffset.value.copy(smoothedOffset.current);
-    uniforms.uniformRotation.value.setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(smoothedRotation.current));
-    
-    uniforms.uniformSlicerEnabled.value = slicerEnabled ? 1.0 : 0.0;
-    uniforms.uniformSlicerOffset.value = slicerOffset;
-    uniforms.uniformSlicerAxis.value = Math.floor(slicerAxis);
-    uniforms.uniformParameters.value.set(parameters.qualityOffset, parameters.param1, parameters.param2, parameters.param3);
-    uniforms.uniformBaseColor.value.set(parameters.baseColor || "#ffffff");
-    uniforms.uniformAccentColor.value.set(parameters.accentColor || "#ffffff");
-    
-    if (isStillSmoothing || isInteracting || !isSettledQualityLocked) {
-      invalidate();
-    }
-  });
-
-  const material = useMemo(() => {
-    const mat = new MeshBasicNodeMaterial();
-    const colorNode = renderFractal({
-      vUv: uv(),
-      uniformResolution: uniforms.uniformResolution,
-      uniformType: int(uniforms.uniformType),
-      uniformZoom: uniforms.uniformZoom,
-      uniformOffset: uniforms.uniformOffset,
-      uniformRotation: uniforms.uniformRotation,
-      uniformInteracting: uniforms.uniformInteracting,
-      uniformInteractionType: int(uniforms.uniformInteractionType),
-      uniformAdaptiveIterations: uniforms.uniformAdaptiveIterations,
-      uniformAdaptiveSettledIterations: uniforms.uniformAdaptiveSettledIterations,
-      uniformSettleTime: uniforms.uniformSettleTime,
-      uniformInteractiveSteps: uniforms.uniformInteractiveSteps,
-      uniformSettledSteps: uniforms.uniformSettledSteps,
-      uniformInteractiveEpsilon: uniforms.uniformInteractiveEpsilon,
-      uniformSettledEpsilon: uniforms.uniformSettledEpsilon,
-      uniformSlicerEnabled: uniforms.uniformSlicerEnabled,
-      uniformSlicerOffset: uniforms.uniformSlicerOffset,
-      uniformSlicerAxis: int(uniforms.uniformSlicerAxis),
-      uniformParameters: uniforms.uniformParameters,
-      uniformBaseColor: uniforms.uniformBaseColor,
-      uniformAccentColor: uniforms.uniformAccentColor
-    });
-    mat.colorNode = colorNode as any;
-    return mat;
-  }, [uniforms, renderFractal]);
-
-  return (
-    <mesh scale={[viewport.width, viewport.height, 1]}>
-      <planeGeometry args={[1, 1]} />
-      <primitive object={material} ref={materialRef} attach="material" />
-    </mesh>
-  );
-}
 
 /**
  * Props for the FractalCanvas component.
@@ -302,34 +82,250 @@ interface FractalCanvasProps {
   onMouseLeave: () => void;
 }
 
-const CAMERA_CONFIG = { position: [0, 0, 1] as [number, number, number], fov: 50 };
+const tempMat4 = new THREE.Matrix4();
 
 /**
  * FractalCanvas Component.
- * Manages the lifecycle of the Three.js `WebGPURenderer` and React Three Fiber `createRoot`
- * configured with `frameloop: 'demand'`. Automatically listens for WebGPU `device.lost` events
- * and re-initializes the GPU pipeline on driver reset or sleep/wake recovery.
+ * Manages the Three.js `WebGPURenderer` fullscreen quad scene (`OrthographicCamera` + `PlaneGeometry(2, 2)`)
+ * directly via a demand-scheduled `requestAnimationFrame` loop. Applies frame-rate independent
+ * exponential camera damping (`1 - exp(-12 * delta)`), 4-tier adaptive DPR scaling, `ResizeObserver`
+ * sizing on `containerRef`, and `device.lost` recovery while stopping Three.js's internal animation
+ * timer so settled idle frames consume zero main-thread RAF ticks and zero GPU work.
  */
 export default function FractalCanvas(props: FractalCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<WebGPURenderer | null>(null);
-  const rootRef = useRef<any>(null);
-  const [root, setRoot] = useState<any>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const cameraRef = useRef<THREE.OrthographicCamera | null>(null);
+  const meshRef = useRef<THREE.Mesh | null>(null);
+
+  const [isReady, setIsReady] = useState(false);
+  const isReadyRef = useRef(false);
   const [retryCount, setRetryCount] = useState(0);
-  const [statusMessage, setStatusMessage] = useState("INITIALIZING WEBGPU...");
+  const [statusMessage, setStatusMessage] = useState('INITIALIZING WEBGPU...');
   const [isDprSettled, setIsDprSettled] = useState(() => !props.isInteracting);
   const isDprSettledRef = useRef(isDprSettled);
   isDprSettledRef.current = isDprSettled;
   const [appliedDpr, setAppliedDpr] = useState(1);
   const lastConfiguredRef = useRef<{ width: number; height: number; dpr: number } | null>(null);
+
   const activeResolutionScale = isDprSettled
     ? (props.settledResolutionScale ?? 1)
     : (props.interactiveResolutionScale ?? 1);
   const resolutionScaleRef = useRef(activeResolutionScale);
   resolutionScaleRef.current = activeResolutionScale;
+
+  const propsRef = useRef(props);
+  propsRef.current = props;
+
   const onDprChangeRef = useRef(props.onDprChange);
   onDprChangeRef.current = props.onDprChange;
+
+  const smoothedZoom = useRef(props.zoom);
+  const smoothedOffset = useRef(props.offset.clone());
+  const smoothedRotation = useRef(props.rotation.clone());
+  const targetRotationRef = useRef(props.rotation.clone());
+  targetRotationRef.current.copy(props.rotation);
+
+  const rafIdRef = useRef<number | null>(null);
+  const lastFrameTimeRef = useRef<number | null>(null);
+  const initChainRef = useRef<Promise<void> | null>(null);
+
+  const uniforms = useMemo(
+    () => ({
+      uniformResolution: uniform(
+        new THREE.Vector2(
+          (typeof window !== 'undefined' ? window.innerWidth : 1) || 1,
+          (typeof window !== 'undefined' ? window.innerHeight : 1) || 1,
+        ),
+      ),
+      uniformType: uniform(Math.floor(propsRef.current.fractalType)),
+      uniformZoom: uniform(propsRef.current.zoom),
+      uniformOffset: uniform(propsRef.current.offset.clone()),
+      uniformRotation: uniform(
+        new THREE.Matrix3().setFromMatrix4(
+          new THREE.Matrix4().makeRotationFromQuaternion(smoothedRotation.current),
+        ),
+      ),
+      uniformInteracting: uniform(propsRef.current.isInteracting ? 1.0 : 0.0),
+      uniformInteractionType: uniform(Math.floor(propsRef.current.interactionType)),
+      uniformAdaptiveIterations: uniform(propsRef.current.adaptiveIterations),
+      uniformAdaptiveSettledIterations: uniform(propsRef.current.adaptiveSettledIterations),
+      uniformSettleTime: uniform(propsRef.current.settleTimeRef.current),
+      uniformInteractiveSteps: uniform(propsRef.current.interactiveSteps),
+      uniformSettledSteps: uniform(propsRef.current.settledSteps),
+      uniformInteractiveEpsilon: uniform(propsRef.current.interactiveEpsilon),
+      uniformSettledEpsilon: uniform(propsRef.current.settledEpsilon),
+      uniformSlicerEnabled: uniform(propsRef.current.slicerEnabled ? 1.0 : 0.0),
+      uniformSlicerOffset: uniform(propsRef.current.slicerOffset),
+      uniformSlicerAxis: uniform(Math.floor(propsRef.current.slicerAxis)),
+      uniformParameters: uniform(
+        new THREE.Vector4(
+          propsRef.current.parameters.qualityOffset,
+          propsRef.current.parameters.param1,
+          propsRef.current.parameters.param2,
+          propsRef.current.parameters.param3,
+        ),
+      ),
+      uniformBaseColor: uniform(new THREE.Color(propsRef.current.parameters.baseColor || '#ffffff')),
+      uniformAccentColor: uniform(
+        new THREE.Color(propsRef.current.parameters.accentColor || '#ffffff'),
+      ),
+    }),
+    [],
+  );
+
+  const material = useMemo(() => {
+    const mat = new MeshBasicNodeMaterial();
+    const colorNode = renderFractal({
+      vUv: uv(),
+      uniformResolution: uniforms.uniformResolution,
+      uniformType: int(uniforms.uniformType),
+      uniformZoom: uniforms.uniformZoom,
+      uniformOffset: uniforms.uniformOffset,
+      uniformRotation: uniforms.uniformRotation,
+      uniformInteracting: uniforms.uniformInteracting,
+      uniformInteractionType: int(uniforms.uniformInteractionType),
+      uniformAdaptiveIterations: uniforms.uniformAdaptiveIterations,
+      uniformAdaptiveSettledIterations: uniforms.uniformAdaptiveSettledIterations,
+      uniformSettleTime: uniforms.uniformSettleTime,
+      uniformInteractiveSteps: uniforms.uniformInteractiveSteps,
+      uniformSettledSteps: uniforms.uniformSettledSteps,
+      uniformInteractiveEpsilon: uniforms.uniformInteractiveEpsilon,
+      uniformSettledEpsilon: uniforms.uniformSettledEpsilon,
+      uniformSlicerEnabled: uniforms.uniformSlicerEnabled,
+      uniformSlicerOffset: uniforms.uniformSlicerOffset,
+      uniformSlicerAxis: int(uniforms.uniformSlicerAxis),
+      uniformParameters: uniforms.uniformParameters,
+      uniformBaseColor: uniforms.uniformBaseColor,
+      uniformAccentColor: uniforms.uniformAccentColor,
+    });
+    mat.colorNode = colorNode as any;
+    return mat;
+  }, [uniforms, renderFractal]);
+
+  const materialRef = useRef<MeshBasicNodeMaterial>(material);
+  const prevMaterialRef = useRef<MeshBasicNodeMaterial>(material);
+
+  const scheduleFrame = useCallback(() => {
+    if (!isReadyRef.current || !propsRef.current.isVisible || rafIdRef.current !== null) {
+      return;
+    }
+    rafIdRef.current = window.requestAnimationFrame((timestamp) => {
+      rafIdRef.current = null;
+      const renderer = rendererRef.current;
+      const scene = sceneRef.current;
+      const camera = cameraRef.current;
+      const p = propsRef.current;
+
+      if (!isReadyRef.current || !renderer || !scene || !camera || !p.isVisible) {
+        lastFrameTimeRef.current = null;
+        return;
+      }
+
+      const now =
+        typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : performance.now();
+      const rawDelta =
+        lastFrameTimeRef.current === null
+          ? 1 / 60
+          : Math.max(0, (now - lastFrameTimeRef.current) / 1000);
+      lastFrameTimeRef.current = now;
+
+      const isStillSmoothing =
+        Math.abs(smoothedZoom.current - p.zoom) > 0.0005 ||
+        smoothedOffset.current.distanceTo(p.offset) > 0.0005 ||
+        smoothedRotation.current.angleTo(targetRotationRef.current) > 0.0005;
+
+      // Always report frame time (clamping long GPU stalls / gaps to 1.0s) so slow frames
+      // still drive adaptive load shedding and allow settleTime to reach 1.0 and lock.
+      p.onFrameTime?.(Math.min(rawDelta, 1.0), isStillSmoothing);
+
+      const lerpFactor = 1.0 - Math.exp(-12 * rawDelta);
+
+      if (Math.abs(smoothedZoom.current - p.zoom) < 0.0005) {
+        smoothedZoom.current = p.zoom;
+      } else {
+        smoothedZoom.current = THREE.MathUtils.lerp(smoothedZoom.current, p.zoom, lerpFactor);
+      }
+
+      if (smoothedOffset.current.distanceTo(p.offset) < 0.0005) {
+        smoothedOffset.current.copy(p.offset);
+      } else {
+        smoothedOffset.current.lerp(p.offset, lerpFactor);
+      }
+
+      if (smoothedRotation.current.angleTo(targetRotationRef.current) < 0.0005) {
+        smoothedRotation.current.copy(targetRotationRef.current);
+      } else {
+        smoothedRotation.current.slerp(targetRotationRef.current, lerpFactor);
+      }
+
+      uniforms.uniformType.value = Math.floor(p.fractalType);
+      uniforms.uniformInteracting.value = p.isInteracting ? 1.0 : 0.0;
+      uniforms.uniformInteractionType.value = Math.floor(p.interactionType);
+      uniforms.uniformAdaptiveIterations.value = p.adaptiveIterations;
+      uniforms.uniformAdaptiveSettledIterations.value = p.adaptiveSettledIterations;
+      uniforms.uniformSettleTime.value = p.settleTimeRef.current;
+      uniforms.uniformInteractiveSteps.value = p.interactiveSteps;
+      uniforms.uniformSettledSteps.value = p.settledSteps;
+      uniforms.uniformInteractiveEpsilon.value = p.interactiveEpsilon;
+      uniforms.uniformSettledEpsilon.value = p.settledEpsilon;
+      uniforms.uniformZoom.value = smoothedZoom.current;
+      uniforms.uniformOffset.value.copy(smoothedOffset.current);
+      uniforms.uniformRotation.value.setFromMatrix4(
+        tempMat4.makeRotationFromQuaternion(smoothedRotation.current),
+      );
+
+      uniforms.uniformSlicerEnabled.value = p.slicerEnabled ? 1.0 : 0.0;
+      uniforms.uniformSlicerOffset.value = p.slicerOffset;
+      uniforms.uniformSlicerAxis.value = Math.floor(p.slicerAxis);
+      uniforms.uniformParameters.value.set(
+        p.parameters.qualityOffset,
+        p.parameters.param1,
+        p.parameters.param2,
+        p.parameters.param3,
+      );
+      uniforms.uniformBaseColor.value.set(p.parameters.baseColor || '#ffffff');
+      uniforms.uniformAccentColor.value.set(p.parameters.accentColor || '#ffffff');
+
+      const rendererAny = renderer as any;
+      if (rendererAny.info?.autoReset) {
+        rendererAny.info.reset();
+      }
+      rendererAny._nodes?.nodeFrame?.update?.();
+      renderer.render(scene, camera);
+
+      const latest = propsRef.current;
+      if (isStillSmoothing || latest.isInteracting || !latest.isSettledQualityLocked) {
+        scheduleFrame();
+      } else {
+        lastFrameTimeRef.current = null;
+      }
+    });
+  }, [uniforms]);
+
+  // Swap shader material cleanly on Vite HMR edits without disposing across device.lost retries
+  useEffect(() => {
+    materialRef.current = material;
+    if (meshRef.current && meshRef.current.material !== material) {
+      meshRef.current.material = material;
+    }
+    const prev = prevMaterialRef.current;
+    if (prev !== material) {
+      prev.dispose?.();
+      prevMaterialRef.current = material;
+    }
+    if (isReadyRef.current) {
+      scheduleFrame();
+    }
+  }, [material, scheduleFrame]);
+
+  useEffect(() => {
+    return () => {
+      materialRef.current.dispose?.();
+    };
+  }, []);
 
   // Drop to interactive DPR immediately on input; step up to settled DPR 150ms after input ends
   // so momentum camera damping finishes at high FPS without swapchain thrashing.
@@ -344,172 +340,259 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     return () => clearTimeout(timer);
   }, [props.isInteracting]);
 
+  // Initialize WebGPURenderer, fullscreen quad scene, StrictMode remount serialization & device.lost retry
   useEffect(() => {
     if (!canvasRef.current) return;
-    
+
     lastConfiguredRef.current = null;
     const canvas = canvasRef.current;
     const container = containerRef.current;
-    const initialWidth = container?.clientWidth || canvas.clientWidth || window.innerWidth || 1;
-    const initialHeight = container?.clientHeight || canvas.clientHeight || window.innerHeight || 1;
-    const initialDpr = calculateTargetDpr(
-      initialWidth,
-      initialHeight,
-      window.devicePixelRatio,
-      isDprSettledRef.current,
-      resolutionScaleRef.current
-    );
-    
-    const r = new WebGPURenderer({ canvas, antialias: false });
-    r.setPixelRatio(initialDpr);
-    r.setSize(initialWidth, initialHeight, false);
-    rendererRef.current = r;
-    
     let active = true;
-    
-    // Attempt to initialize the renderer
-    r.init().then(() => {
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let localRenderer: WebGPURenderer | null = null;
+    let geometry: THREE.PlaneGeometry | null = null;
+
+    const startRenderer = () => {
       if (!active) return;
-      
-      // Handle WebGPU device loss
-      // The backend device lost promise resolves when the GPU device is lost
-      // (e.g., due to driver crash, system sleep, or page visibility changes)
-      // @ts-ignore - backend property access
-      const device = r.backend?.device;
-      if (device) {
-        device.lost.then((info: any) => {
-          console.warn(`WebGPU Device Lost: ${info.message}. Reason: ${info.reason}. Restarting renderer...`);
-          if (active) {
-            setStatusMessage("WEBGPU DEVICE LOST. RESTARTING...");
-            setRoot(null);
-            // Delay slightly before retrying to avoid tight loops
-            setTimeout(() => {
-              if (active) setRetryCount(c => c + 1);
-            }, 1000);
-          }
-        });
-      }
-      
-      const width = container?.clientWidth || canvas.clientWidth || window.innerWidth || 1;
-      const height = container?.clientHeight || canvas.clientHeight || window.innerHeight || 1;
-      const dpr = calculateTargetDpr(
-        width,
-        height,
+
+      const initialWidth = container?.clientWidth || window.innerWidth || canvas.clientWidth || 1;
+      const initialHeight = container?.clientHeight || window.innerHeight || canvas.clientHeight || 1;
+      const initialDpr = calculateTargetDpr(
+        initialWidth,
+        initialHeight,
         window.devicePixelRatio,
         isDprSettledRef.current,
-        resolutionScaleRef.current
+        resolutionScaleRef.current,
       );
-      r.setPixelRatio(dpr);
-      r.setSize(width, height, true);
 
-      const r3fRoot = createRoot(canvas);
-      r3fRoot.configure({
-        gl: r,
-        events,
-        frameloop: 'demand',
-        dpr,
-        camera: CAMERA_CONFIG,
-        size: { width, height, top: 0, left: 0 }
+      const r = new WebGPURenderer({ canvas, antialias: false });
+      // Match ACES filmic tone mapping & sRGB output parity with wallpaper screenshot export
+      r.outputColorSpace = THREE.SRGBColorSpace;
+      r.toneMapping = THREE.ACESFilmicToneMapping;
+      r.setPixelRatio(initialDpr);
+      r.setSize(initialWidth, initialHeight, false);
+
+      localRenderer = r;
+      rendererRef.current = r;
+
+      const initTask = r.init();
+      const chainPromise = initTask
+        .then(
+          () => {},
+          () => {},
+        )
+        .finally(() => {
+          if (initChainRef.current === chainPromise) {
+            initChainRef.current = null;
+          }
+        });
+      initChainRef.current = chainPromise;
+
+      initTask
+        .then(() => {
+          const rAny = r as any;
+          if (!active) {
+            rAny._animation?.stop?.();
+            r.dispose?.();
+            return;
+          }
+
+          // Stop Three.js WebGPURenderer's automatic 60Hz internal animation RAF loop
+          // so settled idle frames consume zero CPU timer wakeups and zero GPU work.
+          rAny._animation?.stop?.();
+
+          const device = rAny.backend?.device;
+          if (device?.lost) {
+            device.lost.then((info: any) => {
+              if (!active || info?.reason === 'destroyed') return;
+              console.warn(
+                `WebGPU Device Lost: ${info?.message}. Reason: ${info?.reason}. Restarting renderer...`,
+              );
+              isReadyRef.current = false;
+              setIsReady(false);
+              setStatusMessage('WEBGPU DEVICE LOST. RESTARTING...');
+              retryTimer = setTimeout(() => {
+                if (active) setRetryCount((c) => c + 1);
+              }, 1000);
+            });
+          }
+
+          geometry = new THREE.PlaneGeometry(2, 2);
+          const mesh = new THREE.Mesh(geometry, materialRef.current);
+          const scene = new THREE.Scene();
+          scene.add(mesh);
+          const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -5, 5);
+
+          meshRef.current = mesh;
+          sceneRef.current = scene;
+          cameraRef.current = camera;
+
+          const width = container?.clientWidth || window.innerWidth || canvas.clientWidth || 1;
+          const height = container?.clientHeight || window.innerHeight || canvas.clientHeight || 1;
+          const dpr = calculateTargetDpr(
+            width,
+            height,
+            window.devicePixelRatio,
+            isDprSettledRef.current,
+            resolutionScaleRef.current,
+          );
+          r.setPixelRatio(dpr);
+          r.setSize(width, height, false);
+          uniforms.uniformResolution.value.set(width * dpr, height * dpr);
+
+          lastConfiguredRef.current = { width, height, dpr };
+          setAppliedDpr(dpr);
+          onDprChangeRef.current?.(dpr);
+
+          isReadyRef.current = true;
+          lastFrameTimeRef.current = null;
+          setIsReady(true);
+          scheduleFrame();
+        })
+        .catch((err) => {
+          if (!active) return;
+          console.error('WebGPU Initialization Failed:', err);
+          setStatusMessage('WEBGPU INITIALIZATION FAILED. RETRYING...');
+          retryTimer = setTimeout(() => {
+            if (active) setRetryCount((c) => c + 1);
+          }, 3000);
+        });
+    };
+
+    if (initChainRef.current !== null) {
+      initChainRef.current.then(() => {
+        if (active) startRenderer();
       });
-      
-      lastConfiguredRef.current = { width, height, dpr };
-      setAppliedDpr(dpr);
-      onDprChangeRef.current?.(dpr);
-      rootRef.current = r3fRoot;
-      setRoot(r3fRoot);
-    }).catch(err => {
-      console.error("WebGPU Initialization Failed:", err);
-      setStatusMessage("WEBGPU INITIALIZATION FAILED. RETRYING...");
-      // Retry after a longer delay if initialization failed completely
-      setTimeout(() => {
-        if (active) setRetryCount(c => c + 1);
-      }, 3000);
-    });
+    } else {
+      startRenderer();
+    }
 
     return () => {
       active = false;
-      if (rootRef.current) {
-        rootRef.current.unmount();
-        rootRef.current = null;
+      isReadyRef.current = false;
+      lastFrameTimeRef.current = null;
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
       }
-      if (rendererRef.current) {
-        rendererRef.current.dispose();
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      geometry?.dispose();
+      meshRef.current = null;
+      sceneRef.current = null;
+      cameraRef.current = null;
+      if (localRenderer && (localRenderer as any).initialized !== false) {
+        localRenderer.dispose();
+      }
+      if (rendererRef.current === localRenderer) {
         rendererRef.current = null;
       }
-      setRoot(null);
+      setIsReady(false);
     };
-  }, [retryCount]);
+  }, [retryCount, scheduleFrame, uniforms]);
 
-  // Handle window/container resizing and progressive interactive <-> settled DPR switching.
-  // Note: R3F's internal setSize writes inline `style="width: ...px; height: ...px"` onto <canvas>,
-  // so we must measure `containerRef.current` (the responsive wrapper div) rather than `canvas.clientWidth`.
+  // Handle container resize and progressive interactive <-> settled DPR switching.
   useEffect(() => {
-    if (root && canvasRef.current) {
-      const canvas = canvasRef.current;
-      const container = containerRef.current;
-      const syncSizeAndDpr = () => {
-        const width = container?.clientWidth || window.innerWidth || canvas.clientWidth || 1;
-        const height = container?.clientHeight || window.innerHeight || canvas.clientHeight || 1;
-        const nextDpr = calculateTargetDpr(
-          width,
-          height,
-          window.devicePixelRatio,
-          isDprSettled,
-          activeResolutionScale
-        );
+    if (!isReady || !canvasRef.current) return;
 
-        const prev = lastConfiguredRef.current;
-        if (prev && prev.width === width && prev.height === height && prev.dpr === nextDpr) {
-          return;
-        }
-        lastConfiguredRef.current = { width, height, dpr: nextDpr };
-        
-        if (rendererRef.current) {
-          rendererRef.current.setPixelRatio(nextDpr);
-          rendererRef.current.setSize(width, height, true);
-        }
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    const syncSizeAndDpr = () => {
+      const width = container?.clientWidth || window.innerWidth || canvas.clientWidth || 1;
+      const height = container?.clientHeight || window.innerHeight || canvas.clientHeight || 1;
+      const nextDpr = calculateTargetDpr(
+        width,
+        height,
+        window.devicePixelRatio,
+        isDprSettled,
+        activeResolutionScale,
+      );
 
-        root.configure({
-          gl: rendererRef.current,
-          events,
-          frameloop: 'demand',
-          dpr: nextDpr,
-          camera: CAMERA_CONFIG,
-          size: { width, height, top: 0, left: 0 }
-        });
+      const prev = lastConfiguredRef.current;
+      if (prev && prev.width === width && prev.height === height && prev.dpr === nextDpr) {
+        return;
+      }
+      lastConfiguredRef.current = { width, height, dpr: nextDpr };
 
-        setAppliedDpr(nextDpr);
-        onDprChangeRef.current?.(nextDpr);
-      };
-
-      syncSizeAndDpr();
-      window.addEventListener('resize', syncSizeAndDpr);
-      let resizeObserver: ResizeObserver | null = null;
-      if (typeof ResizeObserver !== 'undefined' && container) {
-        resizeObserver = new ResizeObserver(syncSizeAndDpr);
-        resizeObserver.observe(container);
+      if (rendererRef.current) {
+        rendererRef.current.setPixelRatio(nextDpr);
+        rendererRef.current.setSize(width, height, false);
       }
 
-      return () => {
-        window.removeEventListener('resize', syncSizeAndDpr);
-        if (resizeObserver) resizeObserver.disconnect();
-      };
-    }
-  }, [root, isDprSettled, activeResolutionScale]);
+      uniforms.uniformResolution.value.set(width * nextDpr, height * nextDpr);
+      setAppliedDpr(nextDpr);
+      onDprChangeRef.current?.(nextDpr);
 
-  // Render the scene
-  useEffect(() => {
-    if (root) {
-      root.render(
-        <FractalMesh {...props} dpr={appliedDpr} />
-      );
+      // setSize clears the WebGPU swapchain buffer; always paint a demand frame afterward.
+      scheduleFrame();
+    };
+
+    syncSizeAndDpr();
+    window.addEventListener('resize', syncSizeAndDpr);
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && container) {
+      resizeObserver = new ResizeObserver(syncSizeAndDpr);
+      resizeObserver.observe(container);
     }
-  }, [root, props, appliedDpr]);
+
+    return () => {
+      window.removeEventListener('resize', syncSizeAndDpr);
+      if (resizeObserver) resizeObserver.disconnect();
+    };
+  }, [isReady, isDprSettled, activeResolutionScale, scheduleFrame, uniforms]);
+
+  // Schedule on-demand frame whenever render-affecting uniforms or visibility change.
+  useEffect(() => {
+    if (props.isVisible) {
+      scheduleFrame();
+    } else {
+      lastFrameTimeRef.current = null;
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    }
+  }, [
+    isReady,
+    props.fractalType,
+    props.zoom,
+    props.offset,
+    props.rotation,
+    props.isInteracting,
+    props.interactionType,
+    props.adaptiveIterations,
+    props.adaptiveSettledIterations,
+    props.interactiveSteps,
+    props.settledSteps,
+    props.interactiveEpsilon,
+    props.settledEpsilon,
+    props.slicerEnabled,
+    props.slicerOffset,
+    props.slicerAxis,
+    props.isVisible,
+    appliedDpr,
+    props.parameters.qualityOffset,
+    props.parameters.param1,
+    props.parameters.param2,
+    props.parameters.param3,
+    props.parameters.baseColor,
+    props.parameters.accentColor,
+    scheduleFrame,
+  ]);
+
+  // Wake the loop cleanly when settled quality lock is lifted without re-triggering when it locks.
+  useEffect(() => {
+    if (!props.isSettledQualityLocked && props.isVisible && isReadyRef.current) {
+      scheduleFrame();
+    }
+  }, [props.isSettledQualityLocked, props.isVisible, scheduleFrame]);
 
   return (
     <div ref={containerRef} className="w-full h-full bg-black relative">
-      <canvas 
-        ref={canvasRef} 
+      <canvas
+        ref={canvasRef}
         className="w-full h-full block"
         onContextMenu={(e) => e.preventDefault()}
         onTouchStart={props.onTouchStart}
@@ -520,7 +603,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         onMouseUp={props.onMouseUp}
         onMouseLeave={props.onMouseLeave}
       />
-      {!root && (
+      {!isReady && (
         <div className="absolute inset-0 flex items-center justify-center text-white/50 text-sm font-mono tracking-widest animate-pulse text-center px-4">
           {statusMessage}
         </div>

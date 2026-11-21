@@ -267,4 +267,44 @@ describe('useFractalInteraction', () => {
     });
     expect(panCtx.getState().isInteracting).toBe(false);
   });
+
+  it('keeps active mouse drag interacting when wheel zoom timeout fires mid-drag', () => {
+    const ctx = setupHook(1.2);
+    act(() => {
+      ctx.hook.result.current.handleMouseDown({ button: 0, clientX: 100, clientY: 100 } as unknown as ReactMouseEvent);
+    });
+    ctx.hook.rerender({ interacting: true });
+
+    act(() => {
+      ctx.hook.result.current.handleWheel({
+        deltaY: -120,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent);
+    });
+    expect(ctx.getState().isInteracting).toBe(true);
+    expect(ctx.getState().interactionType).toBe(2);
+
+    // 250ms elapses while mouse drag is still held down -> must remain interacting (type 1)
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(ctx.getState().isInteracting).toBe(true);
+    expect(ctx.getState().interactionType).toBe(1);
+
+    currentTime += 30;
+    act(() => {
+      ctx.hook.result.current.handleMouseMove({
+        clientX: 130,
+        clientY: 115,
+        shiftKey: false,
+        buttons: 1,
+      } as unknown as ReactMouseEvent);
+    });
+    expect(ctx.getState().isInteracting).toBe(true);
+
+    act(() => {
+      ctx.hook.result.current.handleMouseUp();
+    });
+    expect(ctx.getState().isInteracting).toBe(false);
+  });
 });

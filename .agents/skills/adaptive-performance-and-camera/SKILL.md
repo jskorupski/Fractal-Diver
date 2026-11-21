@@ -2,13 +2,13 @@
 name: adaptive-performance-and-camera
 description: >-
   Tune and debug Fractal Diver's 4-tier closed-loop adaptive performance controller, progressive
-  settling, demand-driven React Three Fiber WebGPU lifecycle, DPR budgeting, camera navigation
+  settling, demand-driven direct WebGPURenderer lifecycle, DPR budgeting, camera navigation
   physics, DebugPanel overrides, and 4K wallpaper export. Use when modifying
   usePerformanceAdaptation.ts, dpr.ts, useFractalInteraction.ts, FractalCanvas.tsx,
   DebugPanel.tsx, App.tsx frame-timing/locking logic, or screenshot.ts.
 ---
 
-# Adaptive Performance, R3F Lifecycle & Camera Physics
+# Adaptive Performance, WebGPURenderer Lifecycle & Camera Physics
 
 Use this runbook when adjusting performance tuning knobs, debugging frame-rate, DPR, or resize behavior, modifying camera controls, or updating the wallpaper capture pipeline.
 
@@ -36,21 +36,22 @@ For state transitions, exact EMA weights, and mathematical formulas, see [refere
      - `5` Apollonian: `minInteractiveSteps: 40`, `interactiveSteps: 60`, `maxInteractiveEpsilon: 0.002`, settled iters `8–24` (`+16` zoom cap)
    - Keep Mandelbulb's zoom iteration boost strictly capped (`maxZoomIterBoost = fractalType === 0 ? 6 : 16` in [`src/App.tsx`](../../../src/App.tsx)) so $8^k$ derivative growth cannot overflow single-precision `f32`.
 3. **Settled Quality Lock & [`DebugPanel`](../../../src/components/DebugPanel.tsx) Overrides**:
-   - [`src/App.tsx`](../../../src/App.tsx) locks quality and stops calling `invalidate()` once `!activeInteracting && (updated === false || delta >= 0.2) && settleTimeRef.current >= 1.0 && !isActuallyMoving`.
+   - [`src/App.tsx`](../../../src/App.tsx) locks quality once `!activeInteracting && (updated === false || delta >= 0.2) && settleTimeRef.current >= 1.0 && !isActuallyMoving`, letting `FractalCanvas.tsx` stop scheduling `requestAnimationFrame` (`0` GPU submits and `0` main-thread RAF ticks).
    - Any action that invalidates visuals (interaction start, parameter/slicer update, fractal change, significant window resize > 5px, or manual DebugPanel edit) **must** reset or update `isSettledQualityLocked` appropriately.
    - [`DebugPanel`](../../../src/components/DebugPanel.tsx) displays live `DPR` (`{values.dpr.toFixed(2)}x`) alongside `FPS`, `Settle`, `Epsilon`, `Iterations`, and `Steps`, and routes `interactiveSteps` / `settledSteps` overrides directly through `usePerformanceAdaptation.overrideKnobs` (with settled overrides setting `setIsSettledQualityLocked(true)` so automatic adaptation doesn't overwrite manual edits).
 
 ---
 
-## 2. R3F, `WebGPURenderer` Lifecycle & DPR Budgeting ([`FractalCanvas.tsx`](../../../src/components/FractalCanvas.tsx) & [`dpr.ts`](../../../src/utils/dpr.ts))
+## 2. Direct `WebGPURenderer` Lifecycle & DPR Budgeting ([`FractalCanvas.tsx`](../../../src/components/FractalCanvas.tsx) & [`dpr.ts`](../../../src/utils/dpr.ts))
 
 Preserve every lifecycle guard inside [`src/components/FractalCanvas.tsx`](../../../src/components/FractalCanvas.tsx) and [`src/utils/dpr.ts`](../../../src/utils/dpr.ts):
 
 - **DPR Module Separation**: [`src/utils/dpr.ts`](../../../src/utils/dpr.ts) holds `getDprBounds`, `calculateTargetDpr`, and DPR/pixel-budget constants (`re-exported` from [`FractalCanvas.tsx`](../../../src/components/FractalCanvas.tsx)). Keep `src/App.tsx` importing `getDprBounds` from `src/utils/dpr.ts` rather than `FractalCanvas.tsx` so `App.test.tsx`'s `FractalCanvas` mock remains intact.
-- **Responsive Resize**: R3F's `setSize` writes inline pixel dimensions directly onto `<canvas>`, pinning `canvas.clientWidth`. Always read dimensions from `containerRef.current` (driven by both `window.addEventListener('resize', ...)` and a `ResizeObserver` on `containerRef.current`), then call `rendererRef.current.setSize(width, height, true)` followed by `root.configure(...)`.
-- **Adaptive Pixel-Budget DPR & `CAMERA_CONFIG`**: Compute `dpr` via `calculateTargetDpr` / `getDprBounds` (bounded to `1.1M` pixels / max `1.5x` while interacting, stepping up after `150ms` idle settle to `2.2M` pixels / max `2.25x` on high-DPI phones/tablets, and scaling down to a `0.75x` interactive floor on large `>= 750k` CSS-pixel tablet/desktop viewports in `0.25x` quantized steps), pass both `dpr` and module-level `CAMERA_CONFIG = { position: [0, 0, 1], fov: 50 }` on every `root.configure(...)`, and keep `uniformResolution` synced to physical pixels (`size * activeDpr`) so shader pixel-cone anti-aliasing matches the framebuffer.
-- **Never Drop Slow Frames**: Always report frame time via `onFrameTime(Math.min(delta, 1.0), isStillSmoothing)`. Filtering out `delta >= 0.5` starves the adaptation controller during GPU stalls and blocks `settleTimeRef` from reaching `1.0` to lock.
-- **WebGPU `device.lost` & Shader HMR**: Keep `device.lost` auto-retry (`retryCount` bump) intact, and keep `[uniforms, renderFractal]` as the `useMemo` dependency array for `MeshBasicNodeMaterial` so shader edits recompile under Vite HMR.
+- **Responsive Resize & Swapchain Repaint**: Always read dimensions from `containerRef.current` (driven by both `window.addEventListener('resize', ...)` and a `ResizeObserver` on `containerRef.current`), call `rendererRef.current.setSize(width, height, false)` (keeping responsive CSS sizing intact), update `uniformResolution` in physical pixels (`width * nextDpr, height * nextDpr`), and always call `scheduleFrame()` afterward because `setSize` clears the WebGPU swapchain even when `isSettledQualityLocked === true`.
+- **Adaptive Pixel-Budget DPR & `OrthographicCamera` Quad**: Compute `dpr` via `calculateTargetDpr` / `getDprBounds` (bounded to `1.1M` pixels / max `1.5x` while interacting, stepping up after `150ms` idle settle to `2.2M` pixels / max `2.25x` on high-DPI phones/tablets, and scaling down to a `0.75x` interactive floor on large `>= 750k` CSS-pixel tablet/desktop viewports in `0.25x` quantized steps) and render a fullscreen `PlaneGeometry(2, 2)` quad into `OrthographicCamera(-1, 1, 1, -1, -5, 5)` with `SRGBColorSpace` + `ACESFilmicToneMapping`.
+- **Zero-RAF Idle Sleep & `<StrictMode>` Serialization**: Immediately call `(r as any)._animation?.stop?.()` after `r.init()` resolves and update `_nodes?.nodeFrame?.update?.()` manually per frame so settled views consume `0` idle RAF ticks; serialize initialization across React `<StrictMode>` remounts with `initChainRef`, and ignore `device.lost` when `info?.reason === 'destroyed'`.
+- **Never Drop Slow Frames**: Report consecutive frame times via `onFrameTime(Math.min(rawDelta, 1.0), isStillSmoothing)` (filtering out `delta >= 0.5` starves the adaptation controller), while resetting `lastFrameTimeRef.current = null` on idle stop so wake frames start at nominal `1/60s`.
+- **Shader HMR**: Keep `[uniforms, renderFractal]` as the `useMemo` dependency array for `MeshBasicNodeMaterial` (disposing only superseded HMR materials and on component unmount, never across `device.lost` retries).
 - **Suppress Context Menu**: Keep `onContextMenu={(e) => e.preventDefault()}` on `<canvas>` so right-click panning works cleanly.
 
 ---
@@ -63,7 +64,7 @@ Inside [`src/hooks/useFractalInteraction.ts`](../../../src/hooks/useFractalInter
 - **Panning**: Supports `Shift` + left-drag, right-click + drag (`isRightClickPanRef` / `(e.buttons & 2) !== 0`), and 2-finger drag (disambiguated against pinch via `PINCH_THRESHOLD = 15`, `PAN_THRESHOLD = 10`). World-space sensitivity scales inversely with zoom (`defaultConfig.zoom / current.zoom`).
 - **Progressive Zoom Deceleration (`getZoomDamping`) & Rotation Scaling (`getRotationScale`)**:
   - Zoom-in slows logarithmically as magnification deepens (`1 / (1 + 0.35 * max(0, log2(zoom / defaultZoom)))`), while zoom-out gets a `min(1.0, damping * 1.35)` recovery boost.
-  - Camera transforms smooth inside `FractalMesh` via frame-rate independent exponential damping (`1 - Math.exp(-12 * delta)`).
+  - Camera transforms smooth inside `FractalCanvas` via frame-rate independent exponential damping (`1 - Math.exp(-12 * delta)`).
 - **Camera Coordinate Mapping**: `globalPoint = (currentPoint - uniformOffset) / uniformZoom + uniformOffset`, so larger `zoom` zooms **in** (smaller zooms out) and `offset` shifts in world space (`uv.x ≈ -dot(camRight, offset) * zoom / 3.33`).
 - **Throttle**: Mouse/touch/wheel state updates are throttled at `~60 Hz` (`16ms`) with `wheelTimeoutRef` ending wheel interaction after `200ms`.
 
@@ -73,7 +74,7 @@ Inside [`src/hooks/useFractalInteraction.ts`](../../../src/hooks/useFractalInter
 
 [`takeWallpaperScreenshot`](../../../src/utils/screenshot.ts) creates an isolated offscreen `WebGPURenderer`:
 
-- Explicitly configure `renderer.outputColorSpace = THREE.SRGBColorSpace` and `renderer.toneMapping = THREE.ACESFilmicToneMapping` to match R3F's default color pipeline; without this, exports render flat (`NoToneMapping`).
+- Explicitly configure `renderer.outputColorSpace = THREE.SRGBColorSpace` and `renderer.toneMapping = THREE.ACESFilmicToneMapping` to match `FractalCanvas.tsx`'s color pipeline; without this, exports render flat (`NoToneMapping`).
 - Cap max render dimension at `3840px` (2x supersampling only when `devicePixelRatio < 2`), downsample via a high-smoothing 2D canvas, export `image/jpeg` at `0.95` quality, and immediately dispose geometry, material, scene references, and renderer.
 
 ---
@@ -84,8 +85,9 @@ After any changes to performance adaptation, canvas lifecycle, camera interactio
 ```bash
 npm run lint && npx vitest run --coverage
 ```
-For visual HUD, DPR, and layout verification against built WebGPU assets:
+For visual HUD, DPR, layout, and headless frame-time/idle-lock verification against built WebGPU assets:
 ```bash
 npm run build && npm run probe:ui -- --out-dir /path/to/out
+npm run probe:perf -- --out /path/to/perf-report.json
 ```
 Confirm all tests in `usePerformanceAdaptation.test.ts`, `FractalCanvas.test.tsx`, `DebugPanel.test.tsx`, `fractals.test.ts`, `screenshot.test.ts`, `harness.test.ts`, and `App.test.tsx` (plus DPR helper tests) pass.

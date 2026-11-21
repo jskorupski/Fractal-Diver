@@ -119,7 +119,7 @@ function parseLogoPaths(svgSource: string): {
   });
 
   if (diamondPaths.length === 0) {
-    throw new Error('Could not isolate diamond mark paths from public/logo.svg');
+    throw new Error('Could not isolate diamond mark paths from scripts/assets/logo.svg');
   }
 
   let minX = Infinity;
@@ -704,7 +704,7 @@ async function renderVerificationSheet(
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   const publicDir = path.join(REPO_ROOT, 'public');
-  const logoPath = path.join(publicDir, 'logo.svg');
+  const logoPath = path.join(REPO_ROOT, 'scripts', 'assets', 'logo.svg');
   const logoSource = fs.readFileSync(logoPath, 'utf8');
 
   const { diamondPaths, bounds } = parseLogoPaths(logoSource);

@@ -61,8 +61,8 @@ For curious engineers, here is how the rendering and adaptation loop fits togeth
 
 - **Pure WGSL Raymarching Pipeline (`src/shaders/fractalEngine.ts`)**: Sub-pixel cone clamping prevents sparkling aliasing noise on razor-thin ridges, while 4-tap tetrahedral surface normals, hybrid distance + crevasse Ambient Occlusion, studio two-point lighting, and ACES filmic tonemapping run inside a single `three/tsl` `wgslFn` shader.
 - **4-Tier Non-Destructive Adaptive Controller (`src/hooks/usePerformanceAdaptation.ts`, `src/utils/dpr.ts`)**: Asymmetric Exponential Moving Average (`EMA`) frame-time control sheds load strictly in priority order (**Dynamic DPR (`0.25×` steps) → grazing-ray step cap → pixel-bounded epsilon → emergency iteration floor**) so 3D geometry never pops during normal exploration.
-- **On-Demand React Three Fiber Lifecycle (`src/components/FractalCanvas.tsx`)**: Orchestrates `React 19`, `Three.js` `WebGPURenderer`, `ResizeObserver`-backed physical pixel uniforms, exponential camera damping (`SLERP`), and `device.lost` recovery with `frameloop: 'demand'`.
-- **Zero-Drift Testing & Visual Probing**: An in-memory WGSL-to-JS Pratt-parser transpiler (`src/shaders/fractalEngine.test.ts`) executes live shaders on CPU in Vitest, paired with a Playwright headless Chrome Metal WebGPU probe (`scripts/ui-probe.ts`) for blackout and multi-viewport layout checks.
+- **On-Demand WebGPU Lifecycle (`src/components/FractalCanvas.tsx`)**: Drives `React 19`, `Three.js` `WebGPURenderer` (deduplicated to `three/webgpu`), `ResizeObserver`-backed physical pixel uniforms, exponential camera damping (`SLERP`), and `device.lost` recovery with a demand-scheduled `requestAnimationFrame` loop that stops completely when settled (`0` idle RAF ticks).
+- **Zero-Drift Testing & Visual/Perf Probing**: An in-memory WGSL-to-JS Pratt-parser transpiler (`src/shaders/fractalEngine.test.ts`) executes live shaders on CPU in Vitest, paired with Playwright headless Chrome Metal WebGPU probes (`scripts/ui-probe.ts`, `scripts/perf-probe.ts`) for visual blackout, layout, offline PWA, and frame-time verification.
 
 See the [Architecture Guide](docs/ARCHITECTURE.md) for coordinate transforms, equations, and per-fractal calibration tables.
 
@@ -96,6 +96,7 @@ Open [`http://localhost:3000`](http://localhost:3000) in a WebGPU-capable browse
 | `npm run preview` | Build and preview locally via Cloudflare Wrangler |
 | `npm run probe:ui -- --out-dir <dir>` | Capture settled headless WebGPU screenshots, blackout stats, and layout audits (`dist/` required) |
 | `npm run probe:catalog -- --out-dir <dir>` | Render and visually verify every registered fractal in one contact sheet (`dist/` required) |
+| `npm run probe:perf -- --out <file>` | Benchmark `dist/` bundle totals, `0`-RAF idle lock, and 60-frame orbit+zoom p50/p95 FPS (`dist/` required) |
 | `npm run generate:icons -- --out-dir <dir>` | Regenerate SVG/ICO/PNG favicons, PWA icons, and `public/og-image.jpg` |
 | `npm run deploy` | Build and deploy static assets to Cloudflare Workers |
 

@@ -1,55 +1,58 @@
+/**
+ * @license
+ * SPDX-License-Identifier: MIT
+ */
+
 import { render, screen, act } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import FractalCanvas, { calculateTargetDpr, getDprBounds } from './FractalCanvas';
 import * as THREE from 'three';
 
-// Mock WebGPURenderer
+function createMockRenderer(overrides: Record<string, any> = {}) {
+  return {
+    outputColorSpace: '',
+    toneMapping: 0,
+    init: vi.fn().mockResolvedValue(undefined),
+    setPixelRatio: vi.fn(),
+    setSize: vi.fn(),
+    render: vi.fn(),
+    dispose: vi.fn(),
+    _animation: { stop: vi.fn() },
+    _nodes: { nodeFrame: { update: vi.fn() } },
+    info: { autoReset: true, reset: vi.fn() },
+    backend: {
+      device: {
+        lost: new Promise(() => {}),
+      },
+    },
+    ...overrides,
+  };
+}
+
+// Mock WebGPURenderer & MeshBasicNodeMaterial
 vi.mock('three/webgpu', () => {
   return {
-    WebGPURenderer: vi.fn().mockImplementation(function() {
+    WebGPURenderer: vi.fn().mockImplementation(function () {
+      return createMockRenderer();
+    }),
+    MeshBasicNodeMaterial: vi.fn().mockImplementation(function () {
       return {
-        init: vi.fn().mockResolvedValue(undefined),
-        setPixelRatio: vi.fn(),
-        setSize: vi.fn(),
+        colorNode: null,
         dispose: vi.fn(),
-        backend: {
-          device: {
-            lost: new Promise(() => {}) // Never resolves by default
-          }
-        }
       };
     }),
-    MeshBasicNodeMaterial: vi.fn().mockImplementation(function() {
-      return {
-        colorNode: null
-      };
-    })
   };
 });
 
 // Mock TSL
 vi.mock('three/tsl', () => ({
-  uniform: vi.fn((val) => ({ value: val })),
-  uv: vi.fn(),
-  int: vi.fn(),
-  wgslFn: vi.fn((code) => vi.fn()) // fractalEngine is a function returned by wgslFn
-}));
-
-// Mock R3F
-vi.mock('@react-three/fiber', () => ({
-  createRoot: vi.fn().mockImplementation(() => ({
-    configure: vi.fn(),
-    render: vi.fn(),
-    unmount: vi.fn()
+  uniform: vi.fn((val) => ({
+    value: val,
+    _raw: val,
   })),
-  events: {},
-  useFrame: vi.fn(),
-  useThree: vi.fn().mockReturnValue({
-    size: { width: 100, height: 100 },
-    viewport: { width: 1, height: 1 },
-    invalidate: vi.fn()
-  }),
-  extend: vi.fn()
+  uv: vi.fn(),
+  int: vi.fn((v) => v),
+  wgslFn: vi.fn(() => vi.fn()),
 }));
 
 describe('FractalCanvas Component', () => {
@@ -79,56 +82,57 @@ describe('FractalCanvas Component', () => {
     onMouseDown: vi.fn(),
     onMouseMove: vi.fn(),
     onMouseUp: vi.fn(),
-    onMouseLeave: vi.fn()
+    onMouseLeave: vi.fn(),
   };
 
-  it('renders the canvas element', async () => {
-    await act(async () => {
-      render(<FractalCanvas {...defaultProps} />);
+  it('renders the canvas element, sets sRGB/ACES parity, and stops internal 60Hz Three animation', async () => {
+    const rendererMock = createMockRenderer();
+    const { WebGPURenderer } = await import('three/webgpu');
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      return rendererMock;
     });
+
+    const { unmount } = render(<FractalCanvas {...defaultProps} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
     const canvas = document.querySelector('canvas');
     expect(canvas).toBeInTheDocument();
+    expect(rendererMock.outputColorSpace).toBe(THREE.SRGBColorSpace);
+    expect(rendererMock.toneMapping).toBe(THREE.ACESFilmicToneMapping);
+    expect(rendererMock._animation.stop).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(rendererMock.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('shows initialization message initially', async () => {
+  it('shows initialization message initially and hides it after init resolves', async () => {
     let resolveInit: (val: any) => void;
     const initPromise = new Promise((resolve) => {
       resolveInit = resolve;
     });
 
-    // Temporarily override the mock for this test
     const { WebGPURenderer } = await import('three/webgpu');
-    (WebGPURenderer as any).mockImplementationOnce(function() {
-      return {
-        init: () => initPromise,
-        setPixelRatio: vi.fn(),
-        setSize: vi.fn(),
-        dispose: vi.fn(),
-        backend: { device: { lost: new Promise(() => {}) } }
-      };
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      return createMockRenderer({ init: () => initPromise });
     });
 
     await act(async () => {
       render(<FractalCanvas {...defaultProps} />);
     });
-    
+
     expect(screen.getByText(/INITIALIZING WEBGPU/i)).toBeInTheDocument();
-    
+
     await act(async () => {
       resolveInit!(undefined);
+      await Promise.resolve();
     });
+
+    expect(screen.queryByText(/INITIALIZING WEBGPU/i)).not.toBeInTheDocument();
   });
 
-  it('initializes the renderer and R3F root', async () => {
-    await act(async () => {
-      render(<FractalCanvas {...defaultProps} />);
-    });
-    
-    // We expect the initialization message to disappear once root is set
-    // But in tests, the promise resolution might need more act() calls
-  });
-
-  it('handles WebGPU device loss and retries', async () => {
+  it('handles WebGPU device loss and ignores intentional destroyed reasons on unmount', async () => {
     vi.useFakeTimers();
     let resolveDeviceLost: (val: any) => void;
     const deviceLostPromise = new Promise((resolve) => {
@@ -136,99 +140,86 @@ describe('FractalCanvas Component', () => {
     });
 
     const { WebGPURenderer } = await import('three/webgpu');
-    (WebGPURenderer as any).mockImplementation(function() {
-      return {
-        init: () => Promise.resolve(),
-        setPixelRatio: vi.fn(),
-        setSize: vi.fn(),
-        dispose: vi.fn(),
-        backend: { device: { lost: deviceLostPromise } }
-      };
-    });
+    (WebGPURenderer as any)
+      .mockImplementationOnce(function () {
+        return createMockRenderer({
+          backend: { device: { lost: deviceLostPromise } },
+        });
+      })
+      .mockImplementation(function () {
+        return createMockRenderer();
+      });
 
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { unmount } = render(<FractalCanvas {...defaultProps} />);
     await act(async () => {
-      render(<FractalCanvas {...defaultProps} />);
+      await Promise.resolve();
     });
 
-    // Simulate device loss
     await act(async () => {
       resolveDeviceLost!({ message: 'GPU crashed', reason: 'unknown' });
-      // Resolve microtasks
       await Promise.resolve();
     });
 
     expect(screen.getByText(/WEBGPU DEVICE LOST/i)).toBeInTheDocument();
 
-    // Fast-forward timers for retry
     await act(async () => {
       vi.advanceTimersByTime(1000);
+      await Promise.resolve();
     });
 
-    // After retry, it should show initializing again (or be initialized)
-    // In our mock, it will re-initialize immediately
-    
+    expect(screen.queryByText(/WEBGPU DEVICE LOST/i)).not.toBeInTheDocument();
+
+    unmount();
+    warnSpy.mockRestore();
     vi.useRealTimers();
   });
 
-  it('handles WebGPU initialization failure and retries, plus window resize and FractalMesh frame loop', async () => {
+  it('retries on init failure, measures containerRef on resize, and drives demand RAF smoothing + slow frames', async () => {
     vi.useFakeTimers();
     const { WebGPURenderer } = await import('three/webgpu');
-    const { createRoot, useFrame } = await import('@react-three/fiber');
+    const { uniform } = await import('three/tsl');
 
-    let capturedFrameCallback: ((state: any, delta: number) => void) | null = null;
-    (useFrame as any).mockImplementation((cb: any) => {
-      capturedFrameCallback = cb;
-    });
-
-    let renderedMeshElement: any = null;
-    const mockConfigure = vi.fn();
-    (createRoot as any).mockImplementation(() => ({
-      configure: mockConfigure,
-      render: vi.fn((el) => {
-        renderedMeshElement = el;
-      }),
-      unmount: vi.fn()
-    }));
-
-    // First attempt fails init(), second attempt succeeds with a non-resolving device.lost promise
+    const rendererMock = createMockRenderer();
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     (WebGPURenderer as any)
-      .mockImplementationOnce(function() {
-        return {
+      .mockImplementationOnce(function () {
+        return createMockRenderer({
           init: () => Promise.reject(new Error('No WebGPU adapter')),
-          setPixelRatio: vi.fn(),
-          setSize: vi.fn(),
-          dispose: vi.fn()
-        };
+        });
       })
-      .mockImplementation(function() {
-        return {
-          init: () => Promise.resolve(),
-          setPixelRatio: vi.fn(),
-          setSize: vi.fn(),
-          dispose: vi.fn(),
-          backend: { device: { lost: new Promise(() => {}) } }
-        };
+      .mockImplementation(function () {
+        return rendererMock;
       });
+
+    const rafCallbacks: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.push({ id, cb });
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      const idx = rafCallbacks.findIndex((item) => item.id === id);
+      if (idx !== -1) rafCallbacks.splice(idx, 1);
+    });
 
     const onFrameTime = vi.fn();
     const { rerender, unmount } = render(
-      <FractalCanvas {...defaultProps} onFrameTime={onFrameTime} />
+      <FractalCanvas {...defaultProps} onFrameTime={onFrameTime} />,
     );
 
     await act(async () => {
       await Promise.resolve();
     });
-
     expect(screen.getByText(/WEBGPU INITIALIZATION FAILED/i)).toBeInTheDocument();
 
-    // Advance 3000ms to trigger retry, which uses the default succeeding WebGPURenderer mock
+    // Advance 3000ms to trigger retry, which succeeds
     await act(async () => {
       vi.advanceTimersByTime(3000);
       await Promise.resolve();
     });
 
-    // Simulate R3F pinning canvas.clientWidth to old dimensions while the parent wrapper div resizes to 1440x900
     const canvasEl = document.querySelector('canvas')!;
     const containerEl = canvasEl.parentElement!;
     Object.defineProperty(canvasEl, 'clientWidth', { value: 800, configurable: true });
@@ -236,72 +227,141 @@ describe('FractalCanvas Component', () => {
     Object.defineProperty(containerEl, 'clientWidth', { value: 1440, configurable: true });
     Object.defineProperty(containerEl, 'clientHeight', { value: 900, configurable: true });
 
-    // Trigger window resize and verify R3F configure uses the container dimensions, dpr: 1, and camera config
     await act(async () => {
       window.dispatchEvent(new Event('resize'));
     });
-    expect(mockConfigure).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        frameloop: 'demand',
-        dpr: 1,
-        camera: { position: [0, 0, 1], fov: 50 },
-        size: { width: 1440, height: 900, top: 0, left: 0 }
-      })
+
+    expect(rendererMock.setSize).toHaveBeenLastCalledWith(1440, 900, false);
+    const resolutionUniforms = (uniform as any).mock.results
+      .map((r: any) => r.value)
+      .filter((u: any) => u?.value?.isVector2);
+    const resolutionUniform = resolutionUniforms[resolutionUniforms.length - 1];
+    expect(resolutionUniform.value.x).toBe(1440);
+    expect(resolutionUniform.value.y).toBe(900);
+
+    // Move camera targets so smoothing branches (lerp/slerp) execute during RAF
+    rerender(
+      <FractalCanvas
+        {...defaultProps}
+        zoom={2.5}
+        offset={new THREE.Vector3(1, -1, 0.5)}
+        rotation={new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, 0.4, 0.1))}
+        slicerEnabled={true}
+        isInteracting={true}
+        onFrameTime={onFrameTime}
+      />,
     );
 
-    // Render the captured FractalMesh element to exercise its hooks and useFrame loop
-    expect(renderedMeshElement).toBeTruthy();
-    const meshRender = render(renderedMeshElement);
-    expect(capturedFrameCallback).toBeTypeOf('function');
-
-    // Update FractalMesh with new camera target so smoothing branches (lerp/slerp) execute
-    const movedProps = {
-      ...defaultProps,
-      zoom: 2.5,
-      offset: new THREE.Vector3(1, -1, 0.5),
-      rotation: new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, 0.4, 0.1)),
-      slicerEnabled: true,
-      isInteracting: true,
-      onFrameTime
+    // Execute queued RAF at t=1000ms (wake delta = 1/60s), then consecutive slow frames at t=1016ms (+16ms), t=1766ms (+750ms), t=5266ms (+3.5s -> clamped 1.0s)
+    const runNextRaf = (ts: number) => {
+      const next = rafCallbacks.shift();
+      expect(next).toBeDefined();
+      act(() => {
+        next!.cb(ts);
+      });
     };
-    meshRender.rerender({ ...renderedMeshElement, props: movedProps });
 
-    act(() => {
-      capturedFrameCallback!({}, 0.016);
-    });
-    expect(onFrameTime).toHaveBeenCalledWith(0.016, true);
+    runNextRaf(1000);
+    runNextRaf(1016);
+    expect(onFrameTime).toHaveBeenLastCalledWith(0.016, true);
 
-    // Verify slow frames (>=500ms) are still reported (clamped to <=1.0s) rather than dropped
-    act(() => {
-      capturedFrameCallback!({}, 0.75);
-    });
+    runNextRaf(1766);
     expect(onFrameTime).toHaveBeenLastCalledWith(0.75, true);
 
-    act(() => {
-      capturedFrameCallback!({}, 3.5);
-    });
+    // Verify clamped 1.0s slow frame reporting when still smoothing/non-locked
+    rerender(
+      <FractalCanvas
+        {...defaultProps}
+        zoom={2.5}
+        offset={new THREE.Vector3(1, -1, 0.5)}
+        rotation={new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, 0.4, 0.1))}
+        isInteracting={false}
+        isSettledQualityLocked={false}
+        onFrameTime={onFrameTime}
+      />,
+    );
+    runNextRaf(5266);
     expect(onFrameTime).toHaveBeenLastCalledWith(1.0, false);
 
-    meshRender.unmount();
+    // Now lock settled quality and converge camera to exact target -> 0 subsequent RAFs scheduled!
+    rerender(
+      <FractalCanvas
+        {...defaultProps}
+        zoom={2.5}
+        offset={new THREE.Vector3(1, -1, 0.5)}
+        rotation={new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, 0.4, 0.1))}
+        isInteracting={false}
+        isSettledQualityLocked={true}
+        onFrameTime={onFrameTime}
+      />,
+    );
+    // Snap smoothing to converged target by running one final tick with large dt (1.0s) or advancing until rafCallbacks empties
+    while (rafCallbacks.length > 0) {
+      const lastTs = 6266;
+      runNextRaf(lastTs + 2000);
+    }
+    expect(rafCallbacks.length).toBe(0);
+
+    // 30s idle gap followed by unlock wakes with clean nominal 1/60s delta (not 1.0s poison!)
+    rerender(
+      <FractalCanvas
+        {...defaultProps}
+        zoom={2.6}
+        offset={new THREE.Vector3(1, -1, 0.5)}
+        rotation={new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, 0.4, 0.1))}
+        isInteracting={true}
+        isSettledQualityLocked={false}
+        onFrameTime={onFrameTime}
+      />,
+    );
+    expect(rafCallbacks.length).toBe(1);
+    runNextRaf(38266);
+    expect(onFrameTime).toHaveBeenLastCalledWith(1 / 60, true);
+
+    // Even when locked, a resize (setSize clears swapchain) schedules exactly one repaint frame
+    rerender(
+      <FractalCanvas
+        {...defaultProps}
+        zoom={2.6}
+        offset={new THREE.Vector3(1, -1, 0.5)}
+        rotation={new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, 0.4, 0.1))}
+        isInteracting={false}
+        isSettledQualityLocked={true}
+        onFrameTime={onFrameTime}
+      />,
+    );
+    while (rafCallbacks.length > 0) {
+      runNextRaf(42000);
+    }
+    expect(rafCallbacks.length).toBe(0);
+
+    Object.defineProperty(containerEl, 'clientWidth', { value: 1280, configurable: true });
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(rafCallbacks.length).toBe(1);
+    const rendersBeforeResizePaint = rendererMock.render.mock.calls.length;
+    runNextRaf(43000);
+    expect(rendererMock.render.mock.calls.length).toBe(rendersBeforeResizePaint + 1);
+    expect(rafCallbacks.length).toBe(0);
+
     unmount();
+    cancelSpy.mockRestore();
+    rafSpy.mockRestore();
     consoleErrorSpy.mockRestore();
     vi.useRealTimers();
   });
 
   it('computes pixel-budget DPR across mobile, tablet, Retina desktop, and 1x displays', () => {
-    // Samsung S24 Ultra CSS viewport (412x915 @ 3.5x native DPR)
     expect(calculateTargetDpr(412, 915, 3.5, false)).toBe(1.5);
     expect(calculateTargetDpr(412, 915, 3.5, true)).toBe(2.25);
 
-    // Tablet portrait (820x1180 @ 2.0x native DPR)
     expect(calculateTargetDpr(820, 1180, 2.0, false)).toBe(1);
     expect(calculateTargetDpr(820, 1180, 2.0, true)).toBe(1.5);
 
-    // Large 16-inch Retina MacBook Pro window (1728x1117 @ 2.0x) stays at 1x to protect framerate
     expect(calculateTargetDpr(1728, 1117, 2.0, false)).toBe(1);
     expect(calculateTargetDpr(1728, 1117, 2.0, true)).toBe(1);
 
-    // Standard 1x displays and invalid/zero DPR inputs clamp cleanly to 1
     expect(calculateTargetDpr(1920, 1080, 1.0, true)).toBe(1);
     expect(calculateTargetDpr(412, 915, 0, true)).toBe(1);
     expect(calculateTargetDpr(412, 915, Number.NaN, true)).toBe(1);
@@ -319,70 +379,35 @@ describe('FractalCanvas Component', () => {
 
     try {
       const { WebGPURenderer } = await import('three/webgpu');
-      const { createRoot } = await import('@react-three/fiber');
-
-      const mockSetPixelRatio = vi.fn();
-      const mockSetSize = vi.fn();
-      (WebGPURenderer as any).mockImplementation(function() {
-        return {
-          init: () => Promise.resolve(),
-          setPixelRatio: mockSetPixelRatio,
-          setSize: mockSetSize,
-          dispose: vi.fn(),
-          backend: { device: { lost: new Promise(() => {}) } }
-        };
+      const rendererMock = createMockRenderer();
+      (WebGPURenderer as any).mockImplementation(function () {
+        return rendererMock;
       });
-
-      const mockConfigure = vi.fn();
-      const mockRender = vi.fn();
-      (createRoot as any).mockImplementation(() => ({
-        configure: mockConfigure,
-        render: mockRender,
-        unmount: vi.fn()
-      }));
 
       const { rerender, unmount } = render(<FractalCanvas {...defaultProps} isInteracting={false} />);
       await act(async () => {
         await Promise.resolve();
       });
 
-      expect(mockConfigure).toHaveBeenCalledWith(
-        expect.objectContaining({
-          dpr: 2.25,
-          size: { width: 412, height: 915, top: 0, left: 0 }
-        })
-      );
+      expect(rendererMock.setPixelRatio).toHaveBeenLastCalledWith(2.25);
+      expect(rendererMock.setSize).toHaveBeenLastCalledWith(412, 915, false);
 
       // Start interacting: drops DPR to interactive 1.5x immediately
       rerender(<FractalCanvas {...defaultProps} isInteracting={true} />);
-      expect(mockConfigure).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          dpr: 1.5
-        })
-      );
-      expect(mockRender.mock.calls[mockRender.mock.calls.length - 1][0].props.dpr).toBe(1.5);
+      expect(rendererMock.setPixelRatio).toHaveBeenLastCalledWith(1.5);
 
       // End interacting: stays at 1.5x for 150ms debounce while camera momentum settles
       rerender(<FractalCanvas {...defaultProps} isInteracting={false} />);
       act(() => {
         vi.advanceTimersByTime(50);
       });
-      expect(mockConfigure).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          dpr: 1.5
-        })
-      );
+      expect(rendererMock.setPixelRatio).toHaveBeenLastCalledWith(1.5);
 
       // After 150ms idle settle, steps cleanly up to 2.25x
       await act(async () => {
         vi.advanceTimersByTime(110);
       });
-      expect(mockConfigure).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          dpr: 2.25
-        })
-      );
-      expect(mockRender.mock.calls[mockRender.mock.calls.length - 1][0].props.dpr).toBe(2.25);
+      expect(rendererMock.setPixelRatio).toHaveBeenLastCalledWith(2.25);
 
       unmount();
     } finally {
@@ -395,7 +420,6 @@ describe('FractalCanvas Component', () => {
   });
 
   it('computes getDprBounds and resolutionScale DPR steps across mobile and Retina desktops', () => {
-    // S24 Ultra (412x915 @ 3.5x): interactive [1.0, 1.5], settled [1.0, 2.25]
     expect(getDprBounds(412, 915, 3.5, false)).toEqual({ minDpr: 1, maxDpr: 1.5 });
     expect(getDprBounds(412, 915, 3.5, true)).toEqual({ minDpr: 1, maxDpr: 2.25 });
     expect(calculateTargetDpr(412, 915, 3.5, false, 1.0)).toBe(1.5);
@@ -403,7 +427,6 @@ describe('FractalCanvas Component', () => {
     expect(calculateTargetDpr(412, 915, 3.5, false, 0.67)).toBe(1.0);
     expect(calculateTargetDpr(412, 915, 3.5, false, 0.25)).toBe(1.0);
 
-    // Retina desktop (1728x1117 @ 2.0x): interactive DRS floor 0.75x, settled floor 1.0x
     expect(getDprBounds(1728, 1117, 2.0, false)).toEqual({ minDpr: 0.75, maxDpr: 1 });
     expect(getDprBounds(1728, 1117, 2.0, true)).toEqual({ minDpr: 1, maxDpr: 1 });
     expect(calculateTargetDpr(1728, 1117, 2.0, false, 1.0)).toBe(1.0);
@@ -423,25 +446,10 @@ describe('FractalCanvas Component', () => {
 
     try {
       const { WebGPURenderer } = await import('three/webgpu');
-      const { createRoot } = await import('@react-three/fiber');
-
-      (WebGPURenderer as any).mockImplementation(function() {
-        return {
-          init: () => Promise.resolve(),
-          setPixelRatio: vi.fn(),
-          setSize: vi.fn(),
-          dispose: vi.fn(),
-          backend: { device: { lost: new Promise(() => {}) } }
-        };
+      const rendererMock = createMockRenderer();
+      (WebGPURenderer as any).mockImplementation(function () {
+        return rendererMock;
       });
-
-      const mockConfigure = vi.fn();
-      const mockRender = vi.fn();
-      (createRoot as any).mockImplementation(() => ({
-        configure: mockConfigure,
-        render: mockRender,
-        unmount: vi.fn()
-      }));
 
       const onDprChange = vi.fn();
       const { rerender, unmount } = render(
@@ -450,14 +458,14 @@ describe('FractalCanvas Component', () => {
           isInteracting={true}
           interactiveResolutionScale={1.0}
           onDprChange={onDprChange}
-        />
+        />,
       );
 
       await act(async () => {
         await Promise.resolve();
       });
 
-      expect(mockConfigure).toHaveBeenLastCalledWith(expect.objectContaining({ dpr: 1.5 }));
+      expect(rendererMock.setPixelRatio).toHaveBeenLastCalledWith(1.5);
       expect(onDprChange).toHaveBeenLastCalledWith(1.5);
 
       rerender(
@@ -466,9 +474,9 @@ describe('FractalCanvas Component', () => {
           isInteracting={true}
           interactiveResolutionScale={0.85}
           onDprChange={onDprChange}
-        />
+        />,
       );
-      expect(mockConfigure).toHaveBeenLastCalledWith(expect.objectContaining({ dpr: 1.25 }));
+      expect(rendererMock.setPixelRatio).toHaveBeenLastCalledWith(1.25);
       expect(onDprChange).toHaveBeenLastCalledWith(1.25);
 
       rerender(
@@ -477,9 +485,9 @@ describe('FractalCanvas Component', () => {
           isInteracting={true}
           interactiveResolutionScale={0.67}
           onDprChange={onDprChange}
-        />
+        />,
       );
-      expect(mockConfigure).toHaveBeenLastCalledWith(expect.objectContaining({ dpr: 1.0 }));
+      expect(rendererMock.setPixelRatio).toHaveBeenLastCalledWith(1.0);
       expect(onDprChange).toHaveBeenLastCalledWith(1.0);
 
       unmount();

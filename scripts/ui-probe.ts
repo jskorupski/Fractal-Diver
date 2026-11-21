@@ -25,6 +25,7 @@ const BUILTIN_SCENES = new Set([
   'parameters',
   'slicer',
   'debug',
+  'select-open',
   'hud-hidden',
   'custom',
 ]);
@@ -232,6 +233,12 @@ async function applyScene(
   scene: string,
   options: { viewJson: Record<string, unknown> | null; panels: string[] },
 ): Promise<Record<string, unknown>> {
+  const openListbox = page.getByRole('listbox');
+  if (await openListbox.isVisible().catch(() => false)) {
+    await page.keyboard.press('Escape');
+    await openListbox.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+  }
+
   // Always start from clean panels and hidden override stylesheet reset
   await page.evaluate(() => {
     document.getElementById('probe-hide-hud-style')?.remove();
@@ -356,7 +363,13 @@ async function applyScene(
     }, options.panels);
   }
 
-  return await waitForFractalSettled(page);
+  const settledState = await waitForFractalSettled(page);
+  if (scene === 'select-open') {
+    await page.getByRole('combobox').click();
+    await page.getByRole('listbox').waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForTimeout(180);
+  }
+  return settledState;
 }
 
 interface CapturedArtifact {

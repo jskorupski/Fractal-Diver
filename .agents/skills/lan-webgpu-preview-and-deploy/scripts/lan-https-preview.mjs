@@ -81,7 +81,15 @@ async function main() {
     configFile: false,
     root: repoRoot,
     plugins: [react(), tailwindcss()],
-    resolve: { alias: { '@': path.join(repoRoot, 'src') } },
+    resolve: {
+      alias: [
+        { find: '@', replacement: path.join(repoRoot, 'src') },
+        { find: /^three$/, replacement: 'three/webgpu' },
+      ],
+    },
+    optimizeDeps: {
+      include: ['three/webgpu', 'three/tsl'],
+    },
   };
 
   const httpServer = await createServer({

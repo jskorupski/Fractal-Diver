@@ -1,13 +1,13 @@
-import { clsx, type ClassValue } from "clsx"
-import { twMerge } from "tailwind-merge"
+/**
+ * @license
+ * SPDX-License-Identifier: MIT
+ */
+
+export type ClassValue = string | number | boolean | null | undefined;
 
 /**
- * Combines multiple class names using clsx and merges them with tailwind-merge.
- * This is a standard utility for shadcn/ui components.
- * 
- * @param inputs - Class names or conditional class objects.
- * @returns A merged string of tailwind classes.
+ * Joins conditional class names into a single space-delimited string.
  */
-export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs))
+export function cn(...inputs: ClassValue[]): string {
+  return inputs.filter((v) => typeof v === 'string' && v.length > 0).join(' ');
 }

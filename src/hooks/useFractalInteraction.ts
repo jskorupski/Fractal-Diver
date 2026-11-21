@@ -235,6 +235,10 @@ export function useFractalInteraction({
    */
   const handleTouchEnd = useCallback((e: ReactTouchEvent) => {
     if (e.touches.length === 0) {
+      if (wheelTimeoutRef.current) {
+        clearTimeout(wheelTimeoutRef.current);
+        wheelTimeoutRef.current = null;
+      }
       endInteraction();
       lastTouchRef.current = null;
       lastPinchDistRef.current = null;
@@ -303,6 +307,10 @@ export function useFractalInteraction({
    * Handles mouse up events.
    */
   const handleMouseUp = useCallback(() => {
+    if (wheelTimeoutRef.current) {
+      clearTimeout(wheelTimeoutRef.current);
+      wheelTimeoutRef.current = null;
+    }
     endInteraction();
     isRightClickPanRef.current = false;
     lastTouchRef.current = null;
@@ -327,8 +335,12 @@ export function useFractalInteraction({
     }
 
     wheelTimeoutRef.current = setTimeout(() => {
-      endInteraction();
       wheelTimeoutRef.current = null;
+      if (!lastTouchRef.current) {
+        endInteraction();
+      } else {
+        setInteractionType(1);
+      }
     }, 200);
 
     const rawDelta = -e.deltaY * 0.001;
@@ -346,7 +358,7 @@ export function useFractalInteraction({
         }
       };
     });
-  }, [fractalType, startInteraction, endInteraction, setFractalViews, getZoomDamping]);
+  }, [fractalType, startInteraction, endInteraction, setInteractionType, setFractalViews, getZoomDamping]);
 
   useEffect(() => {
     return () => {

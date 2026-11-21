@@ -332,7 +332,7 @@ export async function createConfiguredContext(
   return context;
 }
 
-function isThirdPartyAnalyticsUrl(targetUrl: string): boolean {
+export function isThirdPartyAnalyticsUrl(targetUrl: string): boolean {
   return (
     targetUrl.includes('googletagmanager.com') ||
     targetUrl.includes('google-analytics.com') ||
@@ -500,7 +500,7 @@ export async function auditViewportGeometry(
     }
 
     const interactiveEls = Array.from(
-      document.querySelectorAll('button, [role="combobox"], input[type="range"]'),
+      document.querySelectorAll('button, [role="combobox"], [role="listbox"], input[type="range"]'),
     );
     for (const el of interactiveEls) {
       const style = window.getComputedStyle(el);

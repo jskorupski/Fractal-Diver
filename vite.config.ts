@@ -74,9 +74,13 @@ export function pwaAutoVersionPlugin(distDirOverride?: string): Plugin {
 export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss(), cloudflare(), pwaAutoVersionPlugin()],
   resolve: {
-    alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url)),
-    },
+    alias: [
+      { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },
+      { find: /^three$/, replacement: 'three/webgpu' },
+    ],
+  },
+  optimizeDeps: {
+    include: ['three/webgpu', 'three/tsl'],
   },
   server: {
     hmr: mode !== 'production',

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { checkDistFreshness } from '../scripts/lib/agent-harness';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(REPO_ROOT, 'public');
@@ -240,6 +241,43 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
         content.includes(staleLicense),
         `Found stale license reference in ${path.relative(REPO_ROOT, filePath)}`,
       ).toBe(false);
+    }
+  });
+
+  it('enforces removed bundle bloat dependencies, unshipped source logo, and fresh dist/ size budgets', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const bannedPkgs = [
+      '@react-three/fiber',
+      '@base-ui/react',
+      'tailwind-merge',
+      'clsx',
+      'tw-animate-css',
+    ];
+    for (const banned of bannedPkgs) {
+      expect(pkg.dependencies?.[banned], `${banned} reintroduced in dependencies`).toBeUndefined();
+      expect(pkg.devDependencies?.[banned], `${banned} reintroduced in devDependencies`).toBeUndefined();
+    }
+
+    expect(fs.existsSync(path.join(PUBLIC_DIR, 'logo.svg'))).toBe(false);
+    expect(fs.existsSync(path.join(REPO_ROOT, 'scripts', 'assets', 'logo.svg'))).toBe(true);
+
+    const distAssetsDir = path.join(REPO_ROOT, 'dist', 'assets');
+    if (fs.existsSync(distAssetsDir) && checkDistFreshness(REPO_ROOT).fresh) {
+      let totalJsBytes = 0;
+      let totalCssBytes = 0;
+      for (const name of fs.readdirSync(distAssetsDir)) {
+        const size = fs.statSync(path.join(distAssetsDir, name)).size;
+        if (name.endsWith('.js')) totalJsBytes += size;
+        if (name.endsWith('.css')) totalCssBytes += size;
+      }
+      // Reduced from ~1,704 KB raw JS and ~41 KB raw CSS
+      expect(totalJsBytes).toBeGreaterThan(0);
+      expect(totalJsBytes).toBeLessThan(1150 * 1024);
+      expect(totalCssBytes).toBeGreaterThan(0);
+      expect(totalCssBytes).toBeLessThan(35 * 1024);
     }
   });
 });
