@@ -65,8 +65,8 @@ flowchart TD
 
 ## 4. 4-Tier Adaptive Performance & Demand-Loop Lifecycle
 
-1. **Interactive Mode (`activeInteracting = isInteracting || isDragging`, 30 FPS / `33.3ms` EMA target)**:
-   - `settleTimeRef.current = 0`.
+1. **Interactive Mode (`activeInteracting = isInteracting || isDragging || isTransitioning`, 30 FPS / `33.3ms` EMA target)**:
+   - Programmatic fractal switches and view resets enter `isTransitioning` (and `settleTimeRef.current = 0` holds whenever `effectiveInteracting || isMoving` is true; `FractalCanvas` also binds `uniformInteracting = 1.0` / `uniformSettleTime = 0.0` while `isStillSmoothing` is true) so cross-fractal camera glides run at interactive quality and DPR instead of chunky 5 FPS settled quality.
    - `usePerformanceAdaptation` tracks frame time via an asymmetric EMA (window `30` when improving, `~10` when lagging, instant `alpha = 0.9` if `delta > 1.5 * avg && delta > 0.1s`, `15%` deadband, `15 Hz` React update throttle).
    - **Strict 4-Tier Non-Destructive Degradation Priority** (with multiplicative spillover if a tier hits its floor/ceiling):
      1. **Tier 1 — Dynamic Resolution Scaling (`interactiveResolutionScale` -> `DPR`)**: Bounded by pure helpers `getDprBounds` / `calculateTargetDpr` in `src/utils/dpr.ts` (re-exported by `FractalCanvas.tsx`, kept separate so `App.tsx` imports `getDprBounds` without breaking `App.test.tsx`'s `FractalCanvas` mock). Drops internal DPR first (`1.5x -> 1.25x -> 1.0x` on high-DPI mobile; down to `0.75x` interactive floor on large `>= 750k` CSS-pixel tablet/desktop viewports), quantized to `0.25x` steps to avoid WebGPU swapchain thrashing — giving quadratic $O(\text{DPR}^2)$ savings with zero fractal shape change.
@@ -76,7 +76,7 @@ flowchart TD
    - **Exact Reverse-Order Recovery (on fast frames)**: Restores `interactiveIterations -> defaultInteractiveIterations` (never exceeds default automatically) -> `interactiveEpsilon -> defaultInteractiveEpsilon` -> `interactiveSteps -> config.interactiveSteps` -> `interactiveResolutionScale -> 1.0`, and only applies sub-pixel polish (`interactiveEpsilon -> minInteractiveEpsilon`) once Tiers 1 and 2 are back at full defaults.
 2. **Settling & Progressive Refinement (5 FPS / `200ms` EMA target)**:
    - On input release, `settledEpsilon` and `settledIterations` inherit `interactiveEpsilon` and `interactiveIterations` cleanly and `settledResolutionScale` resets to `1.0` (while `FractalCanvas` triggers the `150ms` settled DPR step-up up to `2.25x` within the `2.2M` pixel budget).
-   - `settleTimeRef` ramps toward `1.0` (`+delta * 2.5`), smoothly blending interactive and settled shader uniforms while `FractalCanvas` damps `smoothedZoom`, `smoothedOffset`, and `smoothedRotation` toward targets with `1 - exp(-12 * delta)`.
+   - `settleTimeRef` ramps toward `1.0` (`+delta * 2.5`), smoothly blending interactive and settled shader uniforms while `FractalCanvas` damps `smoothedZoom` logarithmically (`exp(lerp(log(cur), log(target), alpha))`) alongside `smoothedOffset` (`lerp`) and `smoothedRotation` (`slerp`) with `1 - exp(-12 * delta)`.
    - Fast frames refine `settledEpsilon` and `settledIterations` via symmetric `sqrt(multiplier)`. Under severe settled lag (`multiplier > 2.5`), `usePerformanceAdaptation` sheds `settledResolutionScale` toward `minSettledScale` first before backing off `settledEpsilon` and `settledIterations` down to the interactive floor.
 3. **Idle Lock (`isSettledQualityLocked`) & Telemetry (`DebugPanel.tsx`)**:
    - Once `!activeInteracting`, `settleTime >= 1.0`, `!isActuallyMoving`, and either `onFrameTime(...) === false` (converged / ceiling hit) or `delta >= 0.2s` (5 FPS budget reached), `App.tsx` sets `isSettledQualityLocked = true` and `FractalCanvas` stops scheduling `requestAnimationFrame` (having also stopped Three.js's internal 60Hz `_animation` timer) — dropping CPU RAF wakeups and GPU utilization to **0** until input, resize, or parameter changes occur.

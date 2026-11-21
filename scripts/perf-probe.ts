@@ -60,10 +60,25 @@ export interface ScenarioPerfResult {
   runtimeErrors: number;
 }
 
+export interface TransitionPerfResult {
+  key: string;
+  viewport: string;
+  fromFractal: number;
+  toFractal: number;
+  movingFrames: number;
+  meanMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  fps: number;
+  activeDpr: number;
+  settledLock: boolean;
+}
+
 export interface PerfProbeReport {
   generatedAt: string;
   bundle: BundleReport;
   scenarios: ScenarioPerfResult[];
+  transitions?: TransitionPerfResult[];
   baselineComparison?: {
     baselinePath: string;
     jsBrotliReductionPct: number;
@@ -441,10 +456,90 @@ function formatKiB(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KiB`;
 }
 
+async function runTransitionBenchmark(
+  page: Page,
+  preset: ViewportPreset,
+): Promise<TransitionPerfResult> {
+  await page.evaluate(() => {
+    const dbg = (window as unknown as {
+      __FRACTAL_DIVER_DEBUG__: { resetView: (t?: number) => void };
+    }).__FRACTAL_DIVER_DEBUG__;
+    dbg.resetView(0);
+  });
+  await waitForFractalSettled(page);
+
+  await page.getByRole('combobox').click();
+  await page.getByRole('option', { name: /Mandelbox/i }).waitFor({ state: 'visible', timeout: 5000 });
+
+  return await page.evaluate((vpName) => {
+    return new Promise<TransitionPerfResult>((resolve, reject) => {
+      const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((el) =>
+        /Mandelbox/i.test(el.textContent || ''),
+      );
+      const dbg = (window as unknown as {
+        __FRACTAL_DIVER_DEBUG__: {
+          getState: () => { isSettledQualityLocked: boolean; settleTime: number; dpr: number };
+        };
+      }).__FRACTAL_DIVER_DEBUG__;
+
+      if (!option || !dbg) {
+        reject(new Error('Missing Mandelbox option or debug bridge for transition benchmark'));
+        return;
+      }
+
+      const movingDeltas: number[] = [];
+      let dprSum = 0;
+      let prevTs: number | null = null;
+      const startedAt = performance.now();
+
+      option.click();
+
+      const step = (ts: number) => {
+        const state = dbg.getState();
+        if (prevTs !== null && state.settleTime === 0 && !state.isSettledQualityLocked) {
+          movingDeltas.push(ts - prevTs);
+          dprSum += Number(state.dpr ?? 1);
+        }
+        prevTs = ts;
+
+        if ((state.isSettledQualityLocked && state.settleTime >= 0.99) || ts - startedAt > 12000) {
+          const sorted = [...movingDeltas].sort((a, b) => a - b);
+          const meanMs =
+            movingDeltas.length > 0
+              ? movingDeltas.reduce((acc, v) => acc + v, 0) / movingDeltas.length
+              : 0;
+          const p50Ms = sorted[Math.floor((sorted.length - 1) * 0.5)] ?? 0;
+          const p95Ms = sorted[Math.floor((sorted.length - 1) * 0.95)] ?? 0;
+          resolve({
+            key: `${vpName}:transition-0-to-4`,
+            viewport: vpName,
+            fromFractal: 0,
+            toFractal: 4,
+            movingFrames: movingDeltas.length,
+            meanMs: Number(meanMs.toFixed(2)),
+            p50Ms: Number(p50Ms.toFixed(2)),
+            p95Ms: Number(p95Ms.toFixed(2)),
+            fps: meanMs > 0 ? Number((1000 / meanMs).toFixed(1)) : 0,
+            activeDpr:
+              movingDeltas.length > 0 ? Number((dprSum / movingDeltas.length).toFixed(2)) : 1,
+            settledLock: Boolean(state.isSettledQualityLocked),
+          });
+          return;
+        }
+
+        window.requestAnimationFrame(step);
+      };
+
+      window.requestAnimationFrame(step);
+    });
+  }, preset.name);
+}
+
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   const bundle = measureDistBundle(REPO_ROOT);
   const scenarios: ScenarioPerfResult[] = [];
+  const transitions: TransitionPerfResult[] = [];
 
   await withHarnessSession(
     { port: opts.port, skipDistCheck: opts.skipDistCheck },
@@ -468,6 +563,12 @@ async function main(): Promise<void> {
               `[perf-probe] ${result.key}: coldSettle=${result.coldSettleMs}ms, idle(presents=${result.idleCanvasPresentsDelta}, gpu=${result.idleGpuSubmitsDelta}, raf=${result.idleRafTicksDelta}), interactive(p50=${result.interactive.p50Ms}ms, p95=${result.interactive.p95Ms}ms, ${result.interactive.fps}fps, dpr=${result.interactive.activeDpr})`,
             );
           }
+
+          const trans = await runTransitionBenchmark(session.page, preset);
+          transitions.push(trans);
+          console.log(
+            `[perf-probe] ${trans.key}: movingFrames=${trans.movingFrames}, mean=${trans.meanMs}ms (p50=${trans.p50Ms}ms, p95=${trans.p95Ms}ms, ${trans.fps}fps, dpr=${trans.activeDpr}, settled=${trans.settledLock})`,
+          );
         } finally {
           await session.close();
         }
@@ -488,6 +589,15 @@ async function main(): Promise<void> {
     if (!s.reSettledLock || s.runtimeErrors > 0) {
       console.error(
         `[perf-probe] FAIL scenario health on ${s.key}: reSettledLock=${s.reSettledLock}, runtimeErrors=${s.runtimeErrors}`,
+      );
+      failed = true;
+    }
+  }
+
+  for (const t of transitions) {
+    if (!t.settledLock || t.movingFrames === 0 || t.meanMs > 48.0) {
+      console.error(
+        `[perf-probe] FAIL smooth transition on ${t.key}: movingFrames=${t.movingFrames}, meanMs=${t.meanMs}, settledLock=${t.settledLock}`,
       );
       failed = true;
     }
@@ -563,6 +673,7 @@ async function main(): Promise<void> {
     generatedAt: new Date().toISOString(),
     bundle,
     scenarios,
+    transitions,
     ...(baselineComparison ? { baselineComparison } : {}),
   };
   fs.writeFileSync(opts.outFile, JSON.stringify(report, null, 2));

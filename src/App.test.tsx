@@ -546,4 +546,78 @@ describe('App Component', () => {
     unmount();
     expect(window.__FRACTAL_DIVER_DEBUG__).toBeUndefined();
   });
+
+  it('keeps fractal switches and view resets in interactive mode until camera motion lands before settling', async () => {
+    let currentTime = 5000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => currentTime);
+
+    render(<App />);
+
+    // First settle on default fractal (0)
+    currentTime += 1100;
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        currentTime += 250;
+        const cb = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].onFrameTime;
+        cb(0.19, false);
+      });
+    }
+    let latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(latestProps.isSettledQualityLocked).toBe(true);
+    expect(latestProps.isInteracting).toBe(false);
+    expect(latestProps.settleTimeRef.current).toBe(1);
+
+    // Switch fractal to Mandelbox via dropdown -> must immediately enter interactive mode and reset settleTime
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Mandelbox/i }));
+    });
+
+    latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(latestProps.fractalType).toBe(4);
+    expect(latestProps.isInteracting).toBe(true);
+    expect(latestProps.isSettledQualityLocked).toBe(false);
+    expect(latestProps.settleTimeRef.current).toBe(0);
+
+    // While camera smoothing reports isMoving=true, settleTime stays 0 and interactive mode remains active
+    await act(async () => {
+      currentTime += 16;
+      latestProps.onFrameTime(0.016, true);
+    });
+    latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(latestProps.isInteracting).toBe(true);
+    expect(latestProps.settleTimeRef.current).toBe(0);
+
+    // Once camera lands (isMoving=false), interactive transition ends and progressive settle -> lock resumes
+    await act(async () => {
+      currentTime += 16;
+      latestProps.onFrameTime(0.016, false);
+    });
+    latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(latestProps.isInteracting).toBe(false);
+
+    currentTime += 1100;
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        currentTime += 250;
+        const cb = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].onFrameTime;
+        cb(0.19, false);
+      });
+    }
+    latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(latestProps.isSettledQualityLocked).toBe(true);
+
+    // Clicking Reset View also enters smooth interactive transition mode cleanly
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /reset/i }));
+    });
+    latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(latestProps.isInteracting).toBe(true);
+    expect(latestProps.isSettledQualityLocked).toBe(false);
+    expect(latestProps.settleTimeRef.current).toBe(0);
+
+    nowSpy.mockRestore();
+  });
 });

@@ -232,8 +232,12 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           : Math.max(0, (now - lastFrameTimeRef.current) / 1000);
       lastFrameTimeRef.current = now;
 
+      const safeSmoothedZoom = Math.max(1e-6, smoothedZoom.current);
+      const safeTargetZoom = Math.max(1e-6, p.zoom);
+      const logZoomDiff = Math.abs(Math.log(safeSmoothedZoom / safeTargetZoom));
+
       const isStillSmoothing =
-        Math.abs(smoothedZoom.current - p.zoom) > 0.0005 ||
+        logZoomDiff > 0.0005 ||
         smoothedOffset.current.distanceTo(p.offset) > 0.0005 ||
         smoothedRotation.current.angleTo(targetRotationRef.current) > 0.0005;
 
@@ -243,10 +247,12 @@ export default function FractalCanvas(props: FractalCanvasProps) {
 
       const lerpFactor = 1.0 - Math.exp(-12 * rawDelta);
 
-      if (Math.abs(smoothedZoom.current - p.zoom) < 0.0005) {
+      if (logZoomDiff < 0.0005) {
         smoothedZoom.current = p.zoom;
       } else {
-        smoothedZoom.current = THREE.MathUtils.lerp(smoothedZoom.current, p.zoom, lerpFactor);
+        smoothedZoom.current = Math.exp(
+          THREE.MathUtils.lerp(Math.log(safeSmoothedZoom), Math.log(safeTargetZoom), lerpFactor),
+        );
       }
 
       if (smoothedOffset.current.distanceTo(p.offset) < 0.0005) {
@@ -261,12 +267,13 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         smoothedRotation.current.slerp(targetRotationRef.current, lerpFactor);
       }
 
+      const isActivelyMoving = p.isInteracting || isStillSmoothing;
       uniforms.uniformType.value = Math.floor(p.fractalType);
-      uniforms.uniformInteracting.value = p.isInteracting ? 1.0 : 0.0;
+      uniforms.uniformInteracting.value = isActivelyMoving ? 1.0 : 0.0;
       uniforms.uniformInteractionType.value = Math.floor(p.interactionType);
       uniforms.uniformAdaptiveIterations.value = p.adaptiveIterations;
       uniforms.uniformAdaptiveSettledIterations.value = p.adaptiveSettledIterations;
-      uniforms.uniformSettleTime.value = p.settleTimeRef.current;
+      uniforms.uniformSettleTime.value = isActivelyMoving ? 0.0 : p.settleTimeRef.current;
       uniforms.uniformInteractiveSteps.value = p.interactiveSteps;
       uniforms.uniformSettledSteps.value = p.settledSteps;
       uniforms.uniformInteractiveEpsilon.value = p.interactiveEpsilon;

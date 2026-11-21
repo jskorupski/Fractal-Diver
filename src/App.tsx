@@ -146,6 +146,9 @@ export default function App() {
   
   // Interaction and visibility states
   const [isInteracting, setIsInteracting] = useState<boolean>(false);
+  const [isTransitioning, setIsTransitioning] = useState<boolean>(false);
+  const isTransitioningRef = useRef<boolean>(false);
+  isTransitioningRef.current = isTransitioning;
   const [interactionType, setInteractionType] = useState<number>(0); // 0: none, 1: pan/rotate, 2: zoom
   const [isVisible, setIsVisible] = useState<boolean>(true);
   const [isSettledQualityLocked, setIsSettledQualityLocked] = useState<boolean>(false);
@@ -164,9 +167,9 @@ export default function App() {
   const framesSinceLastFpsRef = useRef<number>(0);
 
   // --- Performance Adaptation ---
-  // Treat active slider dragging as interactive so parameter/slicer tweaks render at smooth 30fps
-  // and progressively refine once the user releases the slider.
-  const activeInteracting = isInteracting || isDragging;
+  // Treat active slider dragging and programmatic fractal/camera transitions as interactive
+  // so parameter tweaks and camera glides stay smooth at 30fps before progressively refining.
+  const activeInteracting = isInteracting || isDragging || isTransitioning;
 
   const interactiveDprBounds = getDprBounds(viewportSize.width, viewportSize.height, window.devicePixelRatio || 1, false);
   const settledDprBounds = getDprBounds(viewportSize.width, viewportSize.height, window.devicePixelRatio || 1, true);
@@ -244,11 +247,23 @@ export default function App() {
   });
 
   /**
+   * Enters interactive mode for programmatic camera transitions (fractal switch, view reset, or
+   * debug camera jump) so camera damping glides at interactive quality/DPR before settling.
+   */
+  const startCameraTransition = useCallback(() => {
+    settleTimeRef.current = 0;
+    isTransitioningRef.current = true;
+    setIsTransitioning(true);
+    setIsSettledQualityLocked(false);
+  }, []);
+
+  /**
    * Resets the camera view and slicer to the default configuration.
    */
   const resetView = useCallback(() => {
     const config = FRACTAL_CONFIGS[fractalType.toString()];
     if (config) {
+      startCameraTransition();
       updateCurrentView({
         zoom: config.zoom,
         offset: new THREE.Vector3(...config.offset),
@@ -257,7 +272,7 @@ export default function App() {
         slicer: { ...config.slicer }
       });
     }
-  }, [fractalType, updateCurrentView]);
+  }, [fractalType, startCameraTransition, updateCurrentView]);
 
   // --- Lifecycle Hooks ---
 
@@ -327,8 +342,7 @@ export default function App() {
     const applyFractalType = (nextType: number) => {
       if (!FRACTAL_CONFIGS[nextType.toString()]) return;
       fractalTypeRef.current = nextType;
-      settleTimeRef.current = 0;
-      setIsSettledQualityLocked(false);
+      startCameraTransition();
       setFractalType(nextType);
     };
 
@@ -368,6 +382,13 @@ export default function App() {
         if (!FRACTAL_CONFIGS[targetType.toString()]) return;
         if (updates.fractalType !== undefined) {
           applyFractalType(targetType);
+        } else if (
+          updates.zoom !== undefined ||
+          updates.offset !== undefined ||
+          updates.rotation !== undefined ||
+          updates.rotationEuler !== undefined
+        ) {
+          startCameraTransition();
         } else {
           settleTimeRef.current = 0;
           setIsSettledQualityLocked(false);
@@ -427,7 +448,7 @@ export default function App() {
         delete window.__FRACTAL_DIVER_DEBUG__;
       }
     };
-  }, []);
+  }, [startCameraTransition]);
 
   /**
    * Callback for frame timings from the renderer.
@@ -436,11 +457,19 @@ export default function App() {
    */
   const handleFrameTime = useCallback((delta: number, isMoving: boolean) => {
     const now = performance.now();
-    
+
+    let currentlyTransitioning = isTransitioningRef.current;
+    if (currentlyTransitioning && !isMoving) {
+      currentlyTransitioning = false;
+      isTransitioningRef.current = false;
+      setIsTransitioning(false);
+    }
+    const effectiveInteracting = isInteracting || isDragging || currentlyTransitioning;
+
     // Performance optimization: 
     // If not interacting and quality is already locked (maximum quality for current view reached),
     // we stop updating timers and adaptation logic to save CPU/Battery.
-    if (!activeInteracting && isSettledQualityLocked && !isMoving) {
+    if (!effectiveInteracting && isSettledQualityLocked && !isMoving) {
       return;
     }
 
@@ -456,9 +485,9 @@ export default function App() {
     // isActuallyMoving determines if we are still visually updating (momentum zoom, etc)
     const isActuallyMoving = (now - lastActualMoveTimeRef.current < 100) || isMoving;
     
-    // Smoothly transition settleTime from 0.0 (interactive) to 1.0 (settled).
-    // This TSL uniform is used in shaders to interpolate between interactive and settled precision.
-    if (activeInteracting) {
+    // Hold settleTime at 0.0 while interacting or while camera smoothing/momentum is moving
+    // so transitions glide cleanly at interactive shader precision before progressively refining.
+    if (effectiveInteracting || isMoving) {
       settleTimeRef.current = 0;
     } else {
       settleTimeRef.current = Math.min(1.0, settleTimeRef.current + delta * 2.5);
@@ -469,15 +498,15 @@ export default function App() {
 
     // Locking Logic:
     // We lock the quality if:
-    // 1. User is not interacting.
+    // 1. User is not interacting (and no camera transition is in flight).
     // 2. The adaptation hook reports it has reached a stable point (updated === false)
     //    or a fully settled frame has already met/exceeded the 200ms (5fps) settled budget.
     // 3. The visual transition to settled mode is complete (settleTime === 1.0).
     // 4. There is no background movement (momentum/animation).
-    if (!activeInteracting && (updated === false || delta >= 0.2) && settleTimeRef.current >= 1.0 && !isActuallyMoving) {
+    if (!effectiveInteracting && (updated === false || delta >= 0.2) && settleTimeRef.current >= 1.0 && !isActuallyMoving) {
       setIsSettledQualityLocked(true);
     }
-  }, [activeInteracting, onFrameTime, isSettledQualityLocked, lastActualMoveTimeRef]);
+  }, [isInteracting, isDragging, onFrameTime, isSettledQualityLocked, lastActualMoveTimeRef]);
 
   // --- Render Calculations ---
   const currentView = fractalViews[fractalType];
@@ -666,6 +695,8 @@ export default function App() {
           <FractalSelector 
             fractalType={fractalType}
             onFractalChange={(type) => {
+              if (type === fractalType) return;
+              startCameraTransition();
               setFractalType(type);
               setSlicerExpanded(!FRACTAL_CONFIGS[type.toString()]?.slicer.enabled);
             }}

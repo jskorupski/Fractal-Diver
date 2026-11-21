@@ -19,7 +19,7 @@ For state transitions, exact EMA weights, and mathematical formulas, see [refere
 ## 1. Closed-Loop 4-Tier Quality Adaptation ([`usePerformanceAdaptation.ts`](../../../src/hooks/usePerformanceAdaptation.ts), [`dpr.ts`](../../../src/utils/dpr.ts) & [`App.tsx`](../../../src/App.tsx))
 
 1. **Dual-Regime Targets & Strict 4-Tier Cascade**:
-   - **Interactive (`activeInteracting = isInteracting || isDragging`)**: Targets **30 FPS (`33.3ms`)**. When lagging, sheds load strictly in 4-tier priority with multiplicative spillover:
+   - **Interactive (`activeInteracting = isInteracting || isDragging || isTransitioning`)**: Targets **30 FPS (`33.3ms`)**. Programmatic fractal switches and view resets enable `isTransitioning` and hold `settleTimeRef = 0` while camera damping is active (`FractalCanvas` also sets `uniformInteracting = 1.0` / `uniformSettleTime = 0.0` while `isStillSmoothing`), preventing chunky 5 FPS transitions. When lagging, sheds load strictly in 4-tier priority with multiplicative spillover:
      1. **Tier 1 — Dynamic Resolution Scaling (`interactiveResolutionScale` -> `DPR`)**: Bounded by `getDprBounds` (`src/utils/dpr.ts`), dropping internal DPR first (`1.5x -> 1.25x -> 1.0x` on high-DPI mobile; down to `0.75x` interactive floor on large `>= 750k` CSS-pixel tablet/desktop viewports) quantized to `0.25x` increments to avoid WebGPU swapchain thrashing ($O(\text{DPR}^2)$ savings, zero fractal shape change).
      2. **Tier 2 — Grazing-Ray Step Cap (`interactiveSteps`)**: Adapts dynamically within `[config.minInteractiveSteps, config.interactiveSteps]` so silhouette grazing rays and deep dark crevices bail early while front-facing surfaces remain crisp.
      3. **Tier 3 — Pixel-Bounded Surface Threshold (`interactiveEpsilon`)**: `maxInteractiveEpsilon` is tightened to `0.0015–0.002` (~1.5–2px cone max instead of `0.004–0.008`) so thin tendrils never bloat into "melted clay" blobs.
@@ -64,7 +64,7 @@ Inside [`src/hooks/useFractalInteraction.ts`](../../../src/hooks/useFractalInter
 - **Panning**: Supports `Shift` + left-drag, right-click + drag (`isRightClickPanRef` / `(e.buttons & 2) !== 0`), and 2-finger drag (disambiguated against pinch via `PINCH_THRESHOLD = 15`, `PAN_THRESHOLD = 10`). World-space sensitivity scales inversely with zoom (`defaultConfig.zoom / current.zoom`).
 - **Progressive Zoom Deceleration (`getZoomDamping`) & Rotation Scaling (`getRotationScale`)**:
   - Zoom-in slows logarithmically as magnification deepens (`1 / (1 + 0.35 * max(0, log2(zoom / defaultZoom)))`), while zoom-out gets a `min(1.0, damping * 1.35)` recovery boost.
-  - Camera transforms smooth inside `FractalCanvas` via frame-rate independent exponential damping (`1 - Math.exp(-12 * delta)`).
+  - Camera transforms smooth inside `FractalCanvas` via frame-rate independent exponential damping (`1 - Math.exp(-12 * delta)`), using logarithmic zoom interpolation (`exp(lerp(log(cur), log(target), alpha))`) for uniform visual magnification speed across fractal switches and resets.
 - **Camera Coordinate Mapping**: `globalPoint = (currentPoint - uniformOffset) / uniformZoom + uniformOffset`, so larger `zoom` zooms **in** (smaller zooms out) and `offset` shifts in world space (`uv.x ≈ -dot(camRight, offset) * zoom / 3.33`).
 - **Throttle**: Mouse/touch/wheel state updates are throttled at `~60 Hz` (`16ms`) with `wheelTimeoutRef` ending wheel interaction after `200ms`.
 
