@@ -64,6 +64,7 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     expect(html).toContain('<link rel="canonical" href="https://fractal.skorupski.org/" />');
     expect(html).toContain('max-image-preview:large');
     expect(html).toContain('<meta name="theme-color" content="#000000" />');
+    expect(html).not.toContain('viewport-fit=cover');
 
     // Icons & Manifest links
     expect(html).toContain('<link rel="icon" href="/favicon.ico" sizes="48x48" />');
@@ -126,8 +127,22 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
 
     const headers = fs.readFileSync(path.join(PUBLIC_DIR, '_headers'), 'utf8');
     expect(headers).toContain('X-Content-Type-Options: nosniff');
+    expect(headers).toContain('/\n  Cache-Control: no-cache, no-store, must-revalidate');
+    expect(headers).toContain('/index.html\n  Cache-Control: no-cache, no-store, must-revalidate');
+    expect(headers).toContain('/sw.js');
+    expect(headers).toContain('Service-Worker-Allowed: /');
+    expect(headers).toContain('no-cache, no-store, must-revalidate');
+    expect(headers).not.toContain('script-src');
+    expect(headers).not.toContain('connect-src');
     expect(headers).toContain('/og-image.jpg');
     expect(headers).toContain('/assets/*');
+
+    const wrangler = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, 'wrangler.jsonc'), 'utf8'),
+    );
+    expect(wrangler.observability?.enabled).toBe(true);
+
+    expect(fs.existsSync(path.join(PUBLIC_DIR, 'sw.js'))).toBe(true);
   });
 
   it('verifies generated SVG, ICO, PNG launcher icons, and 1200x630 JPEG social preview card', () => {

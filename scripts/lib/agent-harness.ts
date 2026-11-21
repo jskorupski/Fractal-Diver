@@ -332,6 +332,17 @@ export async function createConfiguredContext(
   return context;
 }
 
+function isThirdPartyAnalyticsUrl(targetUrl: string): boolean {
+  return (
+    targetUrl.includes('googletagmanager.com') ||
+    targetUrl.includes('google-analytics.com') ||
+    targetUrl.includes('analytics.google.com') ||
+    targetUrl.includes('cloudflareinsights.com') ||
+    targetUrl.includes('doubleclick.net') ||
+    targetUrl.includes('www.google.com/g/collect')
+  );
+}
+
 /**
  * Create a viewport-bound Playwright context with esbuild `__name` shim and error tracking.
  */
@@ -364,8 +375,13 @@ export async function createViewportContext(
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
       const text = msg.text();
+      const locUrl = msg.location()?.url ?? '';
       // Ignore third-party Google Analytics tag errors when running offline
-      if (text.includes('googletagmanager.com') || text.includes('Failed to load resource: net::ERR_NAME_NOT_RESOLVED')) {
+      if (
+        isThirdPartyAnalyticsUrl(locUrl) ||
+        isThirdPartyAnalyticsUrl(text) ||
+        text.includes('Failed to load resource: net::ERR_NAME_NOT_RESOLVED')
+      ) {
         return;
       }
       errors.consoleErrors.push(text);
@@ -373,7 +389,7 @@ export async function createViewportContext(
   });
   page.on('requestfailed', (req) => {
     const reqUrl = req.url();
-    if (reqUrl.includes('googletagmanager.com') || reqUrl.includes('google-analytics.com')) {
+    if (isThirdPartyAnalyticsUrl(reqUrl)) {
       return;
     }
     errors.failedRequests.push(`${req.method()} ${reqUrl}: ${req.failure()?.errorText ?? 'failed'}`);
@@ -536,6 +552,113 @@ export async function auditViewportGeometry(
     viewport: preset.name,
     passed: !hasErrors,
     ...raw,
+  };
+}
+
+export interface PwaOfflineReport {
+  passed: boolean;
+  swScriptUrl: string | null;
+  cacheKeys: string[];
+  offlineSettled: boolean;
+  issues: string[];
+}
+
+/**
+ * Verify end-to-end Service Worker registration, precaching, and 100% offline WebGPU boot/settle.
+ */
+export async function verifyPwaOfflineReadiness(
+  browser: Browser,
+  url: string,
+): Promise<PwaOfflineReport> {
+  const { context, page, errors } = await createViewportContext(
+    browser,
+    VIEWPORT_PRESETS.desktop,
+    url,
+  );
+  const issues: string[] = [];
+  let swScriptUrl: string | null = null;
+  let cacheKeys: string[] = [];
+  let offlineSettled = false;
+
+  try {
+    await page.waitForFunction(
+      async () => {
+        if (!('serviceWorker' in navigator)) return false;
+        const reg = await navigator.serviceWorker.ready;
+        return Boolean(reg.active);
+      },
+      undefined,
+      { timeout: 12000 },
+    );
+
+    // Ensure controller is attached (clients.claim runs asynchronously after install)
+    const hasController = await page
+      .waitForFunction(() => Boolean(navigator.serviceWorker.controller), undefined, {
+        timeout: 4000,
+      })
+      .then(() => true)
+      .catch(() => false);
+
+    if (!hasController) {
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 });
+      await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), undefined, {
+        timeout: 8000,
+      });
+    }
+
+    const swInfo = await page.evaluate(async () => ({
+      scriptUrl: navigator.serviceWorker.controller?.scriptURL ?? null,
+      cacheKeys: typeof caches !== 'undefined' ? await caches.keys() : [],
+    }));
+    swScriptUrl = swInfo.scriptUrl;
+    cacheKeys = swInfo.cacheKeys;
+
+    if (!swScriptUrl || !swScriptUrl.endsWith('/sw.js')) {
+      issues.push(`Expected controller ending in /sw.js, got "${String(swScriptUrl)}".`);
+    }
+    if (!cacheKeys.some((k) => k.startsWith('fractal-diver-'))) {
+      issues.push(`Expected fractal-diver-* precache key, got [${cacheKeys.join(', ')}].`);
+    }
+
+    // Switch context completely offline, reload cold, and verify settled WebGPU rendering
+    await context.setOffline(true);
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 });
+    await page.waitForFunction(
+      () => {
+        const w = window as unknown as { __FRACTAL_DIVER_DEBUG__?: { getState?: () => unknown } };
+        const canvas = document.querySelector('canvas');
+        return Boolean(w.__FRACTAL_DIVER_DEBUG__ && canvas);
+      },
+      undefined,
+      { timeout: 15000 },
+    );
+    await waitForFractalSettled(page);
+    offlineSettled = true;
+
+    if (errors.pageErrors.length > 0) {
+      issues.push(`Offline pageErrors: ${errors.pageErrors.join(' | ')}`);
+    }
+    if (errors.failedRequests.length > 0) {
+      issues.push(`Offline failedRequests: ${errors.failedRequests.join(' | ')}`);
+    }
+    const nonGaConsoleErrors = errors.consoleErrors.filter(
+      (msg) => !msg.includes('Failed to load resource: net::ERR_INTERNET_DISCONNECTED'),
+    );
+    if (nonGaConsoleErrors.length > 0) {
+      issues.push(`Offline consoleErrors: ${nonGaConsoleErrors.join(' | ')}`);
+    }
+  } catch (err) {
+    issues.push(`PWA offline verification threw: ${(err as Error).message}`);
+  } finally {
+    await context.close().catch(() => {});
+  }
+
+  return {
+    passed: issues.length === 0 && offlineSettled,
+    swScriptUrl,
+    cacheKeys,
+    offlineSettled,
+    issues,
   };
 }
 

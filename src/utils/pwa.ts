@@ -1,0 +1,148 @@
+/**
+ * @license
+ * SPDX-License-Identifier: MIT
+ */
+
+export const IDLE_UPDATE_RELOAD_MS = 5 * 60 * 1000;
+export const UPDATE_CHECK_THROTTLE_MS = 60_000;
+
+export interface PwaRegistrationOptions {
+  isDev?: boolean;
+  port?: string;
+  reloadPage?: () => void;
+  now?: () => number;
+}
+
+/**
+ * Silently register `/sw.js` in production while bypassing local Vite dev / LAN ports (`:3000`, `:3443`).
+ * Updates apply cleanly at online cold boot (Network-First HTML navigation in `sw.js`) or when
+ * returning after `>= 5 minutes` hidden (`pendingControllerUpdate`), with zero in-app prompt or toast UI.
+ */
+export function registerPwaServiceWorker(options: PwaRegistrationOptions = {}): () => void {
+  if (
+    typeof window === 'undefined' ||
+    typeof navigator === 'undefined' ||
+    typeof document === 'undefined' ||
+    !('serviceWorker' in navigator)
+  ) {
+    return () => {};
+  }
+
+  const envDev = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
+  const isDev = options.isDev ?? envDev;
+  const port = options.port ?? window.location.port;
+
+  if (isDev || port === '3000' || port === '3443') {
+    if (typeof navigator.serviceWorker.getRegistrations === 'function') {
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => {});
+    }
+    if (typeof caches !== 'undefined') {
+      void caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((k) => k.startsWith('fractal-diver-'))
+              .map((k) => caches.delete(k)),
+          ),
+        )
+        .catch(() => {});
+    }
+    return () => {};
+  }
+
+  const now = options.now ?? (() => Date.now());
+  const reloadPage = options.reloadPage ?? (() => window.location.reload());
+
+  let hadInitialController = Boolean(navigator.serviceWorker.controller);
+  let pendingControllerUpdate = false;
+  let hiddenSince: number | null =
+    document.visibilityState === 'hidden' ? now() : null;
+  let lastUpdateCheck = 0;
+  let activeRegistration: ServiceWorkerRegistration | null = null;
+  let disposed = false;
+  let loadTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const onControllerChange = () => {
+    if (disposed) return;
+    if (!hadInitialController) {
+      hadInitialController = true;
+      return;
+    }
+    if (
+      document.visibilityState === 'hidden' &&
+      hiddenSince !== null &&
+      now() - hiddenSince >= IDLE_UPDATE_RELOAD_MS
+    ) {
+      reloadPage();
+      return;
+    }
+    pendingControllerUpdate = true;
+  };
+
+  const onVisibilityChange = () => {
+    if (disposed) return;
+    if (document.visibilityState === 'hidden') {
+      hiddenSince = now();
+      return;
+    }
+
+    if (
+      pendingControllerUpdate &&
+      hiddenSince !== null &&
+      now() - hiddenSince >= IDLE_UPDATE_RELOAD_MS
+    ) {
+      pendingControllerUpdate = false;
+      reloadPage();
+      return;
+    }
+
+    hiddenSince = null;
+    if (activeRegistration && now() - lastUpdateCheck >= UPDATE_CHECK_THROTTLE_MS) {
+      lastUpdateCheck = now();
+      void activeRegistration.update().catch(() => {});
+    }
+  };
+
+  let registered = false;
+  const doRegister = () => {
+    if (disposed || registered) return;
+    registered = true;
+    if (loadTimer !== null) {
+      clearTimeout(loadTimer);
+      loadTimer = null;
+    }
+    navigator.serviceWorker
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+      .then((reg) => {
+        if (disposed) return;
+        activeRegistration = reg;
+        lastUpdateCheck = now();
+      })
+      .catch(() => {});
+  };
+
+  navigator.serviceWorker.addEventListener?.('controllerchange', onControllerChange);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  if (document.readyState === 'complete') {
+    doRegister();
+  } else {
+    window.addEventListener('load', doRegister, { once: true });
+    loadTimer = setTimeout(doRegister, 1200);
+  }
+
+  return () => {
+    disposed = true;
+    if (loadTimer !== null) {
+      clearTimeout(loadTimer);
+      loadTimer = null;
+    }
+    window.removeEventListener('load', doRegister);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    navigator.serviceWorker.removeEventListener?.('controllerchange', onControllerChange);
+  };
+}

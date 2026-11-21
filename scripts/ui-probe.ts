@@ -8,9 +8,11 @@ import {
   createConfiguredContext,
   createViewportContext,
   parseViewportSpec,
+  verifyPwaOfflineReadiness,
   waitForFractalSettled,
   withHarnessSession,
   type LayoutAuditReport,
+  type PwaOfflineReport,
   type RuntimeErrorCollector,
   type ViewportPreset,
 } from './lib/agent-harness.js';
@@ -59,6 +61,7 @@ interface CliOptions {
   viewJson: Record<string, unknown> | null;
   panels: string[];
   contactSheet: boolean;
+  pwaCheck: boolean;
 }
 
 /**
@@ -132,6 +135,7 @@ Options:
   --view-json <json>    JSON object passed to window.__FRACTAL_DIVER_DEBUG__.setView(...)
   --panels <list>       Comma-separated HUD panels to open: params,slicer,debug
   --no-contact-sheet    Disable generating probe-contact-sheet.png when >= 2 captures run
+  --skip-pwa-check      Skip offline Service Worker & PWA readiness check
   --port <number>       Base local preview port (Default: 4180)
   --prefix <string>     Optional filename prefix (e.g. "after-")
   --lan                 Bind preview server on 0.0.0.0
@@ -154,6 +158,7 @@ function parseArgs(argv: string[]): CliOptions {
   let viewJson: Record<string, unknown> | null = null;
   let panels: string[] = [];
   let contactSheet = true;
+  let pwaCheck = true;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -190,6 +195,8 @@ function parseArgs(argv: string[]): CliOptions {
       panels = tokens;
     } else if (arg === '--no-contact-sheet') {
       contactSheet = false;
+    } else if (arg === '--skip-pwa-check') {
+      pwaCheck = false;
     } else if (arg === '--lan') {
       lan = true;
     } else if (arg === '--skip-dist-check') {
@@ -216,6 +223,7 @@ function parseArgs(argv: string[]): CliOptions {
     viewJson,
     panels,
     contactSheet,
+    pwaCheck,
   };
 }
 
@@ -478,6 +486,7 @@ async function main(): Promise<void> {
   fs.mkdirSync(opts.outDir, { recursive: true });
 
   const captured: CapturedArtifact[] = [];
+  let pwaOffline: PwaOfflineReport | null = null;
   let hasFailures = false;
 
   await withHarnessSession(
@@ -575,12 +584,30 @@ async function main(): Promise<void> {
           await utilContext.close();
         }
       }
+
+      if (opts.pwaCheck) {
+        pwaOffline = await verifyPwaOfflineReadiness(browser, server.url);
+        console.log(
+          `[ui-probe] pwa offline check: ${pwaOffline.passed ? 'ok' : 'FAIL'} (caches=${pwaOffline.cacheKeys.length}, controller=${pwaOffline.swScriptUrl ?? 'none'})`,
+        );
+        if (!pwaOffline.passed) {
+          for (const issue of pwaOffline.issues) {
+            console.warn(`  [pwa] ${issue}`);
+          }
+          if (opts.strictAudit) {
+            hasFailures = true;
+          }
+        }
+      }
     },
   );
 
   const captures = captured.map((c) => c.record);
   const reportPath = path.join(opts.outDir, `${opts.prefix}probe-report.json`);
-  fs.writeFileSync(reportPath, JSON.stringify({ generatedAt: new Date().toISOString(), captures }, null, 2));
+  fs.writeFileSync(
+    reportPath,
+    JSON.stringify({ generatedAt: new Date().toISOString(), captures, pwaOffline }, null, 2),
+  );
   console.log(`[ui-probe] wrote report -> ${reportPath}`);
 
   if (hasFailures) {

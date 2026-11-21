@@ -28,7 +28,7 @@
 - **Live Shader & Palette Studio**: Adjust geometric constants and primary/accent color palettes interactively while inspecting visual structure.
 - **Adaptive Performance & Idle Refinement**: Targets smooth **30 FPS** motion during drags and scrolls, then progressively sharpens surface edges, detail depth, and distance Ambient Occlusion when idle before locking the render loop at **0% GPU** once converged.
 - **4K Ultra-HD Wallpaper Export**: Capture settled scenes via an offscreen `WebGPURenderer` pass with up to `2×` supersampling (capped at `3840px`), `ACESFilmicToneMapping`, and high-smoothing JPEG export.
-- **Desktop, Touch & Installable PWA**: Built with responsive pointer and multi-touch gestures plus standalone app icon and Web App Manifest support.
+- **Touch, Mouse & Offline Browser Install**: Responsive pointer and multi-touch gestures across phones, tablets, and desktops, with a Web App Manifest and offline Service Worker if you choose to install it from your browser menu.
 
 ## Controls
 

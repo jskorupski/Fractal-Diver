@@ -4,8 +4,16 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
 
+/
+  Cache-Control: no-cache, no-store, must-revalidate
+
 /index.html
-  Cache-Control: public, max-age=0, must-revalidate
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/sw.js
+  Content-Type: application/javascript; charset=utf-8
+  Cache-Control: no-cache, no-store, must-revalidate
+  Service-Worker-Allowed: /
 
 /manifest.webmanifest
   Content-Type: application/manifest+json; charset=utf-8
@@ -24,6 +32,7 @@
   Access-Control-Allow-Origin: *
 
 /favicon.ico
+  Content-Type: image/x-icon
   Cache-Control: public, max-age=604800
 
 /favicon.svg

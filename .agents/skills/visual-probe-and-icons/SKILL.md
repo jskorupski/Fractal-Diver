@@ -53,6 +53,7 @@ The harness (`scripts/lib/agent-harness.ts`) and `scripts/ui-probe.ts` automatic
 2. Wait until `isSettledQualityLocked === true && settleTime >= 0.99` plus 3 animation frames so WebGPU exponential camera damping and settled refinement finish before capturing.
 3. Audit horizontal overflow (`scrollWidth <= innerWidth`), `<main>`/`<header>`/`<h1>` landmarks, `<canvas>` coverage, control viewport containment, panel collisions, and zero app console/page/request errors (ignoring offline GA4 tag requests).
 4. Measure center-region `nonBlackRatio` and `lumaStdDev` per screenshot (`blackout` fails strict mode when `< 2%` lit pixels) and write `<prefix>probe-contact-sheet.png` whenever `>= 2` screenshots are captured so you can visually inspect every view with a single `read_file` call.
+5. Verify end-to-end PWA Service Worker precaching and `context.setOffline(true)` cold-reload WebGPU settle (`verifyPwaOfflineReadiness` — skip with `--skip-pwa-check`).
 
 ---
 

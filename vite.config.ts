@@ -1,11 +1,78 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { cloudflare } from '@cloudflare/vite-plugin';
 
+/**
+ * Stamps a deterministic SHA-256 build hash (`CACHE_VERSION`) and hashed JS/CSS bundle list
+ * into `dist/sw.js` after every production build so offline SW caches stay cleanly versioned.
+ */
+export function pwaAutoVersionPlugin(distDirOverride?: string): Plugin {
+  return {
+    name: 'fractal-diver-pwa-auto-version',
+    apply: 'build',
+    closeBundle() {
+      const distDir = distDirOverride ?? fileURLToPath(new URL('./dist', import.meta.url));
+      const swPath = path.join(distDir, 'sw.js');
+      const indexHtmlPath = path.join(distDir, 'index.html');
+      const assetsDir = path.join(distDir, 'assets');
+      const manifestPath = path.join(distDir, 'manifest.webmanifest');
+      const pkgPath = path.resolve(distDir, '..', 'package.json');
+
+      if (!existsSync(swPath) || !existsSync(indexHtmlPath)) return;
+
+      const hash = createHash('sha256');
+      hash.update(readFileSync(indexHtmlPath));
+
+      if (existsSync(manifestPath)) {
+        hash.update(readFileSync(manifestPath));
+      }
+
+      const assetUrls: string[] = [];
+      if (existsSync(assetsDir)) {
+        for (const file of readdirSync(assetsDir).sort()) {
+          if (file.endsWith('.js') || file.endsWith('.css')) {
+            hash.update(readFileSync(path.join(assetsDir, file)));
+            assetUrls.push(`/assets/${file}`);
+          }
+        }
+      }
+
+      const shortHash = hash.digest('hex').slice(0, 8);
+      let pkgVersion = '0.0.0';
+      if (existsSync(pkgPath)) {
+        try {
+          const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string };
+          if (pkg.version) pkgVersion = pkg.version;
+        } catch {
+          // Ignore malformed package.json
+        }
+      }
+
+      const cacheVersion = `fractal-diver-v${pkgVersion}-${shortHash}`;
+      let swContent = readFileSync(swPath, 'utf8');
+      swContent = swContent.replace(
+        /const CACHE_VERSION = ['"][^'"]+['"];/,
+        `const CACHE_VERSION = '${cacheVersion}';`,
+      );
+      if (assetUrls.length > 0) {
+        const entries = assetUrls.map((u) => `  '${u}',`).join('\n');
+        swContent = swContent.replace(
+          /const APP_SHELL_URLS = \[\r?\n/,
+          `const APP_SHELL_URLS = [\n${entries}\n`,
+        );
+      }
+      writeFileSync(swPath, swContent, 'utf8');
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), tailwindcss(), cloudflare()],
+  plugins: [react(), tailwindcss(), cloudflare(), pwaAutoVersionPlugin()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

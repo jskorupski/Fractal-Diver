@@ -48,7 +48,7 @@ Use the included dual HTTP + self-signed HTTPS script whenever the user asks to 
 
 ## 4. Pre-Release Checks & Cloudflare Workers Deployment
 
-Static SPA hosting is configured in [`wrangler.jsonc`](../../../wrangler.jsonc) (`"not_found_handling": "single-page-application"`) alongside caching/security rules in [`public/_headers`](../../../public/_headers).
+Static SPA hosting is configured in [`wrangler.jsonc`](../../../wrangler.jsonc) (`"not_found_handling": "single-page-application"`) alongside caching/security rules in [`public/_headers`](../../../public/_headers) (including `max-age=0, must-revalidate` and `Service-Worker-Allowed: /` for `/sw.js`, while `public/sw.js` and `src/utils/pwa.ts` automatically bypass `:3000` and `:3443` dev/LAN ports so HMR never stalls behind stale caches).
 
 Run these steps in order before committing or deploying:
 
@@ -56,11 +56,11 @@ Run these steps in order before committing or deploying:
    ```bash
    npm run lint && npx vitest run --coverage
    ```
-2. **Production build**:
+2. **Production build** (stamps SHA-256 `CACHE_VERSION` & bundle URLs into `dist/sw.js`):
    ```bash
    npm run build
    ```
-3. **Visual WebGPU UI & Catalog Check** (`npm run probe:ui` / `npm run probe:catalog` against fresh `dist/`):
+3. **Visual WebGPU UI, Offline PWA & Catalog Check** (`npm run probe:ui` / `npm run probe:catalog` against fresh `dist/`):
    ```bash
    npm run probe:ui -- --out-dir /path/to/out
    npm run probe:catalog -- --out-dir /path/to/out
