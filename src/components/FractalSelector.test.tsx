@@ -184,4 +184,65 @@ describe('FractalSelector', () => {
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
     expect(onFractalChange).not.toHaveBeenCalled();
   });
+
+  it('renders optional Step Back button with aria-disabled guard when onStepBack is provided', () => {
+    const onStepBack = vi.fn();
+    const { rerender } = render(
+      <FractalSelector
+        fractalType={0}
+        onFractalChange={vi.fn()}
+        onResetView={vi.fn()}
+        canStepBack={false}
+        onStepBack={onStepBack}
+      />,
+    );
+
+    const backBtn = screen.getByRole('button', { name: /step back/i });
+    expect(backBtn).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(backBtn);
+    expect(onStepBack).not.toHaveBeenCalled();
+
+    rerender(
+      <FractalSelector
+        fractalType={0}
+        onFractalChange={vi.fn()}
+        onResetView={vi.fn()}
+        canStepBack={true}
+        onStepBack={onStepBack}
+      />,
+    );
+    expect(backBtn).toHaveAttribute('aria-disabled', 'false');
+    fireEvent.click(backBtn);
+    expect(onStepBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores focus to trigger on Tab and closes via Escape pressed on trigger', async () => {
+    render(
+      <FractalSelector
+        fractalType={0}
+        onFractalChange={vi.fn()}
+        onResetView={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByRole('combobox', { name: /select fractal/i });
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+    const listbox = screen.getByRole('listbox');
+    await act(async () => {
+      fireEvent.keyDown(listbox, { key: 'Tab' });
+    });
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
+
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.keyDown(trigger, { key: 'Escape' });
+    });
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+  });
 });

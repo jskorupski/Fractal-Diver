@@ -37,12 +37,14 @@ describe('SlicerControls', () => {
       );
 
       expect(screen.getByText('Slicer Controls')).toBeInTheDocument();
-      
+
       const buttons = screen.getAllByRole('button');
-      // Axis buttons: X, Y, Z
-      expect(buttons.length).toBe(3);
-      fireEvent.click(buttons[0]!); // Click X axis
+      // Header collapse/expand toggle + Axis buttons: X, Y, Z
+      expect(buttons.length).toBe(4);
+      fireEvent.click(screen.getByRole('button', { name: 'X' }));
       expect(onUpdate).toHaveBeenCalledWith({ axis: 0 });
+      fireEvent.click(screen.getByRole('button', { name: /slicer controls/i }));
+      expect(onExpandToggle).toHaveBeenCalledTimes(1);
     });
 
     it('returns null when not enabled', () => {

@@ -1,7 +1,8 @@
 import { render, screen, fireEvent, act } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import App from './App';
 import FractalCanvas from './components/FractalCanvas';
+import { encodeViewHash } from './utils/viewHistory';
 
 // Mock FractalCanvas because it uses WebGL/WebGPU which is not available in jsdom
 vi.mock('./components/FractalCanvas', () => ({
@@ -15,6 +16,7 @@ vi.mock('./components/FractalCanvas', () => ({
       onMouseMove={props.onMouseMove}
       onMouseUp={props.onMouseUp}
       onMouseLeave={props.onMouseLeave}
+      onDoubleClick={props.onDoubleClick}
     />
   ))
 }));
@@ -22,6 +24,10 @@ vi.mock('./components/FractalCanvas', () => ({
 const mockFractalCanvas = FractalCanvas as any;
 
 describe('App Component', () => {
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+    vi.restoreAllMocks();
+  });
   it('renders the application title', () => {
     render(<App />);
     expect(screen.getByText(/Fractal Diver/i)).toBeInTheDocument();
@@ -255,45 +261,33 @@ describe('App Component', () => {
     nowSpy.mockRestore();
   });
 
-  it('handles mouse wheel zooming and decelerates zoom increments at deeper zoom levels', () => {
+  it('handles mouse wheel zooming beyond legacy 1000x caps without artificial +6 iteration clamps', () => {
     let currentTime = 1000;
     const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => currentTime);
 
     render(<App />);
     const container = screen.getByTestId('app-container');
-    
+
     // Scroll down (zoom out)
     fireEvent.wheel(container, { deltaY: 100 });
-    
+
     const firstCallProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     // Mandelbulb default zoom is 1.2. With deltaY = 100, zoom should decrease.
     expect(firstCallProps.zoom).toBeLessThan(1.2);
+    expect(firstCallProps.cameraPosition).toBeDefined();
+    expect(firstCallProps.focusDist).toBeCloseTo(5.0 / firstCallProps.zoom, 6);
 
-    // Now zoom in repeatedly and verify relative zoom multiplier slows down at higher zoom
-    currentTime += 50;
-    fireEvent.wheel(container, { deltaY: -1000 });
-    const zoom1 = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].zoom;
-
-    currentTime += 50;
-    fireEvent.wheel(container, { deltaY: -1000 });
-    const zoom2 = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].zoom;
-
-    currentTime += 50;
-    fireEvent.wheel(container, { deltaY: -1000 });
-    const zoom3 = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].zoom;
-
-    const ratio1 = zoom2 / zoom1;
-    const ratio2 = zoom3 / zoom2;
-    expect(ratio2).toBeLessThan(ratio1);
-
-    // Zoom in very deeply on Mandelbulb and verify iterations stay bounded by the f32 precision ceiling
-    for (let i = 0; i < 15; i++) {
+    // Zoom in repeatedly and verify unbounded Powers-of-Ten magnification surpasses legacy 1000.0 cap
+    // while passing base adaptive iterations (continuous LOD runs in WGSL via coneOctaves)
+    for (let i = 0; i < 30; i++) {
       currentTime += 50;
       fireEvent.wheel(container, { deltaY: -2000 });
     }
     const deepZoomProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
-    expect(deepZoomProps.adaptiveIterations).toBeLessThanOrEqual(18);
-    expect(deepZoomProps.adaptiveSettledIterations).toBeLessThanOrEqual(20);
+    expect(deepZoomProps.zoom).toBeGreaterThan(1000.0);
+    expect(deepZoomProps.focusDist).toBeCloseTo(5.0 / deepZoomProps.zoom, 12);
+    expect(deepZoomProps.adaptiveIterations).toBe(8);
+    expect(deepZoomProps.adaptiveSettledIterations).toBe(10);
 
     nowSpy.mockRestore();
   });
@@ -532,7 +526,9 @@ describe('App Component', () => {
     const updated = bridge!.getState();
     expect(updated.fractalType).toBe(4);
     expect(updated.view?.zoom).toBeCloseTo(0.27);
-    expect(updated.view?.offset).toEqual([-3.0, 0.08, 2.3]);
+    expect(updated.view?.offset[0]).toBeCloseTo(-3.0, 12);
+    expect(updated.view?.offset[1]).toBeCloseTo(0.08, 12);
+    expect(updated.view?.offset[2]).toBeCloseTo(2.3, 12);
     expect(updated.view?.parameters.baseColor).toBe('#ec4899');
     expect(updated.view?.slicer).toEqual({ enabled: true, axis: 1, offset: 0.25 });
     expect(updated.panels.paramsEnabled).toBe(true);
@@ -619,5 +615,385 @@ describe('App Component', () => {
     expect(latestProps.settleTimeRef.current).toBe(0);
 
     nowSpy.mockRestore();
+  });
+
+  it('supports canonical position/focusDist in debug bridge, settled-slice completion locking, and onAccumulationInvalidated', async () => {
+    const { getGpuTierConfig } = await import('./utils/gpuTier');
+    let currentTime = 9000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => currentTime);
+
+    render(<App />);
+    const bridge = window.__FRACTAL_DIVER_DEBUG__!;
+
+    // Canonical deep-zoom setView round-trip
+    act(() => {
+      bridge.setView({
+        fractalType: 1,
+        position: [-0.5, 0.25, -1e-9],
+        focusDist: 5e-10,
+      });
+    });
+
+    const state = bridge.getState();
+    expect(state.fractalType).toBe(1);
+    expect(state.view?.position).toEqual([-0.5, 0.25, -1e-9]);
+    expect(state.view?.focusDist).toBe(5e-10);
+    expect(state.view?.zoom).toBeCloseTo(1e10, -4);
+
+    // Wire tier detection + finish camera transition
+    let latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    await act(async () => {
+      latestProps.onTierDetected(getGpuTierConfig('desktop-high'));
+      latestProps.onFrameTime(0.016, false, { mode: 'interactive', completedAccumulation: false });
+    });
+
+    latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(latestProps.targetSettledSamples).toBe(16);
+    expect(latestProps.isSettledQualityLocked).toBe(false);
+
+    // Intermediate settled slice does NOT lock even at 250ms
+    await act(async () => {
+      currentTime += 250;
+      latestProps.settleTimeRef.current = 0.5;
+      latestProps.onFrameTime(0.25, false, {
+        mode: 'settled-slice',
+        completedAccumulation: false,
+        tileIndex: 0,
+        tileCount: 1,
+        sampleIndex: 0,
+        targetSamples: 2,
+      });
+    });
+    latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(latestProps.isSettledQualityLocked).toBe(false);
+
+    // Final settled slice locks immediately on completedAccumulation === true && settleTime >= 1.0
+    await act(async () => {
+      currentTime += 120;
+      latestProps.settleTimeRef.current = 1.0;
+      latestProps.onFrameTime(0.02, false, {
+        mode: 'settled-slice',
+        completedAccumulation: true,
+        tileIndex: 0,
+        tileCount: 1,
+        sampleIndex: 1,
+        targetSamples: 2,
+      });
+    });
+    latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(latestProps.isSettledQualityLocked).toBe(true);
+
+    // Accumulation invalidation unlocks and resets settleTime cleanly
+    await act(async () => {
+      latestProps.onAccumulationInvalidated();
+    });
+    latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(latestProps.isSettledQualityLocked).toBe(false);
+    expect(latestProps.settleTimeRef.current).toBe(0);
+
+    nowSpy.mockRestore();
+  });
+
+  it('locks settled-slice completion even when completedAccumulation lands < 100ms after the last pointer move', async () => {
+    let currentTime = 12000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => currentTime);
+
+    render(<App />);
+    const canvas = screen.getByTestId('fractal-canvas');
+
+    // Rapid mouse down -> move -> up (< 100ms before final settled slice completes)
+    fireEvent.mouseDown(canvas, { clientX: 200, clientY: 200 });
+    currentTime += 25;
+    fireEvent.mouseMove(canvas, { clientX: 216, clientY: 208 });
+    fireEvent.mouseUp(canvas);
+
+    // Within 40ms of the move (< 100ms lastActualMoveTimeRef threshold), settled-slice finishes
+    currentTime += 40;
+    await act(async () => {
+      const latest = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+      latest.settleTimeRef.current = 1.0;
+      latest.onFrameTime(0.02, false, {
+        mode: 'settled-slice',
+        completedAccumulation: true,
+        tileIndex: 0,
+        tileCount: 1,
+        sampleIndex: 0,
+        targetSamples: 1,
+      });
+    });
+
+    const lockedProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(lockedProps.isSettledQualityLocked).toBe(true);
+
+    nowSpy.mockRestore();
+  });
+
+  it('shows live ScaleReadout, supports Double-Click dive -> Step Back & Backspace across fractals without hijacking inputs', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () =>
+        ({
+          left: 0,
+          top: 0,
+          width: 1280,
+          height: 720,
+          right: 1280,
+          bottom: 720,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect
+    );
+
+    render(<App />);
+    const readout = screen.getByTestId('scale-readout');
+    expect(readout.textContent).toContain('1.2×');
+    expect(readout.textContent).toContain('Sculpture');
+
+    const stepBackBtn = screen.getByRole('button', { name: /step back/i });
+    expect(stepBackBtn).toHaveAttribute('aria-disabled', 'true');
+
+    // Double-click center of canvas dives deeper into Mandelbulb and pushes prior view to history
+    const canvas = screen.getByTestId('fractal-canvas');
+    await act(async () => {
+      fireEvent.doubleClick(canvas, { button: 0, clientX: 640, clientY: 360 });
+    });
+
+    expect(stepBackBtn).toHaveAttribute('aria-disabled', 'false');
+    const zoomedProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(zoomedProps.zoom).toBeGreaterThan(2.5);
+    expect(screen.getByTestId('scale-readout').textContent).not.toContain('1.2×');
+    expect(screen.getByTestId('anchor-reticle').style.transform).toContain('translate3d(');
+
+    // Switch to Menger Sponge (fractal 1) -> pushes zoomed Mandelbulb onto history
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Menger Sponge/i }));
+    });
+    expect(
+      mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].fractalType
+    ).toBe(1);
+
+    // Backspace inside an input (Parameter/Debug input) must NOT step back
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+    });
+    const slider = screen.getByLabelText(/Scale/i);
+    await act(async () => {
+      fireEvent.keyDown(slider, { key: 'Backspace' });
+    });
+    expect(
+      mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].fractalType
+    ).toBe(1);
+
+    // Clicking Step Back pops back across fractals onto zoomed Mandelbulb (not old Menger!)
+    await act(async () => {
+      fireEvent.click(stepBackBtn);
+    });
+    const afterCrossBack = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(afterCrossBack.fractalType).toBe(0);
+    expect(afterCrossBack.zoom).toBeCloseTo(zoomedProps.zoom, 5);
+
+    // Window Backspace returns all the way back to initial 1.2x Mandelbulb
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Backspace' });
+    });
+    const afterKeyBack = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(afterKeyBack.zoom).toBeCloseTo(1.2, 6);
+    expect(stepBackBtn).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('boots synchronously from #v= URL hash, updates on Share button click, and announces copy status', async () => {
+    const encodedHash = encodeViewHash(4, {
+      position: [0.5, 0.3, -3.9623925440362546 - 5e-7],
+      focusDist: 5e-7,
+      rotation: [0, 0, 0, 1],
+      parameters: {
+        qualityOffset: 0,
+        param1: 2.0,
+        param2: 0.135,
+        param3: 1.0,
+        baseColor: '#112233',
+        accentColor: '#abcdef',
+      },
+      slicer: { enabled: true, axis: 1, offset: -0.25 },
+    });
+    window.history.replaceState(null, '', `/${encodedHash}`);
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    render(<App />);
+    const initialProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(initialProps.fractalType).toBe(4);
+    expect(initialProps.zoom).toBeCloseTo(1e7, -2);
+    expect(initialProps.isInteracting).toBe(false);
+    expect(initialProps.slicerEnabled).toBe(true);
+    expect(initialProps.slicerOffset).toBe(-0.25);
+    expect(screen.getByTestId('scale-readout').textContent).toContain('1.0 × 10⁷×');
+
+    const shareBtn = screen.getByRole('button', { name: /share view link/i });
+    expect(shareBtn.textContent).toContain('Share');
+    await act(async () => {
+      fireEvent.click(shareBtn);
+    });
+    expect(writeTextMock).toHaveBeenCalledTimes(1);
+    expect(writeTextMock.mock.calls[0][0]).toContain('#v=');
+    expect(window.location.hash.startsWith('#v=')).toBe(true);
+    expect(shareBtn).toHaveAttribute('aria-label', 'Copied shareable view link');
+    expect(shareBtn.textContent).toContain('Copied');
+    expect(screen.getByRole('status').textContent).toContain('Copied shareable view link');
+
+    // hashchange restores encoded fractal view and pushes current view to Step Back stack
+    const nextHash = encodeViewHash(1, {
+      position: [-0.5, 0.25, -2.5],
+      focusDist: 2.5,
+      rotation: [0, 0, 0, 1],
+      parameters: { qualityOffset: 0, param1: 3.48, param2: 0, param3: 0 },
+      slicer: { enabled: false, axis: 2, offset: 0 },
+    });
+    window.history.replaceState(null, '', `/${nextHash}`);
+    await act(async () => {
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    expect(
+      mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].fractalType
+    ).toBe(1);
+    expect(screen.getByRole('button', { name: /step back/i })).toHaveAttribute(
+      'aria-disabled',
+      'false'
+    );
+  });
+
+  it('handles Share URL-ready fallback, open-listbox Backspace guard, Alt+ArrowLeft step-back, Inside badge, Slicer drag dimming, and prototype-safe debugBridge', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () =>
+        ({
+          left: 0,
+          top: 0,
+          width: 1280,
+          height: 720,
+          right: 1280,
+          bottom: 720,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect
+    );
+
+    // Reject modern clipboard and fail execCommand -> 'URL Ready' visible & Label-in-Name preserved
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+    const origExecCommand = (document as any).execCommand;
+    (document as any).execCommand = vi.fn().mockReturnValue(false);
+
+    vi.useFakeTimers();
+    render(<App />);
+
+    const shareBtn = screen.getByRole('button', { name: /share view link/i });
+    await act(async () => {
+      fireEvent.click(shareBtn);
+    });
+    expect(shareBtn).not.toBeDisabled();
+    expect(shareBtn.textContent).toContain('URL Ready');
+    expect(shareBtn).toHaveAttribute('aria-label', 'URL Ready in address bar');
+    expect(screen.getByRole('status').textContent).toContain('Updated address bar view link');
+
+    act(() => {
+      vi.advanceTimersByTime(2005);
+    });
+    expect(shareBtn.textContent).toContain('Share');
+    vi.useRealTimers();
+    (document as any).execCommand = origExecCommand;
+
+    // Debug bridge rejects prototype keys and invalid types, then jumps inside Mandelbulb hollow shell
+    const bridge = window.__FRACTAL_DIVER_DEBUG__!;
+    bridge.setFractalType('constructor' as unknown as number);
+    expect(bridge.getState().fractalType).toBe(0);
+    bridge.setView({ fractalType: 99, zoom: 2 });
+    expect(bridge.getState().fractalType).toBe(0);
+
+    // Switch to Menger -> push view history -> test open-listbox Backspace guard & Alt+ArrowLeft
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Menger Sponge/i }));
+    });
+    expect(bridge.getState().fractalType).toBe(1);
+
+    // Open combobox listbox and press Backspace -> must NOT step back while dropdown is open
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'));
+    });
+    expect(document.querySelector('[role="listbox"]')).not.toBeNull();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Backspace' });
+    });
+    expect(bridge.getState().fractalType).toBe(1);
+
+    // Close listbox and press Alt+ArrowLeft -> steps back to Mandelbulb (fractal 0)
+    await act(async () => {
+      fireEvent.keyDown(document.querySelector('[role="listbox"]')!, { key: 'Escape' });
+    });
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowLeft', altKey: true });
+    });
+    expect(bridge.getState().fractalType).toBe(0);
+
+    // Move camera inside Mandelbulb hollow cavity via debugBridge + mouse orbit -> 'Inside' badge shows
+    await act(async () => {
+      bridge.setView({ position: [0, 0, -0.5], focusDist: 1.0 });
+    });
+    const canvas = screen.getByTestId('fractal-canvas');
+    await act(async () => {
+      fireEvent.mouseDown(canvas, { button: 0, clientX: 640, clientY: 360 });
+    });
+    await act(async () => {
+      fireEvent.mouseMove(canvas, { clientX: 660, clientY: 360, buttons: 1 });
+    });
+    await act(async () => {
+      fireEvent.mouseUp(canvas);
+    });
+    expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
+
+    // Moving back outside via debugBridge.setView syncs Interior indicator directly without dragging
+    await act(async () => {
+      bridge.setView({ position: [0, 0, -5], focusDist: 5 });
+    });
+    expect(screen.getByTestId('scale-readout').textContent).not.toContain('Inside');
+
+    // SlicerPanel data-testid, slider drag dimming, and window blur drag cleanup
+    fireEvent.click(screen.getByTestId('slicer-toggle'));
+    const slicerPanel = screen.getByTestId('slicer-panel');
+    expect(slicerPanel).toBeInTheDocument();
+    const offsetSlider = screen.getByRole('slider', { name: /offset/i });
+    fireEvent.mouseDown(offsetSlider);
+    expect(screen.getByTestId('main-controls-group').className).toContain('opacity-20');
+    fireEvent(window, new Event('blur'));
+    expect(screen.getByTestId('main-controls-group').className).toContain('opacity-100');
+
+    // Per-fractal slicer state is preserved across fractal switches
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Menger Sponge/i }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /^Mandelbulb$/i }));
+    });
+    expect(screen.getByTestId('slicer-toggle')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('slicer-panel')).toBeInTheDocument();
   });
 });

@@ -1,31 +1,114 @@
 import { takeWallpaperScreenshot } from './screenshot';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as THREE from 'three';
-import { WebGPURenderer } from 'three/webgpu';
+import { WebGPURenderer, RenderTarget } from 'three/webgpu';
+
+const mockState = vi.hoisted(() => ({
+  callOrder: [] as string[],
+  onSubmittedWorkDone: vi.fn().mockResolvedValue(undefined),
+  createdRTs: [] as any[],
+  rendererInstance: null as any,
+}));
 
 vi.mock('three', async () => {
-    const actual = await vi.importActual('three') as any;
-    return {
-        ...actual,
-    };
+  const actual = (await vi.importActual('three')) as any;
+  return {
+    ...actual,
+  };
 });
 
-vi.mock('three/webgpu', async () => {
-    const renderObject = {
+vi.mock('three/webgpu', () => {
+  return {
+    WebGPURenderer: vi.fn().mockImplementation(function () {
+      const renderObject = {
+        outputColorSpace: '',
+        toneMapping: 0,
+        autoClear: true,
         setPixelRatio: vi.fn(),
         setSize: vi.fn(),
-        renderAsync: vi.fn().mockResolvedValue(undefined),
-        dispose: vi.fn(),
+        setRenderTarget: vi.fn(),
+        setScissorTest: vi.fn(),
+        initRenderTarget: vi.fn(),
+        render: vi.fn(),
+        dispose: vi.fn(() => mockState.callOrder.push('renderer.dispose')),
         init: vi.fn().mockResolvedValue(undefined),
-    };
-    return {
-        WebGPURenderer: vi.fn().mockImplementation(function() { return renderObject; }),
-        MeshBasicNodeMaterial: class { set colorNode(v: any) {}; dispose() {} }
-    };
+        backend: {
+          device: {
+            queue: {
+              onSubmittedWorkDone: mockState.onSubmittedWorkDone,
+            },
+          },
+        },
+      };
+      mockState.rendererInstance = renderObject;
+      return renderObject;
+    }),
+    MeshBasicNodeMaterial: class {
+      colorNode: any = null;
+      blending = 1;
+      depthTest = true;
+      depthWrite = true;
+      dispose() {
+        mockState.callOrder.push('material.dispose');
+      }
+    },
+    RenderTarget: vi.fn().mockImplementation(function (w = 1, h = 1, options: Record<string, any> = {}) {
+      const rt = {
+        width: w,
+        height: h,
+        options,
+        texture: { isRenderTargetTexture: true, width: w, height: h },
+        scissor: { set: vi.fn() },
+        dispose: vi.fn(() => mockState.callOrder.push('rt.dispose')),
+      };
+      mockState.createdRTs.push(rt);
+      return rt;
+    }),
+  };
 });
+
+vi.mock('three/tsl', () => ({
+  uniform: vi.fn((val, type) => ({ value: val, _raw: val, _type: type })),
+  uv: vi.fn(),
+  int: vi.fn((v) => v),
+  float: vi.fn((v) => {
+    const node: any = {
+      value: v,
+      add: vi.fn(() => node),
+      div: vi.fn(() => node),
+    };
+    return node;
+  }),
+  vec4: vi.fn((x, y, z, w) => ({ x, y, z, w })),
+  ivec2: vi.fn((v) => ({ value: v })),
+  screenCoordinate: { isScreenCoordinate: true },
+  textureLoad: vi.fn((tex) => ({ value: tex })),
+  select: vi.fn((c, a, b) => ({ c, a, b })),
+  equal: vi.fn((a, b) => ({ a, b })),
+  mix: vi.fn((a, b, w) => ({ a, b, w })),
+  max: vi.fn((a, b) => ({ a, b })),
+  wgslFn: vi.fn(() =>
+    vi.fn(() => ({
+      toVar: vi.fn(() => ({ isSampleVar: true })),
+    })),
+  ),
+}));
 
 describe('takeWallpaperScreenshot', () => {
   beforeEach(() => {
+    mockState.callOrder.length = 0;
+    mockState.createdRTs.length = 0;
+    mockState.onSubmittedWorkDone.mockClear();
+
+    Object.defineProperty(window, 'screen', {
+      value: { width: 1280, height: 720 },
+      configurable: true,
+    });
+    Object.defineProperty(window, 'devicePixelRatio', {
+      value: 1,
+      configurable: true,
+    });
+
     vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
       if (tag === 'canvas') {
         return {
@@ -33,60 +116,75 @@ describe('takeWallpaperScreenshot', () => {
           height: 0,
           toDataURL: vi.fn().mockReturnValue('data:image/png;base64,mock'),
           toBlob: vi.fn((cb) => cb(new Blob(['mock_content'], { type: 'image/jpeg' }))),
-          getContext: vi.fn().mockReturnValue({ drawImage: vi.fn() })
+          getContext: vi.fn().mockReturnValue({ drawImage: vi.fn() }),
         } as any;
       }
       if (tag === 'a') {
-        const link = {
-            href: '',
-            download: '',
-            click: vi.fn()
-        };
-        return link as any;
+        return {
+          href: '',
+          download: '',
+          click: vi.fn(),
+        } as any;
       }
       return document.createElement(tag);
     });
-    
+
     vi.spyOn(document.body, 'appendChild').mockImplementation((v) => v);
     vi.spyOn(document.body, 'removeChild').mockImplementation((v) => v);
   });
 
   afterEach(() => {
-      vi.restoreAllMocks();
+    vi.restoreAllMocks();
   });
 
-  it('runs successfully with standard params', async () => {
+  it('runs 4 Halton samples into HalfFloatType targets with sRGB/ACES parity and disposes RTs before renderer', async () => {
     await takeWallpaperScreenshot({
-        fractalType: 0,
-        zoom: 2.0,
-        offset: new THREE.Vector3(),
-        rotation: new THREE.Quaternion(),
-        parameters: { qualityOffset: 0, param1: 1, param2: 2, param3: 3, baseColor: '#ffffff', accentColor: '#000000' },
-        slicerEnabled: false,
-        slicerOffset: 0,
-        slicerAxis: 2,
-        adaptiveSettledIterations: 50,
-        settledSteps: 100,
-        interactiveSteps: 0,
-        interactiveEpsilon: 0.001,
-        settledEpsilon: 0.0001
+      fractalType: 0,
+      cameraPosition: [0, 0, -2.5],
+      focusDist: 2.5,
+      zoom: 2.0,
+      offset: new THREE.Vector3(),
+      rotation: new THREE.Quaternion(),
+      parameters: {
+        qualityOffset: 0,
+        param1: 1,
+        param2: 2,
+        param3: 3,
+        baseColor: '#ffffff',
+        accentColor: '#000000',
+      },
+      slicerEnabled: false,
+      slicerOffset: 0,
+      slicerAxis: 2,
+      adaptiveSettledIterations: 50,
+      settledSteps: 100,
+      interactiveSteps: 0,
+      interactiveEpsilon: 0.001,
+      settledEpsilon: 0.0001,
     });
 
-    // Check we instantiated a renderer with sRGB color space & ACES tone mapping matching FractalCanvas
     expect(WebGPURenderer).toHaveBeenCalled();
-    const rendererInstance = (WebGPURenderer as any).mock.results[0].value;
+    expect(RenderTarget).toHaveBeenCalledTimes(2);
+    expect(mockState.createdRTs[0].options.type).toBe(THREE.HalfFloatType);
+
+    const rendererInstance = mockState.rendererInstance;
     expect(rendererInstance.outputColorSpace).toBe(THREE.SRGBColorSpace);
     expect(rendererInstance.toneMapping).toBe(THREE.ACESFilmicToneMapping);
+    // 2560x1440 => 10 strips per sample, paced every 5 strips = 2 syncs/sample * 4 samples + 1 blit = 9
+    expect(mockState.onSubmittedWorkDone).toHaveBeenCalledTimes(9);
+    expect(mockState.callOrder.indexOf('rt.dispose')).toBeLessThan(
+      mockState.callOrder.indexOf('renderer.dispose'),
+    );
   });
 
-  it('caps resolution at 3840px on ultra-high-DPI screens', async () => {
+  it('caps resolution at 3840px on ultra-high-DPI screens and scissor-tiles ~400k px strips', async () => {
     Object.defineProperty(window, 'screen', {
       value: { width: 2560, height: 1440 },
-      configurable: true
+      configurable: true,
     });
     Object.defineProperty(window, 'devicePixelRatio', {
       value: 2,
-      configurable: true
+      configurable: true,
     });
 
     const createdCanvases: any[] = [];
@@ -99,8 +197,8 @@ describe('takeWallpaperScreenshot', () => {
           getContext: vi.fn().mockReturnValue({
             imageSmoothingEnabled: false,
             imageSmoothingQuality: 'low',
-            drawImage: vi.fn()
-          })
+            drawImage: vi.fn(),
+          }),
         };
         createdCanvases.push(c);
         return c as any;
@@ -124,12 +222,52 @@ describe('takeWallpaperScreenshot', () => {
       settledSteps: 800,
       interactiveSteps: 120,
       interactiveEpsilon: 0.0005,
-      settledEpsilon: 0.0001
+      settledEpsilon: 0.0001,
     });
 
     // nativeWidth = 2560 * 2 = 5120 -> capped to 3840
     expect(createdCanvases[0].width).toBe(3840);
     expect(createdCanvases[0].height).toBe(2160);
+
+    // 3840x2160 (~8.29M px) -> 21 horizontal strips * 4 samples + 1 blit = 85 render calls
+    expect(mockState.rendererInstance.setScissorTest).toHaveBeenCalledWith(true);
+    expect(mockState.rendererInstance.render.mock.calls.length).toBeGreaterThan(80);
+    // 21 strips paced every 5 strips => 5 syncs/sample * 4 + 1 blit = 21
+    expect(mockState.onSubmittedWorkDone).toHaveBeenCalledTimes(21);
+  });
+
+  it('disposes renderer when init rejects before allocations', async () => {
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      const r = {
+        outputColorSpace: '',
+        toneMapping: 0,
+        setSize: vi.fn(),
+        init: vi.fn().mockRejectedValue(new Error('WebGPU init failed')),
+        dispose: vi.fn(() => mockState.callOrder.push('renderer.dispose')),
+      };
+      mockState.rendererInstance = r;
+      return r;
+    });
+
+    await expect(
+      takeWallpaperScreenshot({
+        fractalType: 0,
+        zoom: 1.2,
+        offset: new THREE.Vector3(),
+        rotation: new THREE.Quaternion(),
+        parameters: { qualityOffset: 0, param1: 8, param2: 0, param3: 0 },
+        slicerEnabled: false,
+        slicerOffset: 0,
+        slicerAxis: 2,
+        adaptiveSettledIterations: 10,
+        settledSteps: 800,
+        interactiveSteps: 120,
+        interactiveEpsilon: 0.0005,
+        settledEpsilon: 0.0001,
+      }),
+    ).rejects.toThrow('WebGPU init failed');
+
+    expect(mockState.rendererInstance.dispose).toHaveBeenCalledTimes(1);
   });
 
   it('rejects when canvas.toBlob returns null', async () => {
@@ -139,7 +277,7 @@ describe('takeWallpaperScreenshot', () => {
           width: 0,
           height: 0,
           toBlob: vi.fn((cb) => cb(null)),
-          getContext: vi.fn().mockReturnValue(null)
+          getContext: vi.fn().mockReturnValue(null),
         } as any;
       }
       return document.createElement(tag);
@@ -159,8 +297,48 @@ describe('takeWallpaperScreenshot', () => {
         settledSteps: 800,
         interactiveSteps: 120,
         interactiveEpsilon: 0.0005,
-        settledEpsilon: 0.0001
-      })
+        settledEpsilon: 0.0001,
+      }),
     ).rejects.toThrow('Failed to create blob from HD canvas');
+  });
+
+  it('rejects WebGL fallback backends and skips renderer.dispose() when _initialized === false', async () => {
+    const animDispose = vi.fn();
+    const backendDispose = vi.fn();
+    let disposeFn!: ReturnType<typeof vi.fn>;
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      disposeFn = vi.fn();
+      return {
+        outputColorSpace: '',
+        toneMapping: 0,
+        _initialized: false,
+        _animation: { stop: vi.fn(), dispose: animDispose },
+        setSize: vi.fn(),
+        init: vi.fn().mockResolvedValue(undefined),
+        dispose: disposeFn,
+        backend: { isWebGLBackend: true, dispose: backendDispose },
+      };
+    });
+
+    await expect(
+      takeWallpaperScreenshot({
+        fractalType: 0,
+        zoom: 1.2,
+        offset: new THREE.Vector3(),
+        rotation: new THREE.Quaternion(),
+        parameters: { qualityOffset: 0, param1: 8, param2: 0, param3: 0 },
+        slicerEnabled: false,
+        slicerOffset: 0,
+        slicerAxis: 2,
+        adaptiveSettledIterations: 10,
+        settledSteps: 800,
+        interactiveSteps: 120,
+        interactiveEpsilon: 0.0005,
+        settledEpsilon: 0.0001,
+      }),
+    ).rejects.toThrow('WebGPU is unavailable for offscreen wallpaper capture');
+    expect(disposeFn).not.toHaveBeenCalled();
+    expect(animDispose).toHaveBeenCalledTimes(1);
+    expect(backendDispose).toHaveBeenCalledTimes(1);
   });
 });

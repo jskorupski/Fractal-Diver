@@ -71,8 +71,44 @@ export function pwaAutoVersionPlugin(distDirOverride?: string): Plugin {
   };
 }
 
+/**
+ * Compacts static WGSL template string segments in `src/shaders/fractalEngine.ts` during
+ * production builds by trimming horizontal/line whitespace and full-line `//` comments while
+ * preserving template interpolation boundaries and keeping all non-template TS syntax untouched.
+ */
+export function wgslCompactPlugin(): Plugin {
+  return {
+    name: 'fractal-diver-wgsl-compact',
+    apply: 'build',
+    enforce: 'pre',
+    transform(code, id) {
+      const normalized = id.replace(/\\/g, '/').split('?')[0];
+      if (!normalized.endsWith('/src/shaders/fractalEngine.ts')) return null;
+      const compacted = code.replace(/`([^`]*)`/gs, (_, body: string) => {
+        const inner = body.replace(/\$\{[^}]+\}|(?:[^$]|\$(?!\{))+/gs, (seg) => {
+          if (seg.startsWith('${')) return seg;
+          const hadLead = /^\s/.test(seg);
+          const hadTrail = /\s$/.test(seg);
+          const cleaned = seg
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => l && !l.startsWith('//'))
+            .join(' ')
+            .replace(/  +/g, ' ')
+            .replace(/ *([(){},;]) */g, '$1')
+            .replace(/ ([=+*\-<>]|==|!=|<=|>=|&&|\|\||->) /g, '$1');
+          if (!cleaned) return hadLead || hadTrail ? ' ' : '';
+          return `${hadLead ? ' ' : ''}${cleaned}${hadTrail ? ' ' : ''}`;
+        });
+        return `\`${inner}\``;
+      });
+      return { code: compacted, map: null };
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), tailwindcss(), cloudflare(), pwaAutoVersionPlugin()],
+  plugins: [react(), tailwindcss(), wgslCompactPlugin(), cloudflare(), pwaAutoVersionPlugin()],
   resolve: {
     alias: [
       { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },

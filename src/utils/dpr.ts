@@ -11,6 +11,48 @@ export const LARGE_VIEWPORT_PIXEL_THRESHOLD = 750_000;
 export const MIN_LARGE_VIEWPORT_INTERACTIVE_DPR = 0.75;
 
 /**
+ * Optional per-hardware-tier DPR and physical-pixel budget overrides.
+ */
+export interface TierDprBudget {
+  interactivePixelBudget: number;
+  settledPixelBudget: number;
+  maxInteractiveDpr: number;
+  maxSettledDpr: number;
+  largeViewportPixelThreshold?: number;
+  minLargeViewportInteractiveDpr?: number;
+  allowSubOneMaxDpr?: boolean;
+}
+
+/**
+ * Returns a deep-zoom (`df64`) DPR budget that caps interactive pixel work per frame
+ * (`320k`/`420k`/`750k` px, scaling down to `0.35`) and caps Retina settled `df64`
+ * accumulation (`600k`/`900k`/`1.5M` px, `1.25x`/`1.5x` max settled DPR).
+ */
+export function getDeepZoomDprBudget(
+  tierId: 'mobile-low' | 'mobile-high' | 'desktop-high',
+  baseBudget: TierDprBudget
+): TierDprBudget {
+  const deepInteractiveBudget =
+    tierId === 'mobile-low' ? 320_000 : tierId === 'mobile-high' ? 420_000 : 750_000;
+  const deepSettledBudget =
+    tierId === 'mobile-low' ? 600_000 : tierId === 'mobile-high' ? 900_000 : 1_500_000;
+  const deepMaxSettledDpr = tierId === 'mobile-low' ? 1.25 : 1.5;
+  return {
+    ...baseBudget,
+    interactivePixelBudget: Math.min(baseBudget.interactivePixelBudget, deepInteractiveBudget),
+    settledPixelBudget: Math.min(baseBudget.settledPixelBudget, deepSettledBudget),
+    maxSettledDpr: Math.min(baseBudget.maxSettledDpr, deepMaxSettledDpr),
+    largeViewportPixelThreshold: 1,
+    minLargeViewportInteractiveDpr: 0.35,
+    allowSubOneMaxDpr: true,
+  };
+}
+
+function resolvePositive(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+/**
  * Computes minimum and maximum allowable DPR bounds for a given CSS viewport, native DPR,
  * and interaction regime. Large viewports (>= 750k CSS pixels) may step down to 0.75x DPR
  * during interactive dynamic resolution scaling while keeping settled DPR >= 1.0x.
@@ -19,25 +61,43 @@ export function getDprBounds(
   width: number,
   height: number,
   devicePixelRatio: number = 1,
-  isSettled: boolean = true
+  isSettled: boolean = true,
+  tierBudget?: Partial<TierDprBudget>
 ): { minDpr: number; maxDpr: number } {
   const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
-  const rawArea = Number.isFinite(width) && Number.isFinite(height) ? width * height : 1;
-  const cssPixels = Math.max(1, rawArea);
+  const safeWidth = Number.isFinite(width) && width > 0 ? width : 1;
+  const safeHeight = Number.isFinite(height) && height > 0 ? height : 1;
+  const cssPixels = Math.max(1, safeWidth * safeHeight);
+
+  const interactiveBudget = resolvePositive(tierBudget?.interactivePixelBudget, INTERACTIVE_PIXEL_BUDGET);
+  const settledBudget = resolvePositive(tierBudget?.settledPixelBudget, SETTLED_PIXEL_BUDGET);
+  const maxInteractive = resolvePositive(tierBudget?.maxInteractiveDpr, MAX_INTERACTIVE_DPR);
+  const maxSettled = resolvePositive(tierBudget?.maxSettledDpr, MAX_SETTLED_DPR);
+  const largeThreshold = resolvePositive(tierBudget?.largeViewportPixelThreshold, LARGE_VIEWPORT_PIXEL_THRESHOLD);
+  const minLargeInteractive = resolvePositive(
+    tierBudget?.minLargeViewportInteractiveDpr,
+    MIN_LARGE_VIEWPORT_INTERACTIVE_DPR
+  );
+  const allowSubOne = Boolean(tierBudget?.allowSubOneMaxDpr);
 
   let maxDpr: number;
-  if (safeDpr <= 1) {
+  if (safeDpr === 1 && (isSettled || !allowSubOne)) {
     maxDpr = 1;
-  } else {
-    const pixelBudget = isSettled ? SETTLED_PIXEL_BUDGET : INTERACTIVE_PIXEL_BUDGET;
-    const cap = isSettled ? MAX_SETTLED_DPR : MAX_INTERACTIVE_DPR;
+  } else if (safeDpr < 1) {
+    const pixelBudget = isSettled ? settledBudget : interactiveBudget;
+    const cap = isSettled ? maxSettled : maxInteractive;
     const budgetDpr = Math.sqrt(pixelBudget / cssPixels);
-    maxDpr = Math.max(1, Math.floor(Math.min(safeDpr, cap, budgetDpr) * 4) / 4);
+    maxDpr = Math.max(0.25, Math.floor(Math.min(safeDpr, cap, budgetDpr) * 4) / 4);
+  } else {
+    const pixelBudget = isSettled ? settledBudget : interactiveBudget;
+    const cap = isSettled ? maxSettled : maxInteractive;
+    const budgetDpr = Math.sqrt(pixelBudget / cssPixels);
+    const minCapFloor = allowSubOne && !isSettled ? minLargeInteractive : Math.min(1, cap);
+    maxDpr = Math.max(minCapFloor, Math.floor(Math.min(safeDpr, cap, budgetDpr) * 4) / 4);
   }
 
-  const minDpr = !isSettled && cssPixels >= LARGE_VIEWPORT_PIXEL_THRESHOLD
-    ? Math.min(maxDpr, MIN_LARGE_VIEWPORT_INTERACTIVE_DPR)
-    : 1;
+  const rawMinDpr = !isSettled && cssPixels >= largeThreshold ? minLargeInteractive : 1;
+  const minDpr = Math.min(maxDpr, rawMinDpr);
 
   return { minDpr, maxDpr };
 }
@@ -51,9 +111,10 @@ export function calculateTargetDpr(
   height: number,
   devicePixelRatio: number = 1,
   isSettled: boolean = true,
-  resolutionScale: number = 1
+  resolutionScale: number = 1,
+  tierBudget?: Partial<TierDprBudget>
 ): number {
-  const { minDpr, maxDpr } = getDprBounds(width, height, devicePixelRatio, isSettled);
+  const { minDpr, maxDpr } = getDprBounds(width, height, devicePixelRatio, isSettled, tierBudget);
   const safeScale = Number.isFinite(resolutionScale) ? Math.max(0, Math.min(1, resolutionScale)) : 1;
   const rawDpr = maxDpr * safeScale;
   const quantized = Math.floor(rawDpr * 4 + 1e-6) / 4;

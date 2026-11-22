@@ -1,93 +1,80 @@
-import { render, screen, fireEvent, act } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+/**
+ * @license
+ * SPDX-License-Identifier: MIT
+ */
+
+import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
 import DebugPanel from './DebugPanel';
 
 describe('DebugPanel', () => {
-  const defaultProps = {
+  const baseProps = {
     expanded: true,
     onClose: vi.fn(),
-    currentInteractiveIterations: 10,
-    currentSettledIterations: 20,
-    settleTimeRef: { current: 1.0 },
+    currentInteractiveIterations: 12,
+    currentSettledIterations: 18,
+    settleTimeRef: { current: 0.5 },
     fractalType: 0,
-    renderCountRef: { current: 100 },
+    renderCountRef: { current: 3 },
     fpsRef: { current: 60 },
+    dprRef: { current: 2 },
+    tileCountRef: { current: 4 },
+    gpuTierId: 'desktop-high' as const,
+    isInteracting: false,
     performanceKnobs: {
-      interactiveSteps: 50,
-      settledSteps: 100,
-      interactiveEpsilon: 0.001,
-      settledEpsilon: 0.0001,
+      interactiveSteps: 120,
+      settledSteps: 360,
+      interactiveEpsilon: 0.0005,
+      settledEpsilon: 0.00005,
     },
     onUpdateKnobs: vi.fn(),
   };
 
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.clearAllMocks();
+  it('uses an h2 heading, >=24px close button, linked input labels, and readOnly state during interaction', () => {
+    const onClose = vi.fn();
+    const { rerender } = render(<DebugPanel {...baseProps} onClose={onClose} />);
+
+    expect(screen.getByRole('heading', { level: 2, name: /debug/i })).toBeInTheDocument();
+    const closeBtn = screen.getByRole('button', { name: 'Close Debug Panel' });
+    expect(closeBtn.className).toContain('min-w-6');
+    expect(closeBtn.className).toContain('min-h-6');
+    fireEvent.click(closeBtn);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    expect(document.getElementById('dbg-int-eps')).toBeInstanceOf(HTMLInputElement);
+    expect(document.getElementById('dbg-set-eps')).toBeInstanceOf(HTMLInputElement);
+    expect(document.getElementById('dbg-int-iter')).toBeInstanceOf(HTMLInputElement);
+    expect(document.getElementById('dbg-set-iter')).toBeInstanceOf(HTMLInputElement);
+    expect(document.getElementById('dbg-int-steps')).toBeInstanceOf(HTMLInputElement);
+    expect(document.getElementById('dbg-set-steps')).toBeInstanceOf(HTMLInputElement);
+
+    const intSteps = screen.getByLabelText('Int. Steps:') as HTMLInputElement;
+    expect(intSteps.readOnly).toBe(false);
+
+    rerender(<DebugPanel {...baseProps} isInteracting={true} />);
+    expect((screen.getByLabelText('Int. Steps:') as HTMLInputElement).readOnly).toBe(true);
   });
 
-  it('renders nothing when not expanded', () => {
-    render(<DebugPanel {...defaultProps} expanded={false} />);
-    expect(screen.queryByText('Debug')).not.toBeInTheDocument();
-  });
+  it('syncs immediately on open, preserves draft typing while focused, and clamps integer overrides', () => {
+    const onUpdateKnobs = vi.fn();
+    const { rerender } = render(
+      <DebugPanel {...baseProps} expanded={false} onUpdateKnobs={onUpdateKnobs} />,
+    );
+    expect(screen.queryByRole('heading', { level: 2, name: /debug/i })).not.toBeInTheDocument();
 
-  it('renders panel and updates values including DPR metric', () => {
-    const dprRef = { current: 1.5 };
-    render(<DebugPanel {...defaultProps} dprRef={dprRef} />);
-    
-    expect(screen.getByText('Debug')).toBeInTheDocument();
-    
-    act(() => {
-        vi.advanceTimersByTime(600);
-    });
+    rerender(<DebugPanel {...baseProps} expanded={true} onUpdateKnobs={onUpdateKnobs} />);
+    const intSteps = screen.getByLabelText('Int. Steps:') as HTMLInputElement;
+    expect(intSteps.value).toBe('120');
 
-    expect(screen.getByText('60 |')).toBeInTheDocument();
-    expect(screen.getByText('1.50x')).toBeInTheDocument();
+    const intEps = document.getElementById('dbg-int-eps') as HTMLInputElement;
+    fireEvent.focus(intEps);
+    fireEvent.change(intEps, { target: { value: '0.000' } });
+    expect(intEps.value).toBe('0.000');
 
-    act(() => {
-      dprRef.current = 2.25;
-      vi.advanceTimersByTime(500);
-    });
-    expect(screen.getByText('2.25x')).toBeInTheDocument();
-  });
-
-  it('handles input changes', () => {
-    render(<DebugPanel {...defaultProps} />);
-
-    act(() => {
-        vi.advanceTimersByTime(600); // Trigger update
-    });
-
-    const epsInput = screen.getAllByRole('spinbutton')[0];
-    fireEvent.change(epsInput, { target: { value: '0.002' } });
-    expect(defaultProps.onUpdateKnobs).toHaveBeenCalledWith({ interactiveEpsilon: 0.002 });
-    
-    // Test others
-    const settledEpsInput = screen.getAllByRole('spinbutton')[1];
-    fireEvent.change(settledEpsInput, { target: { value: '0.0002' } });
-    expect(defaultProps.onUpdateKnobs).toHaveBeenCalledWith({ settledEpsilon: 0.0002 });
-
-    const interIterInput = screen.getAllByRole('spinbutton')[2];
-    fireEvent.change(interIterInput, { target: { value: '15' } });
-    expect(defaultProps.onUpdateKnobs).toHaveBeenCalledWith({ interactiveIterations: 15 });
-
-    const settledIterInput = screen.getAllByRole('spinbutton')[3];
-    fireEvent.change(settledIterInput, { target: { value: '30' } });
-    expect(defaultProps.onUpdateKnobs).toHaveBeenCalledWith({ settledIterations: 30 });
-
-    const interSteps = screen.getAllByRole('spinbutton')[4];
-    fireEvent.change(interSteps, { target: { value: '60' } });
-    expect(defaultProps.onUpdateKnobs).toHaveBeenCalledWith({ interactiveSteps: 60 });
-    
-    const setSteps = screen.getAllByRole('spinbutton')[5];
-    fireEvent.change(setSteps, { target: { value: '120' } });
-    expect(defaultProps.onUpdateKnobs).toHaveBeenCalledWith({ settledSteps: 120 });
-  });
-
-  it('calls onClose when closed', () => {
-    render(<DebugPanel {...defaultProps} />);
-    const closeButton = screen.getAllByRole('button')[0];
-    fireEvent.click(closeButton);
-    expect(defaultProps.onClose).toHaveBeenCalled();
+    fireEvent.focus(intSteps);
+    fireEvent.change(intSteps, { target: { value: '9999' } });
+    fireEvent.blur(intSteps);
+    expect(onUpdateKnobs).toHaveBeenCalledWith({ interactiveSteps: 800 });
+    expect(intSteps.value).toBe('800');
   });
 });

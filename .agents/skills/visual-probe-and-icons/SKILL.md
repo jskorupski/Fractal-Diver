@@ -22,10 +22,10 @@ Use this skill when inspecting live UI geometry across mobile/desktop viewports,
 
 Registered in `src/App.tsx` on mount and removed on unmount. Avoid clicking fragile coordinate positions when setting exact fractal views — drive state cleanly through:
 
-- `getState()`: Returns `{ fractalType, isSettledQualityLocked, settleTime, renderCount, fps, dpr, viewportSize, panels, view }`.
+- `getState()`: Returns `{ fractalType, isSettledQualityLocked, settleTime, renderCount, fps, dpr, viewportSize, panels, view }`, where `view` includes both canonical `{ position, focusDist }` and synchronized legacy `{ zoom, offset, rotation }`.
 - `setFractalType(type: number)`: Switches active fractal (`0`–`5`) and resets `settleTime` + quality lock.
-- `setView(updates)`: Atomically updates `fractalType`, `zoom`, `offset` (`[x, y, z]`), `rotation` or `rotationEuler` (`[x, y, z]`), `parameters`, and `slicer`.
-  - **Coordinate Reminder**: `globalPoint = (currentPoint - uniformOffset) / uniformZoom + uniformOffset` in `src/shaders/fractalEngine.ts`. Larger `zoom` zooms **in**; `offset` shifts in world space.
+- `setView(updates)`: Atomically updates `fractalType`, canonical `position` (`[x, y, z]`) / `focusDist`, legacy `zoom` / `offset` (`[x, y, z]`) / `rotation` / `rotationEuler` (`[x, y, z]`), `parameters`, and `slicer` via `applyCameraUpdate`.
+  - **Coordinate Reminder**: `focusDist = 5.0 / zoom` (`MIN_FOCUS_DIST = 5e-13` at `1e13x` .. `MAX_FOCUS_DIST = 50000` at `1e-4x`); `offset = position + forward * focusDist`. Larger `zoom` zooms **in**; `offset` shifts in fractal space.
 - `setPanels({ paramsEnabled, slicerExpanded, debugExpanded })`: Opens or closes HUD panels programmatically.
 - `resetView(type?: number)`: Restores default `FRACTAL_CONFIGS` view for the given or current fractal.
 
@@ -84,6 +84,6 @@ After regenerating assets, rebuild `dist/` (`npm run build`) and verify with `np
 
 ## 5. Session Pitfalls & Camera/Color Math
 
-- **Raymarcher `zoom` & `offset` Framing**: `globalPoint = (currentPoint - uniformOffset) / uniformZoom + uniformOffset` (`src/shaders/fractalEngine.ts`). Larger `uniformZoom` zooms **in** (smaller zooms out); `uniformOffset` translates in world space (`uv.x ≈ -dot(camRight, offset) * zoom / 3.33`).
+- **Raymarcher 3-Limb & Scale Framing**: `deltaFrac = rayDirection * (totalDist * uniformWorldScale)` with `uniformWorldScale = focusDist / 5.0 = 1.0 / zoom` and `uniformLog2Zoom = log2(zoom)`; Mode 0 evaluates `pt = uniformOriginHi + (uniformOriginLo + deltaFrac)` while Mode 1 evaluates 3-limb `ptDf = makePointDf(uniformOriginHi, uniformOriginLo, uniformOriginSub, deltaFrac, uniformZeroGuard)` (`src/shaders/fractalEngine.ts`). Larger `zoom` (smaller `focusDist`) zooms **in**; `offset = position + forward * focusDist`.
 - **Orbit-Trap Color Polarity**: `hitOrbitTrap` near `0.0` (deep cavities and folds) maps to `baseColor`, while `1.0` (outer architectural surfaces) maps to `accentColor`.
 - **Playwright Context & Local Binary Hygiene**: Always allocate browser contexts with `createConfiguredContext(...)` (`scripts/lib/agent-harness.ts`) so `globalThis.__name` is defined before `page.evaluate()`, run local scripts via `./node_modules/.bin/*` or `npm run ...` (never `npx` online lookups), and run `npm run build` (`BypassSandbox: false`) before standalone Chromium scripts (`BypassSandbox: true`).

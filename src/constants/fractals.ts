@@ -60,8 +60,8 @@ export interface FractalConfig {
 
 /**
  * Default view and adaptive quality configurations for each fractal type.
- * Note: Mandelbulb ("0") iteration bounds are specifically calibrated to its 8^k running
- * derivative growth rate so it remains within single-precision (f32) numerical limits.
+ * Iteration limits provide deep-zoom headroom without overflowing single-step raymarching
+ * budgets, paired with shader-side continuous pixel-cone LOD and exponent rescaling.
  */
 export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
   "0": { // Mandelbulb
@@ -70,10 +70,10 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
     rotation: new THREE.Euler(0, 0, 0),
     minInteractiveIterations: 6,
     defaultInteractiveIterations: 8,
-    maxInteractiveIterations: 12,
+    maxInteractiveIterations: 16,
     minSettledIterations: 8,
     defaultSettledIterations: 10,
-    maxSettledIterations: 14,
+    maxSettledIterations: 22,
     minInteractiveSteps: 64,
     interactiveSteps: 120,
     settledSteps: 800,
@@ -94,10 +94,10 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
     rotation: new THREE.Euler(0.5, 0.5, 0),
     minInteractiveIterations: 4,
     defaultInteractiveIterations: 8,
-    maxInteractiveIterations: 16,
+    maxInteractiveIterations: 24,
     minSettledIterations: 8,
     defaultSettledIterations: 14,
-    maxSettledIterations: 20,
+    maxSettledIterations: 32,
     minInteractiveSteps: 64,
     interactiveSteps: 120,
     settledSteps: 800,
@@ -118,10 +118,10 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
     rotation: new THREE.Euler(0, 0, 0),
     minInteractiveIterations: 24,
     defaultInteractiveIterations: 32,
-    maxInteractiveIterations: 80,
+    maxInteractiveIterations: 96,
     minSettledIterations: 24,
     defaultSettledIterations: 64,
-    maxSettledIterations: 96,
+    maxSettledIterations: 128,
     minInteractiveSteps: 48,
     interactiveSteps: 80,
     settledSteps: 600,
@@ -131,8 +131,8 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
     minSettledEpsilon: 0.00005,
     defaultSettledEpsilon: 0.0001,
     maxSettledEpsilon: 0.0015,
-    panSensitivityMultiplier: 2.08,
-    rotSensitivityMultiplier: 2.0,
+    panSensitivityMultiplier: 1.0,
+    rotSensitivityMultiplier: 1.0,
     parameters: { param1: 0, param2: -0.8, param3: 0.156, baseColor: "#c27ae1", accentColor: "#1c0c22" },
     slicer: { enabled: true, offset: 0, axis: 2 }
   },
@@ -142,10 +142,10 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
     rotation: new THREE.Euler(0.4, 0.8, 0),
     minInteractiveIterations: 8,
     defaultInteractiveIterations: 12,
-    maxInteractiveIterations: 30,
+    maxInteractiveIterations: 36,
     minSettledIterations: 12,
     defaultSettledIterations: 20,
-    maxSettledIterations: 28,
+    maxSettledIterations: 48,
     minInteractiveSteps: 40,
     interactiveSteps: 60,
     settledSteps: 400,
@@ -166,10 +166,10 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
     rotation: new THREE.Euler(0.2, 0.4, 0),
     minInteractiveIterations: 16,
     defaultInteractiveIterations: 24,
-    maxInteractiveIterations: 48,
+    maxInteractiveIterations: 64,
     minSettledIterations: 24,
     defaultSettledIterations: 36,
-    maxSettledIterations: 64,
+    maxSettledIterations: 80,
     minInteractiveSteps: 56,
     interactiveSteps: 100,
     settledSteps: 600,
@@ -190,10 +190,10 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
     rotation: new THREE.Euler(0.5, 0.5, 0.5),
     minInteractiveIterations: 4,
     defaultInteractiveIterations: 8,
-    maxInteractiveIterations: 24,
+    maxInteractiveIterations: 32,
     minSettledIterations: 8,
     defaultSettledIterations: 14,
-    maxSettledIterations: 24,
+    maxSettledIterations: 48,
     minInteractiveSteps: 40,
     interactiveSteps: 60,
     settledSteps: 300,
@@ -209,3 +209,44 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
     slicer: { enabled: true, offset: 0, axis: 2 }
   }
 };
+
+export interface FractalParamBounds {
+  param1: readonly [number, number];
+  param2: readonly [number, number];
+  param3: readonly [number, number];
+}
+
+/**
+ * Valid per-fractal parameter domains matching `ParameterControls.tsx` UI sliders
+ * to prevent degenerate zero/negative divisors or discontinuity glitches in shaders.
+ */
+export const FRACTAL_PARAM_BOUNDS: Record<string, FractalParamBounds> = {
+  "0": { param1: [2, 20], param2: [-10, 25], param3: [-10, 25] },
+  "1": { param1: [1, 12], param2: [-10, 25], param3: [-10, 25] },
+  "2": { param1: [-10, 25], param2: [-2, 2], param3: [-2, 2] },
+  "3": { param1: [1, 5], param2: [-10, 25], param3: [-10, 25] },
+  "4": { param1: [1, 5], param2: [0.01, 2], param3: [0.1, 3] },
+  "5": { param1: [1, 5], param2: [-10, 25], param3: [-10, 25] },
+};
+
+function clampParamValue(val: unknown, bounds: readonly [number, number], fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(bounds[0], Math.min(bounds[1], val));
+}
+
+/**
+ * Clamps numeric fractal parameters (`param1`..`param3`) to safe fractal-specific bounds.
+ */
+export function clampFractalParams(
+  fractalType: number,
+  params: { param1?: unknown; param2?: unknown; param3?: unknown } | undefined
+): { param1: number; param2: number; param3: number } {
+  const key = String(fractalType);
+  const cfg = FRACTAL_CONFIGS[key] ?? FRACTAL_CONFIGS["0"];
+  const bounds = FRACTAL_PARAM_BOUNDS[key] ?? FRACTAL_PARAM_BOUNDS["0"];
+  return {
+    param1: clampParamValue(params?.param1, bounds.param1, cfg.parameters.param1),
+    param2: clampParamValue(params?.param2, bounds.param2, cfg.parameters.param2),
+    param3: clampParamValue(params?.param3, bounds.param3, cfg.parameters.param3),
+  };
+}

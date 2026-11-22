@@ -1,0 +1,216 @@
+import { describe, it, expect } from 'vitest';
+import { detectGpuTier, getGpuTierConfig } from './gpuTier';
+
+describe('gpuTier detection', () => {
+  it('classifies discrete desktop WebGPU devices as desktop-high without extra requestAdapter calls', () => {
+    const mockRenderer = {
+      hasFeature: (name: string) => name === 'float32-filterable',
+      backend: {
+        device: {
+          features: new Set(['core-features-and-limits', 'float32-filterable']),
+          limits: { maxBufferSize: 2 * 1024 * 1024 * 1024 },
+          adapterInfo: { isFallbackAdapter: false },
+        },
+      },
+    };
+
+    const tier = detectGpuTier(mockRenderer, {
+      hasTouch: false,
+      hardwareConcurrency: 12,
+      deviceMemory: 16,
+    });
+    expect(tier.id).toBe('desktop-high');
+    expect(tier.useFloat32Accum).toBe(true);
+    expect(tier.allowInteractiveF32Fallback).toBe(false);
+    expect(tier.defaultSettledSamples).toBe(16);
+    expect(tier.maxTileCount).toBe(16);
+    expect(tier.dprBudget.settledPixelBudget).toBe(2_500_000);
+  });
+
+  it('uses adapter limits/features when device limits are default, protects 6-core Macs on mobile-high, and gates useFloat32Accum on device hasFeature', () => {
+    const adapterBackedRenderer = {
+      hasFeature: (name: string) => name === 'float32-filterable',
+      backend: {
+        adapter: {
+          features: new Set(['core-features-and-limits', 'float32-filterable']),
+          limits: { maxBufferSize: 2 * 1024 * 1024 * 1024 },
+          info: { isFallbackAdapter: false },
+        },
+        device: {
+          features: new Set(['core-features-and-limits', 'float32-filterable']),
+          limits: { maxBufferSize: 256 * 1024 * 1024 },
+        },
+      },
+    };
+
+    // 8+ cores with 2 GiB adapter limit -> desktop-high
+    const desktop8 = detectGpuTier(adapterBackedRenderer, {
+      hasTouch: false,
+      hardwareConcurrency: 8,
+      deviceMemory: 16,
+    });
+    expect(desktop8.id).toBe('desktop-high');
+    expect(desktop8.useFloat32Accum).toBe(true);
+
+    // 6-core integrated Mac -> stays protected on mobile-high (32 tiles max)
+    const mac6 = detectGpuTier(adapterBackedRenderer, {
+      hasTouch: false,
+      hardwareConcurrency: 6,
+      deviceMemory: 16,
+    });
+    expect(mac6.id).toBe('mobile-high');
+    expect(mac6.maxTileCount).toBe(32);
+    expect(mac6.useFloat32Accum).toBe(false);
+    expect(getGpuTierConfig('mobile-low').maxTileCount).toBe(32);
+
+    // Desktop adapter without enabled device float32-filterable -> desktop-high with HalfFloatType (useFloat32Accum = false)
+    const noFloat32DeviceRenderer = {
+      hasFeature: () => false,
+      backend: {
+        adapter: {
+          features: new Set(['core-features-and-limits', 'float32-filterable']),
+          limits: { maxBufferSize: 2 * 1024 * 1024 * 1024 },
+        },
+        device: {
+          features: new Set(['core-features-and-limits']),
+          limits: { maxBufferSize: 256 * 1024 * 1024 },
+        },
+      },
+    };
+    const noF32Tier = detectGpuTier(noFloat32DeviceRenderer, {
+      hasTouch: false,
+      hardwareConcurrency: 12,
+      deviceMemory: 16,
+    });
+    expect(noF32Tier.id).toBe('desktop-high');
+    expect(noF32Tier.useFloat32Accum).toBe(false);
+  });
+
+  it('prevents false mobile-low downgrade on desktop Safari/WebKit lacking core-features-and-limits', () => {
+    const safariDesktopMock = {
+      hasFeature: () => false,
+      backend: {
+        device: {
+          features: new Set(['float32-filterable']),
+          limits: { maxBufferSize: 1024 * 1024 * 1024 },
+          adapterInfo: { isFallbackAdapter: false },
+        },
+      },
+    };
+
+    const tier = detectGpuTier(safariDesktopMock, {
+      hasTouch: false,
+      hardwareConcurrency: 8,
+      deviceMemory: 8,
+    });
+    expect(tier.id).toBe('mobile-high');
+    expect(tier.useFloat32Accum).toBe(false);
+    expect(tier.dprBudget.maxSettledDpr).toBe(2.25);
+  });
+
+  it('classifies fallback adapters, compat touch/constrained devices, and low-spec touch devices as mobile-low', () => {
+    const fallbackRenderer = {
+      backend: {
+        device: {
+          features: new Set(['core-features-and-limits', 'float32-filterable']),
+          limits: { maxBufferSize: 2 * 1024 * 1024 * 1024 },
+          adapterInfo: { isFallbackAdapter: true },
+        },
+      },
+    };
+    expect(detectGpuTier(fallbackRenderer, { hasTouch: false }).id).toBe('mobile-low');
+
+    const compatConstrainedRenderer = {
+      backend: {
+        device: {
+          features: new Set<string>(),
+          limits: { maxBufferSize: 128 * 1024 * 1024 },
+        },
+      },
+    };
+    expect(detectGpuTier(compatConstrainedRenderer, { hasTouch: false }).id).toBe('mobile-low');
+
+    const compatTouchRenderer = {
+      backend: {
+        device: {
+          features: new Set<string>(),
+          limits: { maxBufferSize: 512 * 1024 * 1024 },
+        },
+      },
+    };
+    expect(detectGpuTier(compatTouchRenderer, { hasTouch: true, hardwareConcurrency: 8, deviceMemory: 8 }).id).toBe(
+      'mobile-low'
+    );
+
+    const lowSpecTouchRenderer = {
+      backend: {
+        device: {
+          features: new Set(['core-features-and-limits']),
+          limits: { maxBufferSize: 512 * 1024 * 1024 },
+        },
+      },
+    };
+    expect(detectGpuTier(lowSpecTouchRenderer, { hasTouch: true, hardwareConcurrency: 4, deviceMemory: 8 }).id).toBe(
+      'mobile-low'
+    );
+    expect(detectGpuTier(lowSpecTouchRenderer, { hasTouch: true, hardwareConcurrency: 8, deviceMemory: 4 }).id).toBe(
+      'mobile-low'
+    );
+  });
+
+  it('gracefully handles minimal mocked renderers with missing adapterInfo/features/limits', () => {
+    const minimalMock = {
+      backend: {
+        device: {
+          lost: new Promise(() => {}),
+        },
+      },
+    };
+    const tier = detectGpuTier(minimalMock, { hasTouch: false });
+    expect(tier.id).toBe('mobile-high');
+    expect(detectGpuTier(undefined, { hasTouch: false }).id).toBe('mobile-high');
+    expect(getGpuTierConfig('mobile-low').dprBudget.maxInteractiveDpr).toBe(1.25);
+
+    // Sanitizes NaN/zero navigator stats, treats fine-pointer touch laptops as desktop-capable,
+    // distinguishes large-texture Safari adapters, and handles adapterless 256MiB desktop devices
+    expect(
+      detectGpuTier(minimalMock, { hasTouch: false, hardwareConcurrency: NaN, deviceMemory: 0 }).id
+    ).toBe('mobile-high');
+
+    const adapterlessDesktop = {
+      backend: {
+        device: {
+          features: new Set(['float32-filterable']),
+          limits: { maxBufferSize: 256 * 1024 * 1024, maxTextureDimension2D: 8192 },
+        },
+      },
+    };
+    expect(
+      detectGpuTier(adapterlessDesktop, {
+        hasTouch: false,
+        hardwareConcurrency: 8,
+        deviceMemory: 8,
+      }).id
+    ).toBe('desktop-high');
+
+    const origMatchMedia = window.matchMedia;
+    const origMaxTouchPoints = Object.getOwnPropertyDescriptor(navigator, 'maxTouchPoints');
+    window.matchMedia = () => ({ matches: true }) as MediaQueryList;
+    Object.defineProperty(navigator, 'maxTouchPoints', { value: 10, configurable: true });
+    try {
+      expect(
+        detectGpuTier(adapterlessDesktop, {
+          hardwareConcurrency: 8,
+          deviceMemory: 8,
+        }).id
+      ).toBe('desktop-high');
+    } finally {
+      window.matchMedia = origMatchMedia;
+      if (origMaxTouchPoints) {
+        Object.defineProperty(navigator, 'maxTouchPoints', origMaxTouchPoints);
+      } else {
+        delete (navigator as any).maxTouchPoints;
+      }
+    }
+  });
+});

@@ -308,7 +308,7 @@ async function applyScene(
       }).__FRACTAL_DIVER_DEBUG__;
       dbg.setPanels({ debugExpanded: true });
     });
-    await page.getByText(/Settled Overrides/i).waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+    await page.getByText(/CORE METRICS/i).waitFor({ state: 'visible', timeout: 5000 });
   } else if (scene === 'hud-hidden') {
     await page.evaluate(() => {
       const dbg = (window as unknown as {

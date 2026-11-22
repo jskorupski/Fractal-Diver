@@ -31,6 +31,7 @@ describe('Fractal Constants', () => {
       expect(config.minSettledIterations).toBeGreaterThan(0);
       expect(config.defaultSettledIterations).toBeGreaterThanOrEqual(config.minSettledIterations);
       expect(config.maxSettledIterations).toBeGreaterThanOrEqual(config.defaultSettledIterations);
+      expect(config.maxSettledIterations).toBeGreaterThanOrEqual(config.maxInteractiveIterations);
       
       // Adaptive step bounds
       expect(config.minInteractiveSteps).toBeGreaterThan(0);
@@ -45,10 +46,17 @@ describe('Fractal Constants', () => {
       expect(config.minSettledEpsilon).toBeGreaterThan(0);
       expect(config.defaultSettledEpsilon).toBeGreaterThanOrEqual(config.minSettledEpsilon);
       expect(config.maxSettledEpsilon).toBeGreaterThanOrEqual(config.defaultSettledEpsilon);
+
+      // Interaction sensitivity and palette invariants
+      expect(config.panSensitivityMultiplier).toBeGreaterThan(0);
+      expect(config.rotSensitivityMultiplier).toBeGreaterThan(0);
+      expect(config.parameters.baseColor).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(config.parameters.accentColor).toMatch(/^#[0-9a-fA-F]{6}$/);
       
       // Slicer config
       expect(config.slicer).toBeDefined();
       expect(typeof config.slicer.enabled).toBe('boolean');
+      expect([0, 1, 2]).toContain(config.slicer.axis);
     });
   });
 });

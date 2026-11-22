@@ -8,6 +8,7 @@ import {
   MIN_LARGE_VIEWPORT_INTERACTIVE_DPR,
   getDprBounds,
   calculateTargetDpr,
+  getDeepZoomDprBudget,
 } from './dpr';
 
 describe('dpr helpers', () => {
@@ -71,6 +72,92 @@ describe('dpr helpers', () => {
       expect(calculateTargetDpr(412, 915, 3.5, false, -0.5)).toBe(1);
       expect(calculateTargetDpr(412, 915, 3.5, false, 2.5)).toBe(1.5);
       expect(calculateTargetDpr(1728, 1117, 2.0, false, -1)).toBe(0.75);
+    });
+
+    it('honors optional tierBudget overrides while preserving defaults for invalid fields', () => {
+      const mobileLowBudget = {
+        interactivePixelBudget: 650_000,
+        settledPixelBudget: 1_400_000,
+        maxInteractiveDpr: 1.25,
+        maxSettledDpr: 1.75,
+      };
+      expect(getDprBounds(412, 915, 3.5, false, mobileLowBudget)).toEqual({ minDpr: 1, maxDpr: 1.25 });
+      expect(getDprBounds(412, 915, 3.5, true, mobileLowBudget)).toEqual({ minDpr: 1, maxDpr: 1.75 });
+      expect(calculateTargetDpr(412, 915, 3.5, false, 1.0, mobileLowBudget)).toBe(1.25);
+      expect(calculateTargetDpr(412, 915, 3.5, true, 1.0, mobileLowBudget)).toBe(1.75);
+
+      const desktopHighBudget = {
+        interactivePixelBudget: 1_400_000,
+        settledPixelBudget: 2_500_000,
+        maxInteractiveDpr: 1.5,
+        maxSettledDpr: 2.25,
+      };
+      expect(getDprBounds(820, 1180, 2.0, true, desktopHighBudget)).toEqual({ minDpr: 1, maxDpr: 1.5 });
+      expect(
+        getDprBounds(412, 915, 3.5, false, { interactivePixelBudget: Number.NaN, maxInteractiveDpr: -1 })
+      ).toEqual({ minDpr: 1, maxDpr: 1.5 });
+    });
+
+    it('caps deep-zoom interactive and Retina settled DPR budgets while preserving 1.0x desktop settled floor', () => {
+      const mobileHighBase = {
+        interactivePixelBudget: INTERACTIVE_PIXEL_BUDGET,
+        settledPixelBudget: SETTLED_PIXEL_BUDGET,
+        maxInteractiveDpr: MAX_INTERACTIVE_DPR,
+        maxSettledDpr: MAX_SETTLED_DPR,
+      };
+      const deepMobileHigh = getDeepZoomDprBudget('mobile-high', mobileHighBase);
+      expect(deepMobileHigh.interactivePixelBudget).toBe(420_000);
+      expect(deepMobileHigh.settledPixelBudget).toBe(900_000);
+      expect(deepMobileHigh.maxSettledDpr).toBe(1.5);
+      expect(getDprBounds(1440, 900, 1.0, false, deepMobileHigh)).toEqual({
+        minDpr: 0.35,
+        maxDpr: 0.5,
+      });
+      expect(getDprBounds(1440, 900, 1.0, true, deepMobileHigh)).toEqual({
+        minDpr: 1,
+        maxDpr: 1,
+      });
+      expect(getDprBounds(390, 844, 3.0, true, deepMobileHigh)).toEqual({
+        minDpr: 1,
+        maxDpr: 1.5,
+      });
+      expect(calculateTargetDpr(390, 844, 2.0, false, 0.35, deepMobileHigh)).toBe(0.35);
+
+      const deepDesktopHigh = getDeepZoomDprBudget('desktop-high', {
+        ...mobileHighBase,
+        interactivePixelBudget: 1_400_000,
+        settledPixelBudget: 2_500_000,
+        maxSettledDpr: 2.0,
+      });
+      expect(deepDesktopHigh.interactivePixelBudget).toBe(750_000);
+      expect(deepDesktopHigh.settledPixelBudget).toBe(1_500_000);
+      expect(deepDesktopHigh.maxSettledDpr).toBe(1.5);
+      expect(getDprBounds(1440, 900, 1.0, false, deepDesktopHigh)).toEqual({
+        minDpr: 0.35,
+        maxDpr: 0.75,
+      });
+      expect(getDprBounds(1440, 900, 2.0, true, deepDesktopHigh)).toEqual({
+        minDpr: 1,
+        maxDpr: 1,
+      });
+
+      const deepMobileLow = getDeepZoomDprBudget('mobile-low', mobileHighBase);
+      expect(deepMobileLow.interactivePixelBudget).toBe(320_000);
+      expect(deepMobileLow.settledPixelBudget).toBe(600_000);
+      expect(deepMobileLow.maxSettledDpr).toBe(1.25);
+      expect(getDprBounds(390, 844, 2.0, false, deepMobileLow)).toEqual({
+        minDpr: 0.35,
+        maxDpr: 0.75,
+      });
+      expect(getDprBounds(390, 844, 3.0, true, deepMobileLow)).toEqual({
+        minDpr: 1,
+        maxDpr: 1.25,
+      });
+
+      // Browser zoom-out (0 < devicePixelRatio < 1) preserves sub-1 maxDpr and minDpr <= maxDpr
+      const zoomedOutBounds = getDprBounds(1280, 720, 0.5, false, mobileHighBase);
+      expect(zoomedOutBounds.maxDpr).toBeCloseTo(0.5, 6);
+      expect(zoomedOutBounds.minDpr).toBeLessThanOrEqual(zoomedOutBounds.maxDpr);
     });
   });
 });

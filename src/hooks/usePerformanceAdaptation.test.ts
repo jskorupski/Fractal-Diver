@@ -5,7 +5,7 @@
 
 import { renderHook, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { usePerformanceAdaptation } from './usePerformanceAdaptation';
+import { MAX_F32_FALLBACK_ZOOM, usePerformanceAdaptation } from './usePerformanceAdaptation';
 import { FRACTAL_CONFIGS } from '../constants/fractals';
 
 describe('usePerformanceAdaptation Hook', () => {
@@ -342,5 +342,322 @@ describe('usePerformanceAdaptation Hook', () => {
     });
 
     expect(result.current.settledEpsilon).toBeLessThan(initialEpsilon);
+  });
+
+  it('selects settled target once, splits tiles before degrading quality, and protects manual overrides in settled-slice mode', () => {
+    const config = FRACTAL_CONFIGS[fractalType.toString()];
+    let now = 1000;
+    const { result, rerender } = renderHook(
+      ({ isInteracting }) =>
+        usePerformanceAdaptation(fractalType, isInteracting, {
+          minInteractiveScale: 1.0 / 1.5,
+          minSettledScale: 1.0 / 2.25,
+          tierId: 'mobile-high',
+          interactiveTargetMs: 1000 / 30,
+          sliceBudgetMs: 24,
+          maxTileCount: 8,
+          defaultSettledSamples: 10,
+          allowInteractiveF32Fallback: true,
+          isDeepZoom: false,
+        }),
+      { initialProps: { isInteracting: true } }
+    );
+
+    // Transition to settled mode: target is picked ONCE (zero step-by-step iteration ramp)
+    rerender({ isInteracting: false });
+    const expectedMidIter = Math.min(
+      config.maxSettledIterations,
+      Math.round((config.defaultSettledIterations + config.maxSettledIterations) * 0.5)
+    );
+    expect(result.current.settledIterations).toBe(expectedMidIter);
+    expect(result.current.settledEpsilon).toBe(config.minSettledEpsilon);
+    expect(result.current.settledTileCount).toBe(1);
+
+    // Fast settled slices never bump settledIterations mid-accumulation
+    for (let i = 0; i < 6; i++) {
+      now += 20;
+      act(() => {
+        result.current.onFrameTime(0.01, now, { mode: 'settled-slice' });
+      });
+    }
+    expect(result.current.settledIterations).toBe(expectedMidIter);
+    expect(result.current.settledTileCount).toBe(1);
+
+    // Slow slice (> 1.25 * 24ms = 30ms) splits K: 1 -> 2 -> 4 -> 8 BEFORE shedding quality
+    now += 40;
+    act(() => {
+      result.current.onFrameTime(0.04, now, { mode: 'settled-slice' });
+    });
+    expect(result.current.settledTileCount).toBe(2);
+    expect(result.current.settledResolutionScale).toBe(1.0);
+    expect(result.current.settledEpsilon).toBe(config.minSettledEpsilon);
+
+    now += 40;
+    act(() => {
+      result.current.onFrameTime(0.04, now, { mode: 'settled-slice' });
+    });
+    expect(result.current.settledTileCount).toBe(4);
+
+    now += 40;
+    act(() => {
+      result.current.onFrameTime(0.04, now, { mode: 'settled-slice' });
+    });
+    expect(result.current.settledTileCount).toBe(8);
+    expect(result.current.settledResolutionScale).toBe(1.0);
+
+    // Only once at maxTileCount (8) and severe lag (multiplier > 2.5) does quality shed
+    for (let i = 0; i < 12; i++) {
+      now += 200;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'settled-slice' });
+      });
+    }
+    expect(result.current.settledResolutionScale).toBeLessThan(1.0);
+    const degradedScale = result.current.settledResolutionScale;
+
+    // Monotonic ratchet-only in settled-slice mode: fast frames never upscale settledResolutionScale mid-accumulation
+    for (let i = 0; i < 10; i++) {
+      now += 200;
+      act(() => {
+        result.current.onFrameTime(0.008, now, { mode: 'settled-slice' });
+      });
+    }
+    expect(result.current.settledResolutionScale).toBe(degradedScale);
+
+    // Manual override stays protected during settled frames until next interaction
+    act(() => {
+      result.current.overrideKnobs({
+        settledIterations: 21,
+        settledEpsilon: 0.00015,
+        settledSteps: 640,
+      });
+    });
+    for (let i = 0; i < 10; i++) {
+      now += 200;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'settled-slice' });
+      });
+    }
+    expect(result.current.settledIterations).toBe(21);
+    expect(result.current.settledEpsilon).toBe(0.00015);
+    expect(result.current.settledSteps).toBe(640);
+
+    // Next interaction clears manual override protection and resets settledResolutionScale on release
+    rerender({ isInteracting: true });
+    rerender({ isInteracting: false });
+    expect(result.current.settledIterations).toBe(expectedMidIter);
+    expect(result.current.settledResolutionScale).toBe(1.0);
+  });
+
+  it('activates forceInteractiveF32 only when deep zoom Tiers 1-4 are exhausted > 45ms and resets on release or full recovery', () => {
+    const config = FRACTAL_CONFIGS[fractalType.toString()];
+    const minInteractiveScale = 1.0 / 1.5;
+    let now = 2000;
+    const { result, rerender } = renderHook(
+      ({ isInteracting, isDeepZoom }) =>
+        usePerformanceAdaptation(fractalType, isInteracting, {
+          minInteractiveScale,
+          minSettledScale: 1.0 / 2.25,
+          tierId: 'mobile-low',
+          interactiveTargetMs: 1000 / 30,
+          sliceBudgetMs: 22,
+          maxTileCount: 8,
+          defaultSettledSamples: 6,
+          allowInteractiveF32Fallback: true,
+          isDeepZoom,
+        }),
+      { initialProps: { isInteracting: true, isDeepZoom: true } }
+    );
+
+    expect(result.current.forceInteractiveF32).toBe(false);
+
+    // Exhaust Tiers 1-4 with severe lag (> 45ms)
+    for (let i = 0; i < 45; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.interactiveResolutionScale).toBeCloseTo(minInteractiveScale, 6);
+    expect(result.current.interactiveSteps).toBe(config.minInteractiveSteps);
+    expect(result.current.interactiveEpsilon).toBeCloseTo(config.maxInteractiveEpsilon, 9);
+    expect(result.current.interactiveIterations).toBe(config.minInteractiveIterations);
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    // Full recovery clears forceInteractiveF32 (EMA window is 30 during recovery from 250ms)
+    for (let i = 0; i < 120; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.005, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.interactiveResolutionScale).toBe(1.0);
+    expect(result.current.interactiveSteps).toBe(config.interactiveSteps);
+    expect(result.current.interactiveIterations).toBe(config.defaultInteractiveIterations);
+    expect(result.current.forceInteractiveF32).toBe(false);
+
+    // Re-trigger via immediate >350ms TDR fast-path and verify release clears forceInteractiveF32
+    now += 100;
+    act(() => {
+      result.current.onFrameTime(0.4, now, { mode: 'interactive' });
+    });
+    expect(result.current.forceInteractiveF32).toBe(true);
+    rerender({ isInteracting: false, isDeepZoom: true });
+    expect(result.current.forceInteractiveF32).toBe(false);
+  });
+
+  it('re-runs selectSettledTargetOnce when switching fractalType while settled with an active tierId', () => {
+    const { result, rerender } = renderHook(
+      ({ fractal, isInteracting }) =>
+        usePerformanceAdaptation(fractal, isInteracting, {
+          minInteractiveScale: 1.0 / 1.5,
+          minSettledScale: 1.0 / 2.25,
+          tierId: 'desktop-high',
+          interactiveTargetMs: 1000 / 45,
+          sliceBudgetMs: 28,
+          maxTileCount: 4,
+          defaultSettledSamples: 16,
+          allowInteractiveF32Fallback: false,
+          isDeepZoom: false,
+        }),
+      { initialProps: { fractal: 0, isInteracting: false } }
+    );
+
+    const cfg0 = FRACTAL_CONFIGS['0'];
+    expect(result.current.settledIterations).toBe(cfg0.maxSettledIterations);
+    expect(result.current.settledEpsilon).toBe(cfg0.minSettledEpsilon);
+
+    // Switch directly to fractal 4 (Mandelbox) while settled
+    rerender({ fractal: 4, isInteracting: false });
+    const cfg4 = FRACTAL_CONFIGS['4'];
+    expect(result.current.settledIterations).toBe(cfg4.maxSettledIterations);
+    expect(result.current.settledEpsilon).toBe(cfg4.minSettledEpsilon);
+    expect(result.current.settledTileCount).toBe(1);
+
+    // Manual override on fractal 4 must remain protected when switching back and forth
+    act(() => {
+      result.current.overrideKnobs({ settledIterations: 55 });
+    });
+    rerender({ fractal: 0, isInteracting: false });
+    rerender({ fractal: 4, isInteracting: false });
+    expect(result.current.settledIterations).toBe(55);
+  });
+
+  it('supports K up to 32 with pre-seeded sliceMeta.tileCount sync and disallows forceInteractiveF32 at zoom >= MAX_F32_FALLBACK_ZOOM (3600x)', () => {
+    expect(MAX_F32_FALLBACK_ZOOM).toBe(3_600);
+    const config = FRACTAL_CONFIGS[fractalType.toString()];
+    let now = 3000;
+    const { result, rerender } = renderHook(
+      ({ isInteracting, zoom }) =>
+        usePerformanceAdaptation(fractalType, isInteracting, {
+          minInteractiveScale: 0.35,
+          minSettledScale: 1.0 / 2.25,
+          tierId: 'mobile-high',
+          interactiveTargetMs: 1000 / 30,
+          sliceBudgetMs: 24,
+          maxTileCount: 32,
+          defaultSettledSamples: 10,
+          allowInteractiveF32Fallback: true,
+          isDeepZoom: true,
+          zoom,
+        }),
+      { initialProps: { isInteracting: true, zoom: 2_800 } }
+    );
+
+    // Below 3,600x, exhausting Tiers 1-4 activates forceInteractiveF32; crossing >= 3,600x clears & blocks it
+    for (let i = 0; i < 45; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    rerender({ isInteracting: true, zoom: MAX_F32_FALLBACK_ZOOM });
+    expect(result.current.forceInteractiveF32).toBe(false);
+    for (let i = 0; i < 15; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.forceInteractiveF32).toBe(false);
+
+    // Settled slice pre-seeded at K=8 splits to K=16 and then K=32 when slow
+    rerender({ isInteracting: false, zoom: 40_000 });
+    now += 40;
+    act(() => {
+      result.current.onFrameTime(0.04, now, { mode: 'settled-slice', tileCount: 8 });
+    });
+    expect(result.current.settledTileCount).toBe(16);
+    now += 40;
+    act(() => {
+      result.current.onFrameTime(0.04, now, { mode: 'settled-slice', tileCount: 16 });
+    });
+    expect(result.current.settledTileCount).toBe(32);
+    expect(result.current.settledIterations).toBe(config.minSettledIterations);
+  });
+
+  it('clamps overrideKnobs, sheds bonus epsilon before DPR, resets tiles, and enforces f32 cooldown anti-sawtooth', () => {
+    const config = FRACTAL_CONFIGS['0'];
+    let now = 1000;
+    const { result } = renderHook(() =>
+      usePerformanceAdaptation(0, true, {
+        minInteractiveScale: 0.5,
+        minSettledScale: 0.5,
+        tierId: 'mobile-high',
+        allowInteractiveF32Fallback: true,
+        isDeepZoom: true,
+        zoom: 2_800,
+      })
+    );
+
+    // Clamps overrideKnobs and ignores non-finite values
+    act(() => {
+      result.current.overrideKnobs({
+        settledSteps: 9999,
+        settledIterations: NaN,
+        interactiveResolutionScale: 0.1,
+        interactiveEpsilon: config.minInteractiveEpsilon,
+      });
+    });
+    expect(result.current.settledSteps).toBe(800);
+    expect(result.current.interactiveResolutionScale).toBe(0.5);
+
+    // Tier 0 releases sub-pixel bonus epsilon back toward default first on moderate lag
+    act(() => {
+      result.current.overrideKnobs({
+        interactiveResolutionScale: 1.0,
+        interactiveEpsilon: config.minInteractiveEpsilon,
+      });
+    });
+    for (let i = 0; i < 6; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.055, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.interactiveEpsilon).toBeGreaterThan(config.minInteractiveEpsilon);
+    expect(result.current.interactiveResolutionScale).toBe(1.0);
+
+    // TDR fast-path trips forceInteractiveF32 and holds cooldown across immediate fast frames (< 3s)
+    now += 100;
+    act(() => {
+      result.current.onFrameTime(0.4, now, { mode: 'interactive' });
+    });
+    expect(result.current.forceInteractiveF32).toBe(true);
+    for (let i = 0; i < 12; i++) {
+      now += 100; // < 3000ms total elapsed since trip
+      act(() => {
+        result.current.onFrameTime(0.005, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    // resetSettledTiles restores K = 1
+    act(() => {
+      result.current.resetSettledTiles();
+    });
+    expect(result.current.settledTileCount).toBe(1);
   });
 });

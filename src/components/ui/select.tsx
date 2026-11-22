@@ -136,6 +136,12 @@ function SelectTrigger({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
     onKeyDown?.(e);
     if (e.defaultPrevented || props.disabled) return;
+    if (e.key === 'Escape' && open) {
+      e.preventDefault();
+      spaceActiveInListRef.current = false;
+      setOpen(false);
+      return;
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       spaceActiveInListRef.current = false;
@@ -205,36 +211,47 @@ function SelectContent({
     const margin = 8;
     const gap = 4;
 
-    const spaceAbove = Math.max(120, triggerRect.top - margin - gap);
-    const spaceBelow = Math.max(120, vh - triggerRect.bottom - margin - gap);
-    const openAbove = triggerRect.top - margin - gap > vh - triggerRect.bottom - margin - gap && spaceBelow < 260;
+    const rawSpaceAbove = triggerRect.top - margin - gap;
+    const rawSpaceBelow = vh - triggerRect.bottom - margin - gap;
+    const spaceAbove = Math.max(48, rawSpaceAbove);
+    const spaceBelow = Math.max(48, rawSpaceBelow);
+    const openAbove = rawSpaceAbove > rawSpaceBelow && rawSpaceBelow < 260;
 
     const minWidth = Math.max(144, triggerRect.width);
     const maxWidth = Math.max(144, vw - margin * 2);
     const measuredWidth = Math.max(minWidth, popupRect.width || minWidth);
     const left = Math.max(margin, Math.min(triggerRect.left, vw - measuredWidth - margin));
 
-    if (openAbove) {
-      setPosStyle({
-        position: 'fixed',
-        left,
-        bottom: Math.max(margin, vh - triggerRect.top + gap),
-        top: 'auto',
-        minWidth,
-        maxWidth,
-        maxHeight: spaceAbove,
-      });
-    } else {
-      setPosStyle({
-        position: 'fixed',
-        left,
-        top: Math.max(margin, triggerRect.bottom + gap),
-        bottom: 'auto',
-        minWidth,
-        maxWidth,
-        maxHeight: spaceBelow,
-      });
-    }
+    const nextStyle: React.CSSProperties = openAbove
+      ? {
+          position: 'fixed',
+          left,
+          bottom: Math.max(margin, vh - triggerRect.top + gap),
+          top: 'auto',
+          minWidth,
+          maxWidth,
+          maxHeight: spaceAbove,
+        }
+      : {
+          position: 'fixed',
+          left,
+          top: Math.max(margin, triggerRect.bottom + gap),
+          bottom: 'auto',
+          minWidth,
+          maxWidth,
+          maxHeight: spaceBelow,
+        };
+
+    setPosStyle((prev) =>
+      prev.left === nextStyle.left &&
+      prev.top === nextStyle.top &&
+      prev.bottom === nextStyle.bottom &&
+      prev.minWidth === nextStyle.minWidth &&
+      prev.maxWidth === nextStyle.maxWidth &&
+      prev.maxHeight === nextStyle.maxHeight
+        ? prev
+        : nextStyle,
+    );
   }, [contentRef, triggerRef]);
 
   React.useLayoutEffect(() => {
@@ -246,13 +263,20 @@ function SelectContent({
       options.find((opt) => opt.dataset.value === value) ?? options[0] ?? null;
     selectedOpt?.focus({ preventScroll: true });
 
+    const handleWindowScroll = (ev: Event) => {
+      if (ev.target instanceof Node && contentRef.current?.contains(ev.target)) {
+        return;
+      }
+      updatePosition();
+    };
+
     window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', updatePosition, true);
+    window.addEventListener('scroll', handleWindowScroll, true);
     return () => {
       window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
+      window.removeEventListener('scroll', handleWindowScroll, true);
     };
-  }, [open, value, getOptionElements, updatePosition]);
+  }, [open, value, contentRef, getOptionElements, updatePosition]);
 
   if (!open) return null;
 
@@ -278,8 +302,10 @@ function SelectContent({
       return;
     }
     if (e.key === 'Tab') {
+      e.preventDefault();
       spaceActiveInListRef.current = false;
       setOpen(false);
+      triggerRef.current?.focus();
       return;
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
