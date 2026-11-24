@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import DebugPanel from './DebugPanel';
 
@@ -76,5 +76,125 @@ describe('DebugPanel', () => {
     fireEvent.blur(intSteps);
     expect(onUpdateKnobs).toHaveBeenCalledWith({ interactiveSteps: 800 });
     expect(intSteps.value).toBe('800');
+  });
+
+  it('does not slam GPU mid-keystroke, handles scientific notation (1e9 -> 800), cancels on Escape, syncs immediately on fractal switch/readOnly, and resets overrides', () => {
+    const onUpdateKnobs = vi.fn();
+    const onResetKnobs = vi.fn();
+    const { rerender } = render(
+      <DebugPanel
+        {...baseProps}
+        onUpdateKnobs={onUpdateKnobs}
+        onResetKnobs={onResetKnobs}
+      />,
+    );
+
+    expect(screen.getByTestId('debug-panel')).toHaveAttribute('role', 'region');
+
+    // Mid-keystroke typing "0", "0.", "0.000" into settled epsilon must NOT call onUpdateKnobs
+    const setEps = document.getElementById('dbg-set-eps') as HTMLInputElement;
+    fireEvent.focus(setEps);
+    fireEvent.change(setEps, { target: { value: '0' } });
+    fireEvent.change(setEps, { target: { value: '0.' } });
+    fireEvent.change(setEps, { target: { value: '0.000' } });
+    expect(onUpdateKnobs).not.toHaveBeenCalled();
+
+    // Pressing Escape cancels draft cleanly without committing
+    fireEvent.keyDown(setEps, { key: 'Escape' });
+    expect(onUpdateKnobs).not.toHaveBeenCalled();
+    expect(setEps.value).toBe('0.000050');
+
+    // Scientific notation "1e9" in Int. Steps clamps to 800 (not parseInt -> 1) on Enter
+    const intSteps = document.getElementById('dbg-int-steps') as HTMLInputElement;
+    fireEvent.focus(intSteps);
+    fireEvent.change(intSteps, { target: { value: '1e9' } });
+    expect(onUpdateKnobs).not.toHaveBeenCalled();
+    fireEvent.keyDown(intSteps, { key: 'Enter' });
+    expect(onUpdateKnobs).toHaveBeenCalledWith({ interactiveSteps: 800 });
+
+    // Switching fractal immediately syncs displayed values and drops active focused draft
+    fireEvent.focus(intSteps);
+    fireEvent.change(intSteps, { target: { value: '42' } });
+    rerender(
+      <DebugPanel
+        {...baseProps}
+        fractalType={2}
+        currentInteractiveIterations={32}
+        performanceKnobs={{ ...baseProps.performanceKnobs, interactiveSteps: 80 }}
+        onUpdateKnobs={onUpdateKnobs}
+        onResetKnobs={onResetKnobs}
+      />,
+    );
+    expect(intSteps.value).toBe('80');
+
+    // Reset performance overrides button invokes onResetKnobs and immediately updates displayed values (Julia default interactiveSteps = 96)
+    fireEvent.click(screen.getByRole('button', { name: /Reset performance overrides/i }));
+    expect(onResetKnobs).toHaveBeenCalledTimes(1);
+    expect(intSteps.value).toBe('96');
+  });
+
+  it('prevents Escape from committing cancelled draft and Enter from double-committing when input has real DOM focus', () => {
+    const onUpdateKnobs = vi.fn();
+    const onResetKnobs = vi.fn();
+    const { rerender } = render(
+      <DebugPanel
+        {...baseProps}
+        onUpdateKnobs={onUpdateKnobs}
+        onResetKnobs={onResetKnobs}
+      />,
+    );
+
+    const setEps = document.getElementById('dbg-set-eps') as HTMLInputElement;
+    act(() => {
+      setEps.focus();
+    });
+    expect(document.activeElement).toBe(setEps);
+    fireEvent.change(setEps, { target: { value: '0.000' } });
+    fireEvent.keyDown(setEps, { key: 'Escape' });
+    expect(document.activeElement).not.toBe(setEps);
+    expect(onUpdateKnobs).not.toHaveBeenCalled();
+    expect(setEps.value).toBe('0.000050');
+
+    // Focusing again after Escape still commits cleanly on normal blur
+    act(() => {
+      setEps.focus();
+    });
+    fireEvent.change(setEps, { target: { value: '0.0002' } });
+    act(() => {
+      setEps.blur();
+    });
+    expect(onUpdateKnobs).toHaveBeenCalledTimes(1);
+    expect(onUpdateKnobs).toHaveBeenLastCalledWith({ settledEpsilon: 0.0002 });
+    expect(setEps.value).toBe('0.000200');
+
+    // Pressing Enter with real DOM focus commits exactly once (no duplicate blur commit)
+    const intSteps = document.getElementById('dbg-int-steps') as HTMLInputElement;
+    act(() => {
+      intSteps.focus();
+    });
+    expect(document.activeElement).toBe(intSteps);
+    fireEvent.change(intSteps, { target: { value: '1e9' } });
+    fireEvent.keyDown(intSteps, { key: 'Enter' });
+    expect(document.activeElement).not.toBe(intSteps);
+    expect(onUpdateKnobs).toHaveBeenCalledTimes(2);
+    expect(onUpdateKnobs).toHaveBeenLastCalledWith({ interactiveSteps: 800 });
+    expect(intSteps.value).toBe('800');
+
+    // Clicking Reset immediately updates displayed values back to Mandelbulb defaults without waiting 500ms,
+    // and syncs immediately when resetKnobs delivers tier-adapted settled props
+    fireEvent.click(screen.getByRole('button', { name: /Reset performance overrides/i }));
+    expect(onResetKnobs).toHaveBeenCalledTimes(1);
+    expect(setEps.value).toBe('0.000100');
+    expect(intSteps.value).toBe('120');
+
+    rerender(
+      <DebugPanel
+        {...baseProps}
+        performanceKnobs={{ ...baseProps.performanceKnobs, settledSteps: 240, settledEpsilon: 0.0001 }}
+        onUpdateKnobs={onUpdateKnobs}
+        onResetKnobs={onResetKnobs}
+      />,
+    );
+    expect((document.getElementById('dbg-set-steps') as HTMLInputElement).value).toBe('240');
   });
 });

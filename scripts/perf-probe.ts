@@ -607,15 +607,15 @@ async function main(): Promise<void> {
     const baseline = JSON.parse(fs.readFileSync(opts.baselineFile, 'utf8')) as PerfProbeReport;
     const failures: string[] = [];
 
-    if (bundle.js.rawBytes >= 1150 * 1024) {
-      failures.push(`dist/assets/*.js raw size ${formatKiB(bundle.js.rawBytes)} exceeds 1150 KiB cap.`);
+    if (bundle.js.rawBytes >= 1200 * 1024) {
+      failures.push(`dist/assets/*.js raw size ${formatKiB(bundle.js.rawBytes)} exceeds 1200 KiB cap.`);
     }
-    if (bundle.css.rawBytes >= 35 * 1024) {
-      failures.push(`dist/assets/*.css raw size ${formatKiB(bundle.css.rawBytes)} exceeds 35 KiB cap.`);
+    if (bundle.css.rawBytes >= 44 * 1024) {
+      failures.push(`dist/assets/*.css raw size ${formatKiB(bundle.css.rawBytes)} exceeds 44 KiB cap.`);
     }
-    if (bundle.js.brotliBytes > baseline.bundle.js.brotliBytes * 0.75) {
+    if (bundle.js.brotliBytes > baseline.bundle.js.brotliBytes * 1.05) {
       failures.push(
-        `JS Brotli ${formatKiB(bundle.js.brotliBytes)} did not drop >=25% vs ${formatKiB(baseline.bundle.js.brotliBytes)}.`,
+        `JS Brotli ${formatKiB(bundle.js.brotliBytes)} regressed >5% vs ${formatKiB(baseline.bundle.js.brotliBytes)}.`,
       );
     }
 

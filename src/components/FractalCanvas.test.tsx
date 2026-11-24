@@ -225,6 +225,8 @@ describe('FractalCanvas Component', () => {
 
   it('retries on init failure, measures containerRef on resize, and drives demand RAF smoothing + slow frames', async () => {
     vi.useFakeTimers();
+    const origGpu = Object.getOwnPropertyDescriptor(navigator, 'gpu');
+    Object.defineProperty(navigator, 'gpu', { value: {}, configurable: true });
     const { WebGPURenderer } = await import('three/webgpu');
     const { uniform } = await import('three/tsl');
 
@@ -252,6 +254,7 @@ describe('FractalCanvas Component', () => {
       if (idx !== -1) rafCallbacks.splice(idx, 1);
     });
 
+    try {
     const onFrameTime = vi.fn();
     const { rerender, unmount } = render(
       <FractalCanvas {...defaultProps} onFrameTime={onFrameTime} />,
@@ -411,10 +414,14 @@ describe('FractalCanvas Component', () => {
     expect(rafCallbacks.length).toBe(0);
 
     unmount();
-    cancelSpy.mockRestore();
-    rafSpy.mockRestore();
-    consoleErrorSpy.mockRestore();
-    vi.useRealTimers();
+    } finally {
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+      consoleErrorSpy.mockRestore();
+      if (origGpu) Object.defineProperty(navigator, 'gpu', origGpu);
+      else delete (navigator as any).gpu;
+      vi.useRealTimers();
+    }
   });
 
   it('computes pixel-budget DPR across mobile, tablet, Retina desktop, and 1x displays', () => {
@@ -1523,5 +1530,815 @@ describe('FractalCanvas Component', () => {
     expect(onAccumulationInvalidated).toHaveBeenCalled();
     expect(screen.getByText(/WEBGPU DEVICE LOST/i)).toBeInTheDocument();
     unmountLost();
+  });
+
+  it('interpolates large-angle orbits along a constant-radius circular arc without radial pumping', async () => {
+    const { WebGPURenderer } = await import('three/webgpu');
+    const tsl = await import('three/tsl');
+    const capturedOrigins: Array<[number, number, number]> = [];
+    (tsl.uniform as any).mockClear();
+
+    let originHiUniform: any = null;
+    const rendererMock = createMockRenderer({
+      render: vi.fn(() => {
+        if (originHiUniform) {
+          capturedOrigins.push([
+            originHiUniform.value.x,
+            originHiUniform.value.y,
+            originHiUniform.value.z,
+          ]);
+        }
+      }),
+    });
+    (WebGPURenderer as any).mockImplementation(function () {
+      return rendererMock;
+    });
+
+    const rafCallbacks: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.push({ id, cb });
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      const idx = rafCallbacks.findIndex((item) => item.id === id);
+      if (idx !== -1) rafCallbacks.splice(idx, 1);
+    });
+
+    try {
+      const settleTimeRef = { current: 0 };
+      const R = 5.0 / 1.2;
+      const rot0 = new THREE.Quaternion();
+      const { rerender, unmount } = render(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -R]}
+          focusDist={R}
+          rotation={rot0}
+          isInteracting={true}
+          settleTimeRef={settleTimeRef}
+        />,
+      );
+
+      await act(async () => {
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+      });
+      originHiUniform = (tsl.uniform as any).mock.results[2]?.value;
+
+      // Render initial frame at theta = 0
+      const stepRaf = (ts: number) => {
+        const next = rafCallbacks.shift();
+        expect(next).toBeDefined();
+        act(() => {
+          next!.cb(ts);
+        });
+      };
+      stepRaf(100);
+
+      // Rotate 90 degrees around Y axis at constant focusDist = R -> circular arc keeps radius = R!
+      const rot90 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[-R, 0, 0]}
+          focusDist={R}
+          rotation={rot90}
+          isInteracting={true}
+          settleTimeRef={settleTimeRef}
+        />,
+      );
+      capturedOrigins.length = 0;
+      for (let i = 1; i <= 8; i++) {
+        stepRaf(100 + i * 25);
+      }
+
+      expect(capturedOrigins.length).toBeGreaterThanOrEqual(4);
+      for (const pos of capturedOrigins) {
+        const rad = Math.hypot(pos[0], pos[1], pos[2]);
+        expect(Math.abs(rad - R) / R).toBeLessThan(1e-5);
+      }
+
+      unmount();
+    } finally {
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+    }
+  });
+
+  it('preserves onFrameTime and completedAccumulation lock when a non-invalidating prop wakes RAF mid-slice, and skips onFrameTime when tab is hidden', async () => {
+    const { WebGPURenderer, RenderTarget } = await import('three/webgpu');
+    let resolveWorkDone!: () => void;
+    const onSubmittedWorkDone = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveWorkDone = resolve;
+        }),
+    );
+    const rendererMock = createMockRenderer({
+      backend: {
+        device: {
+          lost: new Promise(() => {}),
+          queue: { onSubmittedWorkDone },
+        },
+      },
+    });
+    (WebGPURenderer as any).mockImplementation(function () {
+      return rendererMock;
+    });
+    (RenderTarget as any).mockImplementation(function (w = 1, h = 1, options: Record<string, any> = {}) {
+      return {
+        width: w,
+        height: h,
+        options,
+        texture: { isRenderTargetTexture: true, width: w, height: h },
+        scissor: { set: vi.fn() },
+        setSize: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const rafCallbacks: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.push({ id, cb });
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      const idx = rafCallbacks.findIndex((item) => item.id === id);
+      if (idx !== -1) rafCallbacks.splice(idx, 1);
+    });
+
+    try {
+      const settleTimeRef = { current: 0 };
+      const onFrameTime = vi.fn();
+      const { rerender, unmount } = render(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          settledTileCount={1}
+          targetSettledSamples={1}
+          settleTimeRef={settleTimeRef}
+          onFrameTime={onFrameTime}
+        />,
+      );
+
+      await act(async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+
+      const stepRaf = (ts: number) => {
+        const next = rafCallbacks.shift();
+        expect(next).toBeDefined();
+        act(() => {
+          next!.cb(ts);
+        });
+      };
+
+      // Frame 0: cold screenDirty direct paint
+      stepRaf(100);
+      // Frame 1: single settled slice (sample 0 of 1 -> completedAccumulation = true), now in flight
+      stepRaf(120);
+      expect(onSubmittedWorkDone).toHaveBeenCalledTimes(1);
+
+      // Non-invalidating prop update (settledTileCount changes) wakes RAF while slice is in flight
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          settledTileCount={2}
+          targetSettledSamples={1}
+          settleTimeRef={settleTimeRef}
+          onFrameTime={onFrameTime}
+        />,
+      );
+      expect(rafCallbacks.length).toBe(1);
+      // RAF runs during in-flight slice -> sets pendingSettledWakeRef without bumping accumEpoch
+      stepRaf(136);
+
+      // Resolving GPU work MUST still deliver completedAccumulation: true (and NOT schedule an extra sample!)
+      await act(async () => {
+        resolveWorkDone();
+        await Promise.resolve();
+      });
+      expect(onFrameTime).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({
+          mode: 'settled-slice',
+          completedAccumulation: true,
+          sampleIndex: 0,
+          targetSamples: 1,
+        }),
+      );
+      expect(rafCallbacks.length).toBe(0);
+
+      // Now trigger a fresh accumulation (parameter change) and hide the tab while slice is in flight
+      onFrameTime.mockClear();
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          parameters={{ qualityOffset: 0, param1: 9, param2: 0, param3: 0 }}
+          settledTileCount={1}
+          targetSettledSamples={2}
+          isVisible={true}
+          settleTimeRef={settleTimeRef}
+          onFrameTime={onFrameTime}
+        />,
+      );
+      stepRaf(200);
+      expect(onSubmittedWorkDone).toHaveBeenCalledTimes(2);
+
+      // Tab hides while slice is in flight -> resolving GPU work must NOT poison onFrameTime
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          parameters={{ qualityOffset: 0, param1: 9, param2: 0, param3: 0 }}
+          settledTileCount={1}
+          targetSettledSamples={2}
+          isVisible={false}
+          settleTimeRef={settleTimeRef}
+          onFrameTime={onFrameTime}
+        />,
+      );
+      await act(async () => {
+        resolveWorkDone();
+        await Promise.resolve();
+      });
+      expect(onFrameTime).not.toHaveBeenCalled();
+
+      unmount();
+    } finally {
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+    }
+  });
+
+  it('guards zero-delta rAF camera teleports, NaN positions, macro jump backoff, smoothed f32 cap + onPrecisionModeChange, and 150ms static-frame pause', async () => {
+    const { WebGPURenderer, RenderTarget } = await import('three/webgpu');
+    const tsl = await import('three/tsl');
+    (tsl.uniform as any).mockClear();
+
+    let originHiUniform: any = null;
+    let worldScaleUniform: any = null;
+    let precisionUniform: any = null;
+    const recordedPositions: Array<[number, number, number]> = [];
+    const recordedWorldScales: number[] = [];
+    const recordedPrecisions: number[] = [];
+
+    const rendererMock = createMockRenderer({
+      render: vi.fn(() => {
+        if (originHiUniform) {
+          recordedPositions.push([
+            originHiUniform.value.x,
+            originHiUniform.value.y,
+            originHiUniform.value.z,
+          ]);
+          recordedWorldScales.push(worldScaleUniform.value);
+          recordedPrecisions.push(precisionUniform.value);
+        }
+      }),
+    });
+    (WebGPURenderer as any).mockImplementation(function () {
+      return rendererMock;
+    });
+    (RenderTarget as any).mockImplementation(function (w = 1, h = 1, options: Record<string, any> = {}) {
+      return {
+        width: w,
+        height: h,
+        options,
+        texture: { isRenderTargetTexture: true, width: w, height: h },
+        scissor: { set: vi.fn() },
+        setSize: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const origWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+    const origHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+    const origDpr = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+    Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
+
+    const rafCallbacks: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.push({ id, cb });
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      const idx = rafCallbacks.findIndex((item) => item.id === id);
+      if (idx !== -1) rafCallbacks.splice(idx, 1);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    try {
+      const settleTimeRef = { current: 0 };
+      const onPrecisionModeChange = vi.fn();
+      const onFrameTime = vi.fn();
+      const { rerender, unmount } = render(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -5]}
+          focusDist={5}
+          isInteracting={true}
+          settleTimeRef={settleTimeRef}
+          onPrecisionModeChange={onPrecisionModeChange}
+          onFrameTime={onFrameTime}
+        />,
+      );
+
+      await act(async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+
+      const uResults = (tsl.uniform as any).mock.results;
+      originHiUniform = uResults[2]?.value;
+      worldScaleUniform = uResults[5]?.value;
+      precisionUniform = uResults[9]?.value;
+
+      const stepRaf = (ts: number) => {
+        const next = rafCallbacks.shift();
+        expect(next).toBeDefined();
+        act(() => {
+          next!.cb(ts);
+        });
+      };
+
+      // Frame 0 at [0, 0, -5]
+      stepRaf(100);
+
+      // Target jumps to [0, 0, -1], then a zero-delta rAF (ts === 100) fires -> MUST NOT teleport curPos to -1!
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -1]}
+          focusDist={1}
+          isInteracting={true}
+          settleTimeRef={settleTimeRef}
+          onPrecisionModeChange={onPrecisionModeChange}
+          onFrameTime={onFrameTime}
+        />,
+      );
+      stepRaf(100);
+      expect(recordedPositions[recordedPositions.length - 1][2]).toBeCloseTo(-5, 5);
+
+      // Non-finite cameraPosition must be ignored safely without NaN origin or infinite smoothing
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[Number.NaN, 0, -1]}
+          focusDist={1}
+          isInteracting={false}
+          isSettledQualityLocked={true}
+          settleTimeRef={settleTimeRef}
+          onPrecisionModeChange={onPrecisionModeChange}
+          onFrameTime={onFrameTime}
+        />,
+      );
+      while (rafCallbacks.length > 0 && recordedPositions.length < 25) {
+        stepRaf(200 + recordedPositions.length * 100);
+      }
+      expect(Number.isFinite(recordedPositions[recordedPositions.length - 1][0])).toBe(true);
+      expect(rafCallbacks.length).toBe(0);
+
+      // Deep zoom past MAX_F32_FALLBACK_ZOOM (5000x): fires onPrecisionModeChange(true) AND blocks forceInteractiveF32!
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -0.001]}
+          focusDist={0.001}
+          isInteracting={true}
+          forceInteractiveF32={true}
+          isSettledQualityLocked={false}
+          settleTimeRef={settleTimeRef}
+          onPrecisionModeChange={onPrecisionModeChange}
+          onFrameTime={onFrameTime}
+        />,
+      );
+      stepRaf(5000);
+      stepRaf(6000);
+      expect(onPrecisionModeChange).toHaveBeenCalledWith(true);
+      expect(recordedPrecisions[recordedPrecisions.length - 1]).toBe(1);
+
+      // Programmatic jump back to macro Overview (focusDist = 33.33, Mandelbox) uses gentle 1.35x backoff (<= 46), NOT 10x (333)!
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -33.33]}
+          focusDist={33.33}
+          cameraJumpId={1}
+          isInteracting={false}
+          isSettledQualityLocked={false}
+          settleTimeRef={settleTimeRef}
+          onPrecisionModeChange={onPrecisionModeChange}
+          onFrameTime={onFrameTime}
+        />,
+      );
+      stepRaf(6016);
+      // worldScale = focusDist / 5; 1.35 * 33.33 / 5 ≈ 9.0 (whereas 10x would be ~66.7)
+      expect(recordedWorldScales[recordedWorldScales.length - 1]).toBeLessThan(12);
+      expect(onPrecisionModeChange).toHaveBeenLastCalledWith(false);
+
+      // Slow smoothing frame (> 150ms) does NOT thrash DPR settle timer mid-glide
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+      });
+      // Converge camera completely with a large dt, then verify static 150ms debounce pauses RAF (0 extra spins)
+      stepRaf(9000);
+      stepRaf(9016);
+      expect(rafCallbacks.length).toBe(0);
+
+      // Once 150ms debounce fires, wakes settled accumulation immediately even when DPR is unchanged (1x -> 1x)
+      await act(async () => {
+        vi.advanceTimersByTime(160);
+        await Promise.resolve();
+      });
+      expect(rafCallbacks.length).toBe(1);
+      stepRaf(9200);
+      expect(onFrameTime).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({ mode: 'settled-slice' }),
+      );
+
+      unmount();
+    } finally {
+      vi.useRealTimers();
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+      if (origWidth) Object.defineProperty(window, 'innerWidth', origWidth);
+      if (origHeight) Object.defineProperty(window, 'innerHeight', origHeight);
+      if (origDpr) Object.defineProperty(window, 'devicePixelRatio', origDpr);
+      else delete (window as any).devicePixelRatio;
+    }
+  });
+
+  it('caps init retries at MAX_INIT_RETRIES, skips retries without navigator.gpu, marks errors role="alert", passes depth:false + setDrawingBufferSize, and omits onMouseLeave on canvas', async () => {
+    const { WebGPURenderer } = await import('three/webgpu');
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const origGpu = Object.getOwnPropertyDescriptor(navigator, 'gpu');
+
+    vi.useFakeTimers();
+    try {
+      // 1. Without navigator.gpu: fails immediately with role="alert" and zero retries
+      delete (navigator as any).gpu;
+      (WebGPURenderer as any).mockClear();
+      (WebGPURenderer as any).mockImplementation(function () {
+        return createMockRenderer({
+          init: () => Promise.reject(new Error('No WebGPU')),
+        });
+      });
+
+      const first = render(<FractalCanvas {...defaultProps} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByRole('alert')).toHaveTextContent(/WEBGPU IS NOT AVAILABLE/i);
+      const callsBeforeWait = (WebGPURenderer as any).mock.calls.length;
+      await act(async () => {
+        vi.advanceTimersByTime(10_000);
+        await Promise.resolve();
+      });
+      expect((WebGPURenderer as any).mock.calls.length).toBe(callsBeforeWait);
+      first.unmount();
+
+      // 2. With navigator.gpu present: retries at most MAX_INIT_RETRIES (3) times (4 total attempts) then stops
+      Object.defineProperty(navigator, 'gpu', { value: {}, configurable: true });
+      (WebGPURenderer as any).mockClear();
+      const setDrawingBufferSize = vi.fn();
+      (WebGPURenderer as any).mockImplementation(function () {
+        return createMockRenderer({
+          setDrawingBufferSize,
+          init: () => Promise.reject(new Error('Adapter busy')),
+        });
+      });
+
+      const second = render(<FractalCanvas {...defaultProps} />);
+      // Verify WebGPURenderer constructed with depth: false and single-shot setDrawingBufferSize used
+      expect((WebGPURenderer as any).mock.calls[0][0]).toEqual(
+        expect.objectContaining({ antialias: false, depth: false }),
+      );
+      expect(setDrawingBufferSize).toHaveBeenCalled();
+
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await Promise.resolve();
+          vi.advanceTimersByTime(3100);
+        });
+      }
+      expect((WebGPURenderer as any).mock.calls.length).toBe(4);
+      expect(screen.getByRole('alert')).toHaveTextContent(/PLEASE RELOAD/i);
+
+      // 3. Canvas must NOT fire onMouseLeave when pointer moves off canvas onto floating panels
+      const onMouseLeave = vi.fn();
+      const third = render(<FractalCanvas {...defaultProps} onMouseLeave={onMouseLeave} />);
+      const canvas = third.container.querySelector('canvas')!;
+      canvas.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+      expect(onMouseLeave).not.toHaveBeenCalled();
+
+      second.unmount();
+      third.unmount();
+    } finally {
+      vi.useRealTimers();
+      consoleErrorSpy.mockRestore();
+      if (origGpu) Object.defineProperty(navigator, 'gpu', origGpu);
+      else delete (navigator as any).gpu;
+    }
+  });
+
+  it('upgrades settledTileCount mid-sample seamlessly when new K is a multiple without restarting Sample 0', async () => {
+    const { WebGPURenderer, RenderTarget } = await import('three/webgpu');
+    const compileAsync = vi.fn().mockResolvedValue(undefined);
+    const rendererMock = createMockRenderer({
+      hasFeature: vi.fn((f: string) => f === 'float32-filterable'),
+      compileAsync,
+      backend: {
+        device: {
+          features: new Set(['core-features-and-limits', 'float32-filterable']),
+          limits: { maxBufferSize: 2 * 1024 * 1024 * 1024 },
+          adapterInfo: { isFallbackAdapter: false },
+          lost: new Promise(() => {}),
+        },
+      },
+    });
+    (WebGPURenderer as any).mockImplementation(function () {
+      return rendererMock;
+    });
+
+    const createdRTs: any[] = [];
+    (RenderTarget as any).mockImplementation(function (w = 1, h = 1, options: Record<string, any> = {}) {
+      const rt = {
+        width: w,
+        height: h,
+        options,
+        texture: { isRenderTargetTexture: true, width: w, height: h },
+        scissor: { set: vi.fn() },
+        setSize: vi.fn(function (this: any, nw: number, nh: number) {
+          this.width = nw;
+          this.height = nh;
+        }),
+        dispose: vi.fn(),
+      };
+      createdRTs.push(rt);
+      return rt;
+    });
+
+    const rafCallbacks: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.push({ id, cb });
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      const idx = rafCallbacks.findIndex((item) => item.id === id);
+      if (idx !== -1) rafCallbacks.splice(idx, 1);
+    });
+
+    try {
+      const settleTimeRef = { current: 0 };
+      const onFrameTime = vi.fn();
+
+      const { rerender, unmount } = render(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          settledTileCount={2}
+          targetSettledSamples={2}
+          settleTimeRef={settleTimeRef}
+          onFrameTime={onFrameTime}
+        />,
+      );
+
+      await act(async () => {
+        for (let i = 0; i < 10; i++) {
+          await Promise.resolve();
+        }
+      });
+
+      const runNextRaf = (ts: number) => {
+        const next = rafCallbacks.shift();
+        expect(next).toBeDefined();
+        act(() => {
+          next!.cb(ts);
+        });
+      };
+
+      const physW = createdRTs[0].width;
+      const physH = createdRTs[0].height;
+
+      // Frame 0 interactive paint, then Sample 0 Tile 0 of 2 -> [0, physH / 2)
+      runNextRaf(100);
+      runNextRaf(120);
+      expect(onFrameTime).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({
+          mode: 'settled-slice',
+          completedAccumulation: false,
+          tileIndex: 0,
+          tileCount: 2,
+          sampleIndex: 0,
+        }),
+      );
+      expect(createdRTs[0].scissor.set).toHaveBeenCalledWith(0, 0, physW, Math.floor(physH / 2));
+
+      // Mid-sample bump K: 2 -> 4 (exact multiple) must remap tileIndex 1 -> 2 and continue Sample 0!
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          settledTileCount={4}
+          targetSettledSamples={2}
+          settleTimeRef={settleTimeRef}
+          onFrameTime={onFrameTime}
+        />,
+      );
+
+      runNextRaf(140);
+      expect(onFrameTime).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({
+          mode: 'settled-slice',
+          completedAccumulation: false,
+          tileIndex: 2,
+          tileCount: 4,
+          sampleIndex: 0,
+        }),
+      );
+      const yMid = Math.floor((2 * physH) / 4);
+      const yQ3 = Math.floor((3 * physH) / 4);
+      expect(createdRTs[0].scissor.set).toHaveBeenLastCalledWith(0, yMid, physW, yQ3 - yMid);
+
+      // Final slice of Sample 0 covers [3*physH/4, physH) without restarting Sample 0
+      runNextRaf(160);
+      expect(onFrameTime).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({
+          mode: 'settled-slice',
+          completedAccumulation: false,
+          tileIndex: 3,
+          tileCount: 4,
+          sampleIndex: 0,
+        }),
+      );
+      expect(createdRTs[0].scissor.set).toHaveBeenLastCalledWith(0, yQ3, physW, physH - yQ3);
+
+      unmount();
+    } finally {
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+    }
+  });
+
+  it('caps additional Halton settled samples once elapsed tile budget exceeds 3s/4s while keeping fast scenes multi-sample', async () => {
+    const { WebGPURenderer } = await import('three/webgpu');
+    const rendererMock = createMockRenderer({
+      backend: {
+        device: {
+          features: new Set(['core-features-and-limits']),
+          limits: { maxBufferSize: 128 * 1024 * 1024 },
+          adapterInfo: { isFallbackAdapter: false },
+          lost: new Promise(() => {}),
+        },
+      },
+    });
+    (WebGPURenderer as any).mockImplementation(function () {
+      return rendererMock;
+    });
+
+    const rafCallbacks: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.push({ id, cb });
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      const idx = rafCallbacks.findIndex((item) => item.id === id);
+      if (idx !== -1) rafCallbacks.splice(idx, 1);
+    });
+
+    let fakeNowMs = 1000;
+    const perfNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNowMs);
+
+    try {
+      const runNextRaf = (ts: number) => {
+        const next = rafCallbacks.shift();
+        expect(next).toBeDefined();
+        act(() => {
+          next!.cb(ts);
+        });
+      };
+
+      // 1. Slow tiled scene: Tile 0 -> Tile 1 takes 2500ms -> estTotalMs=5000ms + 5000ms > 3000ms/4000ms -> completes at Sample 0
+      const slowSettleRef = { current: 0 };
+      const onSlowFrame = vi.fn();
+      const slow = render(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          settledTileCount={2}
+          targetSettledSamples={4}
+          settleTimeRef={slowSettleRef}
+          onFrameTime={onSlowFrame}
+        />,
+      );
+
+      await act(async () => {
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      });
+
+      runNextRaf(100); // interactive cold frame
+      runNextRaf(120); // Sample 0 Tile 0 @ 1000ms
+      expect(onSlowFrame).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({ mode: 'settled-slice', sampleIndex: 0, tileIndex: 0, completedAccumulation: false }),
+      );
+
+      fakeNowMs = 3500; // +2500ms before final tile of Sample 0
+      runNextRaf(2620); // Sample 0 Tile 1 -> stops at 1 sample cleanly
+      expect(slowSettleRef.current).toBe(1);
+      expect(onSlowFrame).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({
+          mode: 'settled-slice',
+          completedAccumulation: true,
+          sampleIndex: 0,
+          tileIndex: 1,
+          targetSamples: 1,
+        }),
+      );
+      slow.unmount();
+
+      // 2. Fast tiled scene: 10ms per tile -> completes all targetSettledSamples = 2
+      rafCallbacks.length = 0;
+      fakeNowMs = 10000;
+      const fastSettleRef = { current: 0 };
+      const onFastFrame = vi.fn();
+      const fast = render(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          settledTileCount={2}
+          targetSettledSamples={2}
+          settleTimeRef={fastSettleRef}
+          onFrameTime={onFastFrame}
+        />,
+      );
+
+      await act(async () => {
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      });
+
+      runNextRaf(100); // interactive cold frame
+      runNextRaf(120); // Sample 0 Tile 0 @ 10000ms
+      fakeNowMs = 10010;
+      runNextRaf(130); // Sample 0 Tile 1 @ 10010ms -> budget plentiful, continues!
+      expect(onFastFrame).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({ mode: 'settled-slice', sampleIndex: 0, tileIndex: 1, completedAccumulation: false }),
+      );
+      fakeNowMs = 10020;
+      runNextRaf(140); // Sample 1 Tile 0
+      fakeNowMs = 10030;
+      runNextRaf(150); // Sample 1 Tile 1 -> completes at 2 samples
+      expect(fastSettleRef.current).toBe(1);
+      expect(onFastFrame).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({
+          mode: 'settled-slice',
+          completedAccumulation: true,
+          sampleIndex: 1,
+          tileIndex: 1,
+          targetSamples: 2,
+        }),
+      );
+      fast.unmount();
+    } finally {
+      perfNowSpy.mockRestore();
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+    }
   });
 });

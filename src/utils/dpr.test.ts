@@ -159,5 +159,21 @@ describe('dpr helpers', () => {
       expect(zoomedOutBounds.maxDpr).toBeCloseTo(0.5, 6);
       expect(zoomedOutBounds.minDpr).toBeLessThanOrEqual(zoomedOutBounds.maxDpr);
     });
+
+    it('applies directional upward hysteresis on interactive 0.25x DPR boundaries without delaying downward shedding', () => {
+      // High-DPI phone (412x915 @ 3.5x): interactive bounds are [1.0, 1.5]
+      // Downward drop from 1.25 -> 1.0 happens immediately without hysteresis
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.82, undefined, 1.25)).toBe(1.0);
+
+      // Upward recovery from 1.0: right on 1.25 boundary (1.5 * 0.84 = 1.26) stays at 1.0
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.84, undefined, 1.0)).toBe(1.0);
+
+      // Once clear of UPWARD_DPR_HYSTERESIS (1.5 * 0.87 = 1.305 >= 1.30), steps up to 1.25
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.87, undefined, 1.0)).toBe(1.25);
+
+      // Full scale (1.0) always reaches maxDpr cleanly, and settled mode ignores interactive hysteresis
+      expect(calculateTargetDpr(412, 915, 3.5, false, 1.0, undefined, 1.25)).toBe(1.5);
+      expect(calculateTargetDpr(412, 915, 3.5, true, 0.84, undefined, 1.0)).toBe(1.75);
+    });
   });
 });

@@ -14,6 +14,7 @@ interface SelectContextValue {
   open: boolean;
   setOpen: (next: boolean) => void;
   listboxId: string;
+  triggerId: string;
   triggerRef: React.RefObject<HTMLButtonElement | null>;
   contentRef: React.RefObject<HTMLDivElement | null>;
   spaceActiveInListRef: React.MutableRefObject<boolean>;
@@ -43,6 +44,7 @@ function Select({ value: controlledValue, defaultValue = '', onValueChange, chil
   const [uncontrolledValue, setUncontrolledValue] = React.useState(defaultValue);
   const [open, setOpen] = React.useState(false);
   const listboxId = React.useId();
+  const triggerId = React.useId();
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const contentRef = React.useRef<HTMLDivElement | null>(null);
   const spaceActiveInListRef = React.useRef(false);
@@ -84,11 +86,12 @@ function Select({ value: controlledValue, defaultValue = '', onValueChange, chil
       open,
       setOpen,
       listboxId,
+      triggerId,
       triggerRef,
       contentRef,
       spaceActiveInListRef,
     }),
-    [value, handleValueChange, open, listboxId],
+    [value, handleValueChange, open, listboxId, triggerId],
   );
 
   return <SelectContext.Provider value={ctx}>{children}</SelectContext.Provider>;
@@ -122,7 +125,7 @@ function SelectTrigger({
   onKeyDown,
   ...props
 }: SelectTriggerProps) {
-  const { open, setOpen, listboxId, triggerRef, spaceActiveInListRef } =
+  const { open, setOpen, listboxId, triggerId, triggerRef, spaceActiveInListRef } =
     useSelectContext('SelectTrigger');
 
   const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -152,6 +155,7 @@ function SelectTrigger({
   return (
     <button
       ref={triggerRef}
+      id={props.id ?? triggerId}
       type="button"
       role="combobox"
       aria-expanded={open}
@@ -183,8 +187,17 @@ function SelectContent({
   onKeyUp,
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) {
-  const { value, onValueChange, open, setOpen, listboxId, triggerRef, contentRef, spaceActiveInListRef } =
-    useSelectContext('SelectContent');
+  const {
+    value,
+    onValueChange,
+    open,
+    setOpen,
+    listboxId,
+    triggerId,
+    triggerRef,
+    contentRef,
+    spaceActiveInListRef,
+  } = useSelectContext('SelectContent');
 
   const [posStyle, setPosStyle] = React.useState<React.CSSProperties>({
     position: 'fixed',
@@ -254,6 +267,14 @@ function SelectContent({
     );
   }, [contentRef, triggerRef]);
 
+  const focusOption = React.useCallback((opt: HTMLElement | null | undefined) => {
+    if (!opt) return;
+    opt.focus({ preventScroll: true });
+    if (typeof opt.scrollIntoView === 'function') {
+      opt.scrollIntoView({ block: 'nearest' });
+    }
+  }, []);
+
   React.useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
@@ -261,7 +282,7 @@ function SelectContent({
     const options = getOptionElements();
     const selectedOpt =
       options.find((opt) => opt.dataset.value === value) ?? options[0] ?? null;
-    selectedOpt?.focus({ preventScroll: true });
+    focusOption(selectedOpt);
 
     const handleWindowScroll = (ev: Event) => {
       if (ev.target instanceof Node && contentRef.current?.contains(ev.target)) {
@@ -276,7 +297,7 @@ function SelectContent({
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', handleWindowScroll, true);
     };
-  }, [open, value, contentRef, getOptionElements, updatePosition]);
+  }, [open, value, contentRef, focusOption, getOptionElements, updatePosition]);
 
   if (!open) return null;
 
@@ -322,7 +343,7 @@ function SelectContent({
       } else if (e.key === 'End') {
         nextIdx = options.length - 1;
       }
-      options[nextIdx]?.focus({ preventScroll: true });
+      focusOption(options[nextIdx]);
       return;
     }
     if (e.key === 'Enter') {
@@ -346,11 +367,18 @@ function SelectContent({
     }
   };
 
+  const triggerAriaLabel = triggerRef.current?.getAttribute('aria-label') ?? undefined;
+  const resolvedAriaLabel = props['aria-label'] ?? triggerAriaLabel;
+  const resolvedAriaLabelledBy =
+    props['aria-labelledby'] ?? (resolvedAriaLabel ? undefined : triggerRef.current?.id || triggerId);
+
   const listbox = (
     <div
       ref={contentRef}
       id={listboxId}
       role="listbox"
+      aria-label={resolvedAriaLabel}
+      aria-labelledby={resolvedAriaLabelledBy}
       tabIndex={-1}
       data-slot="select-content"
       style={{ ...posStyle, ...style }}

@@ -5,6 +5,8 @@
 
 import { describe, it, expect, beforeAll } from 'vitest';
 import { renderFractal, renderFractalDf64, renderFractalF32 } from './fractalEngine';
+import { evalFractalDE64 } from '../utils/cpuFractalDE';
+import { FRACTAL_CONFIGS } from '../constants/fractals';
 
 /**
  * Lightweight WGSL-to-JS CPU transpiler and vector/matrix math runtime for unit-testing
@@ -182,7 +184,7 @@ function compileWGSLModule(wgslSource: string, options: { f32Mode?: boolean } = 
     );
   const length = (a: number[]) => _f(Math.sqrt(dot(a, a)));
   const normalize = (a: number[]) => {
-    const l = length(a) || 1;
+    const l = length(a);
     return wrapVec(Vec.from(a.map((v) => _f(v / l))) as Vec);
   };
   const select = (fVal: any, tVal: any, cond: boolean) => (cond ? tVal : fVal);
@@ -577,7 +579,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       const uExact = Number(uNum / (1n << (denomShift - 53n))) / Math.pow(2, 53);
 
       const expectedFold = scale * Math.abs(uExact * 2.0 - 1.0) - 1.0;
-      const actualFold = tfMengerFoldCoord(pTf, sTf, scale, 0.0);
+      const actualFold = tfMengerFoldCoord(pTf, sTf, scale, 0.5, 0.0);
       expect(Math.abs(actualFold - expectedFold)).toBeLessThan(1e-5);
     });
 
@@ -589,8 +591,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       const pCross = tf(Math.fround(2e-6), 0, 0);
       const sBelow = tf(Math.fround(3_999_999.0), 0, 0);
       const sAbove = tf(Math.fround(4_000_000.0), 0, 0);
-      const foldBelow = tfMengerFoldCoord(pCross, sBelow, scale, 0.0);
-      const foldAbove = tfMengerFoldCoord(pCross, sAbove, scale, 0.0);
+      const foldBelow = tfMengerFoldCoord(pCross, sBelow, scale, 0.5, 0.0);
+      const foldAbove = tfMengerFoldCoord(pCross, sAbove, scale, 0.5, 0.0);
       expect(Math.abs(foldBelow - foldAbove)).toBeLessThan(1e-4);
 
       // Verify both fast (< 4e6) and deep (>= 4e6) branches agree closely with exact arithmetic for general coordinates
@@ -601,15 +603,15 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         const u = uRaw - Math.floor(uRaw);
         return scale * Math.abs(u * 2.0 - 1.0) - 1.0;
       };
-      expect(Math.abs(tfMengerFoldCoord(pGeneral, tf(Math.fround(3.99e6), 0, 0), scale, 0.0) - exactFold(Math.fround(3.99e6)))).toBeLessThan(1e-4);
-      expect(Math.abs(tfMengerFoldCoord(pGeneral, tf(Math.fround(4.01e6), 0, 0), scale, 0.0) - exactFold(Math.fround(4.01e6)))).toBeLessThan(1e-4);
+      expect(Math.abs(tfMengerFoldCoord(pGeneral, tf(Math.fround(3.99e6), 0, 0), scale, 0.5, 0.0) - exactFold(Math.fround(3.99e6)))).toBeLessThan(1e-4);
+      expect(Math.abs(tfMengerFoldCoord(pGeneral, tf(Math.fround(4.01e6), 0, 0), scale, 0.5, 0.0) - exactFold(Math.fround(4.01e6)))).toBeLessThan(1e-4);
 
       // 72-bit sub-limb (p.z) sensitivity at s.x ~ 1e14 (f32 precision in p.z drives 0.125 shift in u)
       const sDeep14 = tf(Math.fround(1e14), 0, 0);
       const pBase = tf(Math.fround(0.37), Math.fround(1e-8), Math.fround(0.0));
       const pSubShift = tf(Math.fround(0.37), Math.fround(1e-8), Math.fround(2.5e-15));
-      const foldBase = tfMengerFoldCoord(pBase, sDeep14, scale, 0.0);
-      const foldShift = tfMengerFoldCoord(pSubShift, sDeep14, scale, 0.0);
+      const foldBase = tfMengerFoldCoord(pBase, sDeep14, scale, 0.5, 0.0);
+      const foldShift = tfMengerFoldCoord(pSubShift, sDeep14, scale, 0.5, 0.0);
       expect(Math.abs(foldShift - foldBase)).toBeGreaterThan(0.1);
     });
   });
@@ -617,28 +619,28 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
   describe('Per-Fractal Distance Estimators (Fast f32 & Deep df64/tf)', () => {
     it('evaluates Mandelbulb exterior clamp, interior safeR floor, origin guard, and fractional power in f32Mode', () => {
       const { vec3, df3, getMandelbulbF32, getMandelbulbDf64 } = shaderF32;
-      const ext = getMandelbulbF32(vec3(0, 0, -2.0), 8.0, 12.0, 0.0, 0.0, 256.0);
+      const ext = getMandelbulbF32(vec3(0, 0, -2.0), 8.0, 0.0, 0.0, 12.0, 0.0, 0.0, 256.0);
       expect(ext.x).toBeGreaterThan(0.2);
       expect(ext.y).toBeGreaterThanOrEqual(0);
       expect(ext.y).toBeLessThanOrEqual(1);
 
-      const origin = getMandelbulbF32(vec3(0, 0, 0), 8.0, 12.0, 0.0, 0.0, 256.0);
+      const origin = getMandelbulbF32(vec3(0, 0, 0), 8.0, 0.0, 0.0, 12.0, 0.0, 0.0, 256.0);
       expect(Number.isFinite(origin.x)).toBe(true);
       expect(Number.isFinite(origin.y)).toBe(true);
 
-      const interior = getMandelbulbF32(vec3(0, 0, -0.5), 8.0, 16.0, 0.0, 0.0, 256.0);
+      const interior = getMandelbulbF32(vec3(0, 0, -0.5), 8.0, 0.0, 0.0, 16.0, 0.0, 0.0, 256.0);
       expect(interior.x).toBeLessThan(-0.02);
 
       // Zoomed-out exterior bounding sphere clamp (zoom = 0.35, z = -13.14 -> fractal radius = 13.14)
       const log2ZoomOut = Math.log2(0.35);
-      const far = getMandelbulbF32(vec3(0, 0, -13.14), 8.0, 12.0, log2ZoomOut, 0.0, 256.0);
-      expect(far.x).toBeLessThanOrEqual((13.14 - 1.2) * 0.35 + 1e-4);
+      const far = getMandelbulbF32(vec3(0, 0, -13.14), 8.0, 0.0, 0.0, 12.0, log2ZoomOut, 0.0, 256.0);
+      expect(far.x).toBeLessThanOrEqual((13.14 - 2.05) * 0.35 + 1e-4);
       expect(far.x).toBeGreaterThan(10.0 * 0.35);
 
       // Integer and fractional df64 Mandelbulb finite and accurate
-      const dfInt = getMandelbulbDf64(df3(vec3(0, 0, -1.2), vec3(0, 0, 0)), 8.0, 14.0, 0.0, 0.0, 256.0, 0.0);
-      const dfFrac = getMandelbulbDf64(df3(vec3(0, 0, -1.2), vec3(0, 0, 0)), 6.5, 14.0, 0.0, 0.0, 256.0, 0.0);
-      const dfOrigin = getMandelbulbDf64(df3(vec3(0, 0, 0), vec3(0, 0, 0)), 6.5, 14.0, 0.0, 0.0, 256.0, 0.0);
+      const dfInt = getMandelbulbDf64(df3(vec3(0, 0, -1.2), vec3(0, 0, 0)), 8.0, 0.0, 0.0, 14.0, 0.0, 0.0, 256.0, 0.0);
+      const dfFrac = getMandelbulbDf64(df3(vec3(0, 0, -1.2), vec3(0, 0, 0)), 6.5, 0.0, 0.0, 14.0, 0.0, 0.0, 256.0, 0.0);
+      const dfOrigin = getMandelbulbDf64(df3(vec3(0, 0, 0), vec3(0, 0, 0)), 6.5, 0.0, 0.0, 14.0, 0.0, 0.0, 256.0, 0.0);
       expect(Number.isFinite(dfInt.x) && dfInt.x > 0).toBe(true);
       expect(Number.isFinite(dfFrac.x) && dfFrac.x > 0).toBe(true);
       expect(Number.isFinite(dfOrigin.x) && dfOrigin.x < 0).toBe(true);
@@ -646,42 +648,42 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
 
     it('evaluates Menger Sponge exterior, cross-channel cavity, solid wall, and scale=12 overflow guard', () => {
       const { vec3, getMengerSpongeF32, getMengerSpongeTf } = shaderF32;
-      const outside = getMengerSpongeF32(vec3(0, 0, -2.5), 3.0, 4.0, 0.0, 0.0, 16.0);
+      const outside = getMengerSpongeF32(vec3(0, 0, -2.5), 3.0, 1.0, 0.0, 4.0, 0.0, 0.0, 16.0);
       expect(outside.x).toBeCloseTo(1.5, 4);
 
-      const channelHole = getMengerSpongeF32(vec3(1 / 3, 1 / 3, 0), 3.0, 1.0, 0.0, 0.0, 16.0);
+      const channelHole = getMengerSpongeF32(vec3(1 / 3, 1 / 3, 0), 3.0, 1.0, 0.0, 1.0, 0.0, 0.0, 16.0);
       expect(channelHole.x).toBeCloseTo(1 / 3, 4);
 
-      const solidCorner = getMengerSpongeF32(vec3(0.8, 0.8, 0.8), 3.0, 1.0, 0.0, 0.0, 16.0);
+      const solidCorner = getMengerSpongeF32(vec3(0.8, 0.8, 0.8), 3.0, 1.0, 0.0, 1.0, 0.0, 0.0, 16.0);
       expect(solidCorner.x).toBeLessThan(0);
 
       // Tunnel centerline (0, 0, 0.5) at scale = 3.48 must stay strictly positive (no ghost u = 0 crosshair) in both f32 and tf
-      const tunnelF32 = getMengerSpongeF32(vec3(0, 0, 0.5), 3.48, 14.0, 0.0, 0.0, 16.0);
+      const tunnelF32 = getMengerSpongeF32(vec3(0, 0, 0.5), 3.48, 1.0, 0.0, 14.0, 0.0, 0.0, 16.0);
       expect(tunnelF32.x).toBeGreaterThan(0.1);
       const tunnelTf = getMengerSpongeTf(
         vec3(0, 0, 0.5), vec3(0, 0, 0), vec3(0, 0, 0), vec3(0, 0, 0),
-        3.48, 14.0, 0.0, 0.0, 16.0, 0.0
+        3.48, 1.0, 0.0, 14.0, 0.0, 0.0, 16.0, 0.0
       );
       expect(tunnelTf.x).toBeGreaterThan(0.1);
-      const pillarF32 = getMengerSpongeF32(vec3(0.85, 0.85, 0.85), 3.48, 2.0, 0.0, 0.0, 16.0);
+      const pillarF32 = getMengerSpongeF32(vec3(0.85, 0.85, 0.85), 3.48, 1.0, 0.0, 2.0, 0.0, 0.0, 16.0);
       expect(pillarF32.x).toBeLessThan(0);
       const pillarTf = getMengerSpongeTf(
         vec3(0.85, 0.85, 0.85), vec3(0, 0, 0), vec3(0, 0, 0), vec3(0, 0, 0),
-        3.48, 2.0, 0.0, 0.0, 16.0, 0.0
+        3.48, 1.0, 0.0, 2.0, 0.0, 0.0, 16.0, 0.0
       );
       expect(pillarTf.x).toBeLessThan(0);
-      const classicFaceF32 = getMengerSpongeF32(vec3(0.0, 1.0, -1.0), 3.0, 14.0, 0.0, 0.0, 16.0);
+      const classicFaceF32 = getMengerSpongeF32(vec3(0.0, 1.0, -1.0), 3.0, 1.0, 0.0, 14.0, 0.0, 0.0, 16.0);
       expect(classicFaceF32.x).toBeLessThanOrEqual(0);
       const classicFaceTf = getMengerSpongeTf(
         vec3(0.0, 1.0, -1.0), vec3(0, 0, 0), vec3(0, 0, 0), vec3(0, 0, 0),
-        3.0, 14.0, 0.0, 0.0, 16.0, 0.0
+        3.0, 1.0, 0.0, 14.0, 0.0, 0.0, 16.0, 0.0
       );
       expect(classicFaceTf.x).toBeLessThanOrEqual(0);
 
       // Menger scale=12 at 36 iterations must not overflow to NaN/Inf
       const mengerExtreme = getMengerSpongeTf(
         vec3(0.5, 0.5, 0.5), vec3(0, 0, 0), vec3(0, 0, 0), vec3(0, 0, 0),
-        12.0, 36.0, Math.log2(1e10), 0.0, 16.0, 0.0
+        12.0, 1.0, 0.0, 36.0, Math.log2(1e10), 0.0, 16.0, 0.0
       );
       expect(Number.isFinite(mengerExtreme.x)).toBe(true);
       expect(Number.isFinite(mengerExtreme.y)).toBe(true);
@@ -698,7 +700,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       expect(critJulia.x).toBeGreaterThanOrEqual(-2.0 * 1e9 - 1e4);
       expect(critJulia.x).toBeLessThan(-0.01);
 
-      const sierp = getSierpinskiDf64(df3(vec3(0.5, 0.5, 0.5), vec3(0, 0, 0)), 1.75, 62.0, Math.log2(1e12), 0.0, 16.0, 0.0);
+      const sierp = getSierpinskiDf64(df3(vec3(0.5, 0.5, 0.5), vec3(0, 0, 0)), 1.75, 0.0, 1.0, 62.0, Math.log2(1e12), 0.0, 16.0, 0.0);
       expect(Number.isFinite(sierp.x)).toBe(true);
       expect(sierp.y).toBeGreaterThanOrEqual(0);
       expect(sierp.y).toBeLessThanOrEqual(1);
@@ -708,10 +710,10 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       expect(Number.isFinite(mboxExtreme.x)).toBe(true);
 
       // Apollonian far periodic + near-singularity (0, 0, 0) center (r2=1e-30 guard & pre-rescale)
-      const apolFar = getApollonianDf64(df3(vec3(12.3, 0.25, -14.7), vec3(0, 0, 0)), 1.5, 24.0, Math.log2(1e10), 0.0, 16.0, 0.0);
+      const apolFar = getApollonianDf64(df3(vec3(12.3, 0.25, -14.7), vec3(0, 0, 0)), 1.5, 0.0, 0.0, 24.0, Math.log2(1e10), 0.0, 16.0, 0.0);
       expect(Number.isFinite(apolFar.x)).toBe(true);
 
-      const apolSing = getApollonianDf64(df3(vec3(1e-14, 0, 0), vec3(0, 0, 0)), 1.5, 20.0, Math.log2(1e10), 0.0, 16.0, 0.0);
+      const apolSing = getApollonianDf64(df3(vec3(1e-14, 0, 0), vec3(0, 0, 0)), 1.5, 0.0, 0.0, 20.0, Math.log2(1e10), 0.0, 16.0, 0.0);
       expect(Number.isFinite(apolSing.x)).toBe(true);
     });
   });
@@ -723,9 +725,9 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
 
       const cases = [
         { type: 0, pos: [0.312345678901, -0.412345678901, -0.923456789012] as [number, number, number], params: [0, 8.0, 0, 0] as [number, number, number, number], iter: 12.0 },
-        { type: 1, pos: [0.612345678901, 0.234567890123, -0.412345678901] as [number, number, number], params: [0, 3.48, 0, 0] as [number, number, number, number], iter: 28.0 },
-        { type: 2, pos: [0.212345678901, -0.312345678901, 0.123456789012] as [number, number, number], params: [0, 0, -0.8, 0.156] as [number, number, number, number], iter: 40.0 },
-        { type: 3, pos: [0.412345678901, 0.312345678901, 0.212345678901] as [number, number, number], params: [0, 1.75, 0, 0] as [number, number, number, number], iter: 36.0 },
+        { type: 1, pos: [0.612345678901, 0.234567890123, -0.412345678901] as [number, number, number], params: [0, 3.48, 1.0, 0] as [number, number, number, number], iter: 28.0 },
+        { type: 2, pos: [0.212345678901, -0.312345678901, 0.123456789012] as [number, number, number], params: [0, 0.1, -0.8, 0.156] as [number, number, number, number], iter: 40.0 },
+        { type: 3, pos: [0.412345678901, 0.312345678901, 0.212345678901] as [number, number, number], params: [0, 1.75, 0, 1.0] as [number, number, number, number], iter: 36.0 },
         { type: 4, pos: [0.512345678901, 0.212345678901, -0.612345678901] as [number, number, number], params: [0, 2.0, 0.135, 1.0] as [number, number, number, number], iter: 36.0 },
         { type: 5, pos: [12.312345678901, 0.25123456789, -14.712345678901] as [number, number, number], params: [0, 1.0, 0, 0] as [number, number, number, number], iter: 20.0 },
       ];
@@ -755,6 +757,60 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         }
       }
 
+      // Exact 3-way parity (f32, df64/tf, CPU float64) with curated non-default param1/2/3 across all 6 fractals
+      const nonDefaultCases: Array<{
+        type: number;
+        pos: [number, number, number];
+        params: [number, number, number, number];
+        iter: number;
+        zoom: number;
+      }> = [
+        { type: 0, pos: [0.32, -0.28, -0.78], params: [0, 8.0, 0.65, -0.35], iter: 10.0, zoom: 1.0 },
+        { type: 0, pos: [0.25, -0.22, -0.85], params: [0, 6.5, -0.75, 1.0], iter: 10.0, zoom: 1e6 },
+        { type: 0, pos: [-0.21, 0.19, -0.62], params: [0, 8.0, 1.25, -1.0], iter: 10.0, zoom: 1.0 },
+        { type: 1, pos: [0.41, -0.27, -0.63], params: [0, 3.85, 0.55, 0.22], iter: 12.0, zoom: 1.0 },
+        { type: 1, pos: [0.41, -0.27, -0.63], params: [0, 3.85, 0.55, 0.22], iter: 12.0, zoom: 1e10 },
+        { type: 2, pos: [0.24, -0.18, 0.15], params: [0, -0.18, -0.52, 0.28], iter: 24.0, zoom: 1.0 },
+        { type: 2, pos: [0.24, -0.18, 0.15], params: [0, -0.18, -0.52, 0.28], iter: 24.0, zoom: 1e6 },
+        { type: 3, pos: [0.35, -0.25, 0.45], params: [0, 1.85, -0.6, 1.18], iter: 18.0, zoom: 1.0 },
+        { type: 3, pos: [0.35, -0.25, 0.45], params: [0, 1.85, -0.6, 1.18], iter: 18.0, zoom: 1e6 },
+        { type: 4, pos: [0.45, 0.22, -0.52], params: [0, 2.35, 0.3, 1.25], iter: 24.0, zoom: 1.0 },
+        { type: 4, pos: [0.45, 0.22, -0.52], params: [0, 2.35, 0.3, 1.25], iter: 24.0, zoom: 1e6 },
+        { type: 5, pos: [0.35, 0.42, -0.31], params: [0, 1.35, 0.18, -0.28], iter: 12.0, zoom: 1.0 },
+        { type: 5, pos: [0.35, 0.42, -0.31], params: [0, 1.35, 0.18, -0.28], iter: 12.0, zoom: 1e6 },
+      ];
+      for (const nd of nonDefaultCases) {
+        const log2Zoom = Math.log2(nd.zoom);
+        const oF32 = splitOrigin3(nd.pos, vec3f);
+        const f32Out = getFractalDataF32(
+          oF32.hi, oF32.lo, oF32.sub, vec3f(0, 0, 0),
+          nd.type, vec4f(...nd.params), nd.iter, 0.0, 1.0, 0.0, 0.0, 2, log2Zoom, 0.0, 0
+        );
+        const df64Out = getFractalDataF32(
+          oF32.hi, oF32.lo, oF32.sub, vec3f(0, 0, 0),
+          nd.type, vec4f(...nd.params), nd.iter, 0.0, 1.0, 0.0, 0.0, 2, log2Zoom, 0.0, 1
+        );
+        const oRef = splitOrigin3(nd.pos, vec3);
+        const refOut = getFractalData(
+          oRef.hi, oRef.lo, oRef.sub, vec3(0, 0, 0),
+          nd.type, vec4(...nd.params), nd.iter, 0.0, 1.0, 0.0, 0.0, 2, log2Zoom, 0.0, 1
+        );
+        const cpuDeWorld = evalFractalDE64(
+          nd.type,
+          nd.pos,
+          { qualityOffset: 0, param1: nd.params[1], param2: nd.params[2], param3: nd.params[3] },
+          nd.iter
+        ) * nd.zoom;
+
+        expect(Number.isFinite(f32Out.x)).toBe(true);
+        expect(Number.isFinite(df64Out.x)).toBe(true);
+        expect(Math.abs(df64Out.x - refOut.x)).toBeLessThan(Math.max(1e-2, Math.abs(refOut.x) * 2e-2));
+        expect(Math.abs(df64Out.x - cpuDeWorld)).toBeLessThan(Math.max(1e-2, Math.abs(cpuDeWorld) * 2e-2));
+        if (nd.zoom === 1.0) {
+          expect(Math.abs(f32Out.x - cpuDeWorld)).toBeLessThan(1e-4);
+        }
+      }
+
       // CSG slicer precision at zoom = 1e10
       const slicerZoom = 1e10;
       const zOff = 0.25 + 3.45e-11;
@@ -772,14 +828,14 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       const o = splitOrigin3([0.25, -0.35, -0.82], vec3f);
       let prevD = getFractalData(
         o.hi, o.lo, o.sub, vec3f(0, 0, 0),
-        2, vec4f(0, 0, -0.8, 0.156), 10.0, 0.0, 1.0, 0.0, 0.0, 2, 0.0, 0.0, 1
+        2, vec4f(0, 0.1, -0.8, 0.156), 10.0, 0.0, 1.0, 0.0, 0.0, 2, 0.0, 0.0, 1
       ).x;
       let maxJump = 0;
       for (let step = 1; step <= 20; step++) {
         const it = 10.0 + step * 0.05;
         const curD = getFractalData(
           o.hi, o.lo, o.sub, vec3f(0, 0, 0),
-          2, vec4f(0, 0, -0.8, 0.156), it, 0.0, 1.0, 0.0, 0.0, 2, 0.0, 0.0, 1
+          2, vec4f(0, 0.1, -0.8, 0.156), it, 0.0, 1.0, 0.0, 0.0, 2, 0.0, 0.0, 1
         ).x;
         maxJump = Math.max(maxJump, Math.abs(curD - prevD));
         prevD = curD;
@@ -852,9 +908,12 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         expect(rgba.w).toBe(1.0);
         const luminance = rgba.x + rgba.y + rgba.z;
         expect(luminance).toBeGreaterThan(0.05);
-        expect(rgba.x).toBeLessThanOrEqual(1.0);
-        expect(rgba.y).toBeLessThanOrEqual(1.0);
-        expect(rgba.z).toBeLessThanOrEqual(1.0);
+        expect(rgba.x).toBeGreaterThanOrEqual(0.0);
+        expect(rgba.y).toBeGreaterThanOrEqual(0.0);
+        expect(rgba.z).toBeGreaterThanOrEqual(0.0);
+        expect(rgba.x).toBeLessThanOrEqual(4.0);
+        expect(rgba.y).toBeLessThanOrEqual(4.0);
+        expect(rgba.z).toBeLessThanOrEqual(4.0);
       }
 
       const sky = renderPixel({ uv: [0.02, 0.02], type: 0, zoom: 0.5, params: [0, 8.0, 0, 0], useF32: true });
@@ -875,7 +934,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         type: 1,
         zoom: zoom10,
         camPos: mengerCam10,
-        params: [0, 3.0, 0, 0],
+        params: [0, 3.0, 1.0, 0],
         iters: [8, 14],
         useF32: true,
       });
@@ -888,7 +947,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           type: 1,
           zoom: zM,
           camPos: [-0.7315421429653923, 0.36328085691575723, -0.9434240754588102 - 5.0 / zM],
-          params: [0, 3.48, 0, 0],
+          params: [0, 3.48, 1.0, 0],
           iters: [8, 14],
           useF32: true,
         });
@@ -925,8 +984,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
 
       // Julia Set, Mandelbox, Apollonian, and Sierpinski at 1e10x
       const deepTargets: Array<{ type: number; anchor: [number, number, number]; params: [number, number, number, number]; iters: [number, number] }> = [
-        { type: 2, anchor: [0.25, 0.15, -0.5393705870205715], params: [0, 0, -0.8, 0.156], iters: [32, 48] },
-        { type: 3, anchor: [1.0, 1.0, 1.0], params: [0, 1.75, 0, 0], iters: [12, 20] },
+        { type: 2, anchor: [0.25, 0.15, -0.5393705870205715], params: [0, 0.1, -0.8, 0.156], iters: [32, 48] },
+        { type: 3, anchor: [1.0, 1.0, 1.0], params: [0, 1.75, 0, 1.0], iters: [12, 20] },
         { type: 4, anchor: [0.5, 0.3, -3.9623925440362546], params: [0, 2.0, 0.135, 1.0], iters: [24, 36] },
         { type: 5, anchor: [0.1, 0.23, -0.22825424421460339], params: [0, 1.0, 0, 0], iters: [8, 14] },
       ];
@@ -941,7 +1000,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         });
         expect(px.w).toBe(1.0);
         expect(px.x + px.y + px.z).toBeGreaterThan(0.01);
-        expect(px.every((c: number) => Number.isFinite(c) && c >= 0 && c <= 1)).toBe(true);
+        expect(px.every((c: number, idx: number) => Number.isFinite(c) && c >= 0 && (idx === 3 ? c <= 1 : c <= 4))).toBe(true);
       }
     }, 15000);
 
@@ -955,7 +1014,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         [1.75, 1e12],
       ] as const) {
         const pt = vec3(12.0, -9.5, -14.0);
-        const dF32 = getSierpinskiF32(pt, scale, 120.0, Math.log2(zoom), 0.0, 16.0);
+        const dF32 = getSierpinskiF32(pt, scale, 0.0, 1.0, 120.0, Math.log2(zoom), 0.0, 16.0);
         expect(Number.isFinite(dF32.x)).toBe(true);
         expect(Number.isFinite(dF32.y)).toBe(true);
         expect(dF32.x).toBeGreaterThan(0);
@@ -963,6 +1022,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         const dDf64 = getSierpinskiDf64(
           df3(pt, vec3(0, 0, 0)),
           scale,
+          0.0,
+          1.0,
           120.0,
           Math.log2(zoom),
           0.0,
@@ -992,11 +1053,11 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           zoom: sc.zoom,
           camPos: sc.camPos,
           precisionMode: sc.precisionMode,
-          params: [0, sc.scale, 0, 0],
+          params: [0, sc.scale, 0, 1.0],
           iters: [24, 48],
           useF32: true,
         });
-        expect(rgba.every((c: number) => Number.isFinite(c) && c >= 0 && c <= 1)).toBe(true);
+        expect(rgba.every((c: number, idx: number) => Number.isFinite(c) && c >= 0 && (idx === 3 ? c <= 1 : c <= 4))).toBe(true);
         expect(rgba.w).toBe(1.0);
       }
     }, 15000);
@@ -1022,9 +1083,9 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         uv: [number, number];
       }> = [
         { type: 0, zoom: 1.2, params: [0, 8.0, 0, 0], slicerEnabled: 0.0, uv: [0.5, 0.5] },
-        { type: 1, zoom: 1.0, params: [0, 3.48, 0, 0], slicerEnabled: 1.0, uv: [0.48, 0.52] },
-        { type: 2, zoom: 1.2, params: [0, 0, -0.8, 0.156], slicerEnabled: 1.0, uv: [0.5, 0.5] },
-        { type: 3, zoom: 1.0, params: [0, 1.75, 0, 0], slicerEnabled: 0.0, uv: [0.5, 0.5] },
+        { type: 1, zoom: 1.0, params: [0, 3.48, 1.0, 0], slicerEnabled: 1.0, uv: [0.48, 0.52] },
+        { type: 2, zoom: 1.2, params: [0, 0.1, -0.8, 0.156], slicerEnabled: 1.0, uv: [0.5, 0.5] },
+        { type: 3, zoom: 1.0, params: [0, 1.75, 0, 1.0], slicerEnabled: 0.0, uv: [0.5, 0.5] },
         { type: 4, zoom: 0.15, params: [0, 2.0, 0.135, 1.0], slicerEnabled: 1.0, uv: [0.45, 0.55] },
         { type: 5, zoom: 1.5, params: [0, 1.0, 0, 0], slicerEnabled: 1.0, uv: [0.5, 0.5] },
       ];
@@ -1102,9 +1163,9 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         slicerEnabled: number;
       }> = [
         { type: 0, camPos: [0.1, 0.1, -0.9854886466366202 - 5.0 / 1e6], zoom: 1e6, params: [0, 8.0, 0, 0], slicerEnabled: 0.0 },
-        { type: 1, camPos: [-0.7315421429653923, 0.36328085691575723, -0.9434240754588102 - 5.0 / 1e6], zoom: 1e6, params: [0, 3.48, 0, 0], slicerEnabled: 0.0 },
-        { type: 2, camPos: [0.25, 0.15, -0.5393705870205715 - 5.0 / 1e6], zoom: 1e6, params: [0, 0, -0.8, 0.156], slicerEnabled: 1.0 },
-        { type: 3, camPos: [1.0, 1.0, 1.0 - 5.0 / 1e6], zoom: 1e6, params: [0, 1.75, 0, 0], slicerEnabled: 0.0 },
+        { type: 1, camPos: [-0.7315421429653923, 0.36328085691575723, -0.9434240754588102 - 5.0 / 1e6], zoom: 1e6, params: [0, 3.48, 1.0, 0], slicerEnabled: 0.0 },
+        { type: 2, camPos: [0.25, 0.15, -0.5393705870205715 - 5.0 / 1e6], zoom: 1e6, params: [0, 0.1, -0.8, 0.156], slicerEnabled: 1.0 },
+        { type: 3, camPos: [1.0, 1.0, 1.0 - 5.0 / 1e6], zoom: 1e6, params: [0, 1.75, 0, 1.0], slicerEnabled: 0.0 },
         { type: 4, camPos: [0.5, 0.3, -3.9623925440362546 - 5.0 / 1e6], zoom: 1e6, params: [0, 2.0, 0.135, 1.0], slicerEnabled: 0.0 },
         { type: 5, camPos: [0.1, 0.23, -0.22825424421460339 - 5.0 / 1e6], zoom: 1e6, params: [0, 1.0, 0, 0], slicerEnabled: 1.0 },
       ];
@@ -1189,7 +1250,6 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           vec3d(1.0, 0.8, 0.4)
         );
       };
-      expect(evalCavity([0.5, 0.5, 0.5])).toEqual([0, 0, 0, 1]);
       for (const cavityPos of [
         [0.5, 0.5, 0.5] as [number, number, number],
         [0.35, 0.35, 0.35] as [number, number, number],
@@ -1199,8 +1259,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         expect(px[3]).toBe(1.0);
         expect(Math.max(px[0], px[1], px[2])).toBeLessThan(1e-6);
         const ptCavity = df3d(vec3d(...cavityPos), vec3d(0, 0, 0));
-        const deNoCone = getApolDf64(ptCavity, 1.0, 24.0, Math.log2(1e6), 0.0, 8.0, 0.0);
-        const deWithCone = getApolDf64(ptCavity, 1.0, 24.0, Math.log2(1e6), 50.0, 8.0, 0.0);
+        const deNoCone = getApolDf64(ptCavity, 1.0, 0.0, 0.0, 24.0, Math.log2(1e6), 0.0, 8.0, 0.0);
+        const deWithCone = getApolDf64(ptCavity, 1.0, 0.0, 0.0, 24.0, Math.log2(1e6), 50.0, 8.0, 0.0);
         expect(deWithCone.x).toBeGreaterThan(5e4);
         expect(deWithCone.x).toBe(deNoCone.x);
       }
@@ -1232,7 +1292,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         });
         expect(px.w).toBe(1.0);
         expect(px.x + px.y + px.z).toBeGreaterThan(0.05);
-        expect(px.every((c: number) => Number.isFinite(c) && c >= 0 && c <= 1)).toBe(true);
+        expect(px.every((c: number, idx: number) => Number.isFinite(c) && c >= 0 && (idx === 3 ? c <= 1 : c <= 4))).toBe(true);
       }
     });
 
@@ -1241,17 +1301,19 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       const zPole = Math.fround(-1.1086);
 
       // Exact polar axis rho = 0 remains finite
-      const atZero = getMandelbulbF32(vec3(0, 0, zPole), 8.0, 10.0, 0.0, 0.0, 0.0);
+      const atZero = getMandelbulbF32(vec3(0, 0, zPole), 8.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0);
       expect(Number.isFinite(atZero.x)).toBe(true);
 
       for (const power of [8.0, 7.3]) {
         const f32Dists: number[] = [];
         for (const rho of [1e-5, 5e-5, 2e-4, 5e-4]) {
           const rx = Math.fround(rho);
-          const f32Res = getMandelbulbF32(vec3(rx, 0, zPole), power, 10.0, 0.0, 0.0, 0.0);
+          const f32Res = getMandelbulbF32(vec3(rx, 0, zPole), power, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0);
           const df64Res = getMandelbulbDf64(
             df3(vec3(rx, 0, zPole), vec3(0, 0, 0)),
             power,
+            0.0,
+            0.0,
             10.0,
             0.0,
             0.0,
@@ -1334,7 +1396,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         useF32: true,
       });
       expect(exhausted.w).toBe(1.0);
-      expect(exhausted.every((c: number) => Number.isFinite(c) && c >= 0 && c <= 1)).toBe(true);
+      expect(exhausted.every((c: number, idx: number) => Number.isFinite(c) && c >= 0 && (idx === 3 ? c <= 1 : c <= 4))).toBe(true);
 
       // Interactive df64 Mandelbulb spire at zoom=5000 (interacting=1, settleTime=0) resolves crisp surfaces with expanded 96-step budget
       const df64Interactive = renderPixel({
@@ -1432,8 +1494,450 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           v3d(0.5, 0.5, 0.5),
           v3d(1, 1, 1)
         );
-        expect(pxD.every((c: number) => Number.isFinite(c) && c >= 0 && c <= 1)).toBe(true);
+        expect(pxD.every((c: number, idx: number) => Number.isFinite(c) && c >= 0 && (idx === 3 ? c <= 1 : c <= 4))).toBe(true);
       }
+    });
+
+    it('resolves Sierpinski interactive df64 & 1e12x settled, deep sliced Apollonian fog, interactive 1e10x Mandelbox, low-power Mandelbulb no-tunneling, unified near-origin Mandelbulb deriv, and Julia pLen>2 lower clamp', () => {
+      const luma = (px: { x: number; y: number; z: number }) => px.x + px.y + px.z;
+
+      // 1. Sierpinski df64 interactive (z=3000) and settled 1e12x hit cleanly without coneRatio/df64MinConeWorld blackout
+      const sierpInt3k = renderPixel({
+        uv: [0.5, 0.5],
+        type: 3,
+        zoom: 3000,
+        camPos: [1.0, 1.0, 1.0 - 5.0 / 3000],
+        precisionMode: 1,
+        interacting: 1,
+        settleTime: 0,
+        params: [0, 1.75, 0, 1.0],
+        iters: [12, 20],
+        steps: [60, 400],
+        useF32: true,
+      });
+      expect(luma(sierpInt3k)).toBeGreaterThan(0.05);
+
+      const sierpSet1e12 = renderPixel({
+        uv: [0.5, 0.5],
+        type: 3,
+        zoom: 1e12,
+        camPos: [1.0, 1.0, 1.0 - 5.0 / 1e12],
+        precisionMode: 1,
+        interacting: 0,
+        settleTime: 1,
+        params: [0, 1.75, 0, 1.0],
+        iters: [12, 20],
+        steps: [60, 400],
+        useF32: true,
+      });
+      expect(luma(sierpSet1e12)).toBeGreaterThan(0.05);
+
+      // 2. Sliced Apollonian at 1e10x and 1e12x remains lit (fog scales continuously past log2Zoom=20)
+      for (const zApol of [1e10, 1e12]) {
+        const apolSliced = renderPixel({
+          uv: [0.5, 0.5],
+          type: 5,
+          zoom: zApol,
+          camPos: [0.1, 0.23, -0.22825424421460339 - 5.0 / zApol],
+          precisionMode: 1,
+          settleTime: 1,
+          slicerEnabled: 1,
+          params: [0, 1.0, 0, 0],
+          iters: [8, 14],
+          steps: [60, 300],
+          useF32: true,
+        });
+        expect(luma(apolSliced)).toBeGreaterThan(0.05);
+      }
+
+      // 3. Interactive df64 Mandelbox at 1e10x resolves cleanly (maxIterCap scales with uniformLog2Zoom)
+      const mboxInt1e10 = renderPixel({
+        uv: [0.5, 0.5],
+        type: 4,
+        zoom: 1e10,
+        camPos: [0.5, 0.3, -3.9623925440362546 - 5.0 / 1e10],
+        precisionMode: 1,
+        interacting: 1,
+        settleTime: 0,
+        params: [0, 2.0, 0.135, 1.0],
+        iters: [24, 36],
+        steps: [100, 600],
+        useF32: true,
+      });
+      expect(luma(mboxInt1e10)).toBeGreaterThan(0.05);
+
+      // 4. Low-power Mandelbulb (p=1.5, morph=1.0) does not tunnel through outer shell from zoom=0.6
+      const mbLowPow = renderPixel({
+        uv: [0.5, 0.5],
+        type: 0,
+        zoom: 0.6,
+        camPos: [0, 0, -5.0 / 0.6],
+        precisionMode: 0,
+        settleTime: 1,
+        params: [0, 1.5, 0, 1.0],
+        iters: [8, 10],
+        steps: [120, 800],
+        useF32: true,
+      });
+      expect(luma(mbLowPow)).toBeGreaterThan(0.05);
+
+      // 5. Unified Mandelbulb near-origin (< 1e-18) derivative parity between f32 & df64 at r=1e-12
+      const { vec3: v3f, df3: df3f, getMandelbulbF32, getMandelbulbDf64, juliaFinalDist } = shaderF32;
+      const mbNearF32 = getMandelbulbF32(v3f(1e-12, 0, 0), 1.5, 0, 0.25, 2.0, 0.0, 0.0, 256.0);
+      const oNear = splitOrigin3([1e-12, 0, 0], v3f);
+      const mbNearDf64 = getMandelbulbDf64(df3f(oNear.hi, oNear.lo), 1.5, 0, 0.25, 2.0, 0.0, 0.0, 256.0, 0.0);
+      expect(Math.abs(mbNearF32.x - mbNearDf64.x)).toBeLessThan(1e-4);
+
+      // 6. juliaFinalDist clamps negative distances at -2.0 * zoomScale even when pLen > 2.0
+      expect(juliaFinalDist(0.25, 0.0, 1e-10, 0.0, 3.0, 0.0)).toBeGreaterThanOrEqual(-2.0 - 1e-5);
+
+      // 7. Single-pass linear HDR emission: key-lit white surface exceeds old 0.84 double-ACES ceiling while staying <= 4.0
+      const { vec2: v2h, vec3: v3h, vec4: v4h, mat3x3: m3h, renderFractalF32: runHdr } = shaderSlimF32;
+      const oHdr = splitOrigin3([0, 0, -5.0 / 4.5], v3h);
+      const hdrPx = runHdr(
+        v2h(0.35, 0.55),
+        v2h(800, 600),
+        4,
+        oHdr.hi,
+        oHdr.lo,
+        oHdr.sub,
+        1.0 / 4.5,
+        Math.log2(4.5),
+        m3h(1, 0, 0, 0, 1, 0, 0, 0, 1),
+        0.0,
+        0,
+        v2h(0, 0),
+        0,
+        0.0,
+        0,
+        24.0,
+        36.0,
+        1.0,
+        100.0,
+        600.0,
+        0.0005,
+        0.0001,
+        0.0,
+        0.0,
+        2,
+        v4h(0, 2.0, 0.135, 1.0),
+        v3h(1.0, 1.0, 1.0),
+        v3h(1.0, 1.0, 1.0)
+      );
+      expect(Math.max(hdrPx.x, hdrPx.y, hdrPx.z)).toBeGreaterThan(0.85);
+      expect(Math.max(hdrPx.x, hdrPx.y, hdrPx.z)).toBeLessThanOrEqual(4.0);
+      expect(hdrPx.w).toBe(1.0);
+    }, 15000);
+
+    it('uses portable bitwise-split dfTwoProd/dfTwoSqr with zero fma() reliance and keeps Mandelbulb -Z spire smooth across 4.1e7x f32 ULP boundaries', () => {
+      // W3C WGSL allows fma(a, b, -p) to double-round to 0.0 on mobile Vulkan GPUs (Adreno/Mali).
+      // Verify df64 kernels contain zero fma() calls and remain bit-exact via & 0xfffff000u splitting.
+      expect(wgslCode).not.toMatch(/\bfma\s*\(/);
+      expect(wgslDf64Code).not.toMatch(/\bfma\s*\(/);
+
+      const { dfTwoProd, dfTwoSqr, df3: df3f, vec3: v3f, getMandelbulbDf64 } = shaderF32;
+      const samples = [
+        Math.fround(1.0 + Math.pow(2, -23)),
+        Math.fround(2.0 - Math.pow(2, -23)),
+        Math.fround(-1.104089513673785),
+        Math.fround(3.48),
+        Math.fround(1e15),
+        Math.fround(-1e-12),
+      ];
+      for (const a of samples) {
+        const sq = dfTwoSqr(a, 0.0);
+        expect(sq.x + sq.y).toBe(a * a);
+        for (const b of samples) {
+          if (!Number.isFinite(Math.fround(a * b))) continue;
+          const pr = dfTwoProd(a, b, 0.0);
+          expect(pr.x + pr.y).toBe(a * b);
+        }
+      }
+
+      // Sweep across an f32 ULP boundary (2^-23 ~ 1.192e-7) at the Mandelbulb -Z spire tip at 4.1e7x
+      const zTip = -1.104089513673785;
+      const zoom = 4.1e7;
+      const log2Zoom = Math.log2(zoom);
+      for (const dz of [-1.2e-7, -6.0e-8, -2.0e-8, -5.0e-9]) {
+        const pt: [number, number, number] = [2.5e-8, -1.5e-8, zTip + dz];
+        const o = splitOrigin3(pt, v3f);
+        const dfRes = getMandelbulbDf64(df3f(o.hi, o.lo), 8.0, 0.0, 0.0, 23.0, log2Zoom, 0.0, 96.0, 0.0);
+        const cpuRef = evalFractalDE64(0, pt, { param1: 8.0, param2: 0.0, param3: 0.0 }, 23.0) * zoom;
+        expect(Number.isFinite(dfRes.x)).toBe(true);
+        expect(Math.abs(dfRes.x - cpuRef)).toBeLessThan(Math.max(1e-4, Math.abs(cpuRef) * 1e-4));
+      }
+    });
+
+    it('keeps Julia degraded interactive swirl open and modulates step-exhaustion halo with effectiveSettle', () => {
+      const { vec2, vec3, vec4, mat3x3, getFractalData, renderFractal: runShader } = shaderF32;
+      const juliaCfg = FRACTAL_CONFIGS['2'];
+      const juliaParams = vec4(
+        0,
+        juliaCfg.parameters.param1,
+        juliaCfg.parameters.param2,
+        juliaCfg.parameters.param3
+      );
+
+      // 1. Even at minInteractiveIterations (40) and maxInteractiveEpsilon (0.0009), Julia swirl cross-section remains <15% solid
+      const zoom = 6.0;
+      const log2Zoom = Math.log2(zoom);
+      const iterFloat = juliaCfg.minInteractiveIterations + log2Zoom * 5.5;
+      const coneWorld = juliaCfg.maxInteractiveEpsilon * 5.0;
+      const gridN = 25;
+      let solidCount = 0;
+      for (let iy = 0; iy < gridN; iy++) {
+        for (let ix = 0; ix < gridN; ix++) {
+          const x = -0.35 + (0.7 * ix) / (gridN - 1);
+          const y = -0.35 + (0.7 * iy) / (gridN - 1);
+          const data = getFractalData(
+            vec3(x, y, 0.001),
+            vec3(0, 0, 0),
+            vec3(0, 0, 0),
+            vec3(0, 0, 0),
+            2,
+            juliaParams,
+            iterFloat,
+            coneWorld,
+            0.0,
+            0.0,
+            0.0,
+            2,
+            log2Zoom,
+            0.0,
+            0
+          );
+          if (data.x <= 0.0) solidCount++;
+        }
+      }
+      expect(solidCount / (gridN * gridN)).toBeLessThan(0.15);
+
+      // 2. Step-starved ray falling between 5x and 12x threshold rejects interactive exhaustion plug while preserving settled 12x closure
+      const idMat = mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+      const pxInter = runShader(
+        vec2(0.5, 0.5),
+        vec2(800, 600),
+        0,
+        vec3(0, 0, -5.0),
+        vec3(0, 0, 0),
+        vec3(0, 0, 0),
+        1.0,
+        0.0,
+        idMat,
+        0.0,
+        0,
+        vec2(0, 0),
+        0,
+        1.0,
+        0,
+        8.0,
+        8.0,
+        0.0,
+        6,
+        6,
+        0.001,
+        0.001,
+        0.0,
+        0.0,
+        2,
+        vec4(0, 8.0, 0.0, 0.0),
+        vec3(0.8, 0.6, 0.5),
+        vec3(0.7, 0.4, 0.2)
+      );
+      const pxSettled = runShader(
+        vec2(0.5, 0.5),
+        vec2(800, 600),
+        0,
+        vec3(0, 0, -5.0),
+        vec3(0, 0, 0),
+        vec3(0, 0, 0),
+        1.0,
+        0.0,
+        idMat,
+        0.0,
+        0,
+        vec2(0, 0),
+        0,
+        0.0,
+        0,
+        8.0,
+        8.0,
+        1.0,
+        6,
+        6,
+        0.001,
+        0.001,
+        0.0,
+        0.0,
+        2,
+        vec4(0, 8.0, 0.0, 0.0),
+        vec3(0.8, 0.6, 0.5),
+        vec3(0.7, 0.4, 0.2)
+      );
+      expect(pxInter.x + pxInter.y + pxInter.z).toBe(0);
+      expect(pxSettled.x + pxSettled.y + pxSettled.z).toBeGreaterThan(0.05);
+    });
+
+    it('renders unclipped Mandelbox at 0.04x, sharp df64 Julia spirals with radius>2 kEscape gate, Apollonian period-2 parity, and Slicer Plane Ray-Skip', () => {
+      const {
+        vec2,
+        vec3,
+        vec4,
+        df3,
+        mat3x3,
+        getMandelboxF32,
+        getMandelboxDf64,
+        getJuliaF32,
+        getJuliaDf64,
+        getApollonianF32,
+        getApollonianDf64,
+        renderFractal: runFull,
+      } = shaderF32;
+      const {
+        vec2: vec2f,
+        vec3: vec3f,
+        vec4: vec4f,
+        mat3x3: mat3x3f,
+        renderFractalF32: runF32,
+      } = shaderSlimF32;
+      const {
+        vec2: vec2d,
+        vec3: vec3d,
+        vec4: vec4d,
+        mat3x3: mat3x3d,
+        renderFractalDf64: runDf64,
+      } = shaderSlimDf64;
+
+      // 1. Mandelbox 0.04x (|p|=125..150 > 100) and extreme far |p|=20000: zero overshoot
+      const farBoxF32 = getMandelboxF32(vec3(0, 0, -125.0), 2.0, 0.135, 1.0, 36.0, 0.0, 0.0, 96.0);
+      const farBoxDf = getMandelboxDf64(df3(vec3(0, 0, -125.0), vec3(0, 0, 0)), 2.0, 0.135, 1.0, 36.0, 0.0, 0.0, 48.0, 0.0);
+      expect(farBoxF32.x).toBeCloseTo(105.0, 0);
+      expect(farBoxDf.x).toBeCloseTo(105.0, 0);
+      const ultraFarF32 = getMandelboxF32(vec3(0, 0, -20000.0), 2.0, 0.135, 1.0, 36.0, 0.0, 0.0, 96.0);
+      const ultraFarDf = getMandelboxDf64(df3(vec3(0, 0, -20000.0), vec3(0, 0, 0)), 2.0, 0.135, 1.0, 36.0, 0.0, 0.0, 48.0, 0.0);
+      expect(ultraFarF32.x).toBeCloseTo(19980.0, 0);
+      expect(ultraFarDf.x).toBeCloseTo(19980.0, 0);
+
+      // Render Mandelbox at 0.04x with default rotation (0.2, 0.4, 0): both left and right cube halves render
+      const cx = Math.cos(0.2), sx = Math.sin(0.2), cy = Math.cos(0.4), sy = Math.sin(0.4);
+      const boxRot = mat3x3(cy, sx * sy, -cx * sy, 0, cx, sx, sy, -sx * cy, cx * cy);
+      const zoomBox = 0.04;
+      const wsBox = 1.0 / zoomBox;
+      const oBox = splitOrigin3([-sy * 5.0 * wsBox, sx * cy * 5.0 * wsBox, -cx * cy * 5.0 * wsBox], vec3);
+      let leftLit = 0;
+      let rightLit = 0;
+      for (let ix = 0; ix < 11; ix++) {
+        const u = 0.34 + (ix / 10) * 0.32;
+        const px = runFull(
+          vec2(u, 0.5),
+          vec2(800, 600),
+          4,
+          oBox.hi,
+          oBox.lo,
+          oBox.sub,
+          wsBox,
+          Math.log2(zoomBox),
+          boxRot,
+          0.0,
+          0,
+          vec2(0, 0),
+          0,
+          0.0,
+          0,
+          24,
+          36,
+          1.0,
+          100,
+          600,
+          0.0005,
+          0.0001,
+          0.0,
+          0.0,
+          2,
+          vec4(0, 2.0, 0.135, 1.0),
+          vec3(0.89, 0.82, 0.9),
+          vec3(0.85, 0.53, 0.78)
+        );
+        if (px.x + px.y + px.z > 0.02) {
+          if (ix < 5) leftLit++;
+          if (ix > 5) rightLit++;
+        }
+      }
+      expect(leftLit).toBeGreaterThanOrEqual(2);
+      expect(rightLit).toBeGreaterThanOrEqual(2);
+
+      // 2. Julia close-up (5000x): df64 matches CPU evalFractalDE64 and f32 within 1e-4, with kEscape gated on radius > 2
+      const juliaPt: [number, number, number] = [-1.01, -0.09, 0.0];
+      const l2J5k = Math.log2(5000);
+      const jDf = getJuliaDf64(df3(vec3(...juliaPt), vec3(0, 0, 0)), vec3(-0.8, 0.156, 0.1), 130.0, l2J5k, 0.0001 * 5.0, 96.0, 0.0);
+      const jF32 = getJuliaF32(vec3(...juliaPt), vec3(-0.8, 0.156, 0.1), 130.0, l2J5k, 0.0001 * 5.0, 256.0);
+      const jCpu = evalFractalDE64(2, juliaPt, { param1: 0.1, param2: -0.8, param3: 0.156 }, 130.0) * 5000;
+      expect(Math.abs(jDf.x - jCpu)).toBeLessThan(Math.max(1e-4, Math.abs(jCpu) * 1e-4));
+      expect(Math.abs(jF32.x - jCpu)).toBeLessThan(Math.max(1e-3, Math.abs(jCpu) * 1e-3));
+      // Orbit stuck inside |z|<=2 (0,0,0) with tiny zoom & huge coneWorld must NOT trigger kEscape early exit
+      const jInner = getJuliaDf64(df3(vec3(0.01, 0.02, 0.0), vec3(0, 0, 0)), vec3(0.0, 0.0, 0.0), 40.0, 0.0, 100.0, 0.1, 0.0);
+      expect(jInner.x).toBeLessThan(0.0);
+
+      // 3. Apollonian df64 (period-2 exact exit + power-of-2 shifts + df3DotSelf) matches CPU f64 across scales & fractional iter
+      const l2Apol = Math.log2(55000);
+      for (const [pt, sc, tw, sh, it] of [
+        [[0.123, 0.234, 0.0], 1.0, 0.0, 0.0, 26.0],
+        [[0.123, 0.234, 0.0], 1.35, 0.0, 0.0, 26.4],
+        [[0.716, -1.021, 0.523], 1.35, 0.0, 0.0, 18.0],
+        [[0.123, 0.234, 0.05], 1.0, 0.4, 0.3, 22.0],
+      ] as Array<[[number, number, number], number, number, number, number]>) {
+        const refD = evalFractalDE64(5, pt, { param1: sc, param2: tw, param3: sh }, it) * 55000;
+        const wgDf = getApollonianDf64(df3(vec3(...pt), vec3(0, 0, 0)), sc, tw, sh, it, l2Apol, 0.0, 8.0, 0.0);
+        const wgF32 = getApollonianF32(vec3(...pt), sc, tw, sh, it, l2Apol, 0.0, 16.0);
+        expect(Math.abs(wgDf.x - refD)).toBeLessThan(Math.max(1e-4, Math.abs(refD) * 1e-4));
+        expect(Math.abs(wgF32.x - refD)).toBeLessThan(Math.max(1e-2, Math.abs(refD) * 1e-2));
+      }
+
+      // 4. Slicer Plane Ray-Skip works identically across renderFractal, renderFractalF32, and renderFractalDf64 (1x and 1e12x)
+      const idMat = mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+      const idMatF = mat3x3f(1, 0, 0, 0, 1, 0, 0, 0, 1);
+      const idMatD = mat3x3d(1, 0, 0, 0, 1, 0, 0, 0, 1);
+      // Camera behind slicer looking away (z = -1, dir.z = -1, slicer z = 0) -> immediate black sky [0,0,0,1]
+      const lookAwayMat = mat3x3(1, 0, 0, 0, 1, 0, 0, 0, -1);
+      const awayPx = runFull(
+        vec2(0.5, 0.5), vec2(800, 600), 2,
+        vec3(0, 0, -1.0), vec3(0, 0, 0), vec3(0, 0, 0),
+        1.0, 0.0, lookAwayMat, 0.0, 0, vec2(0, 0), 0, 0.0, 0,
+        48, 64, 1.0, 96, 600, 0.0004, 0.0001,
+        1.0, 0.0, 2, vec4(0, 0.1, -0.8, 0.156), vec3(0.76, 0.48, 0.88), vec3(0.11, 0.05, 0.13)
+      );
+      expect(awayPx.x + awayPx.y + awayPx.z).toBe(0);
+
+      // Approaching slice plane from behind in f32 (zoom=1.2) and deep 1e12x df64 (Mandelbulb sliced at z=0)
+      const oJ = splitOrigin3([0, 0, -5.0 / 1.2], vec3f);
+      const sliceF32Px = runF32(
+        vec2f(0.5, 0.5), vec2f(800, 600), 2,
+        oJ.hi, oJ.lo, oJ.sub,
+        1 / 1.2, Math.log2(1.2), idMatF, 0.0, 0, vec2f(0, 0), 0, 0.0, 0,
+        48, 64, 1.0, 96, 600, 0.0004, 0.0001,
+        1.0, 0.0, 2, vec4f(0, 0.1, -0.8, 0.156), vec3f(0.76, 0.48, 0.88), vec3f(0.11, 0.05, 0.13)
+      );
+      expect(sliceF32Px.x + sliceF32Px.y + sliceF32Px.z).toBeGreaterThan(0.05);
+
+      const zoomDeep = 1e12;
+      const oApDeep = splitOrigin3([0.1, 0.23, -5.0 / zoomDeep], vec3d);
+      const sliceDf64Px = runDf64(
+        vec2d(0.5, 0.5), vec2d(800, 600), 5,
+        oApDeep.hi, oApDeep.lo, oApDeep.sub,
+        1 / zoomDeep, Math.log2(zoomDeep), idMatD, 0.0, 1, vec2d(0, 0), 0, 0.0, 0,
+        8, 14, 1.0, 96, 160, 0.0005, 0.0003,
+        1.0, 0.0, 2, vec4d(0, 1.0, 0.0, 0.0), vec3d(0.78, 0.7, 0.64), vec3d(0.98, 0.6, 0.35)
+      );
+      expect(Number.isFinite(sliceDf64Px.x)).toBe(true);
+      expect(sliceDf64Px.x + sliceDf64Px.y + sliceDf64Px.z).toBeGreaterThan(0.05);
+      // Compare against dual renderFractal at same deep sliced setup
+      const sliceDualPx = runFull(
+        vec2(0.5, 0.5), vec2(800, 600), 5,
+        vec3(...oApDeep.hi), vec3(...oApDeep.lo), vec3(...oApDeep.sub),
+        1 / zoomDeep, Math.log2(zoomDeep), idMat, 0.0, 1, vec2(0, 0), 0, 0.0, 0,
+        8, 14, 1.0, 96, 160, 0.0005, 0.0003,
+        1.0, 0.0, 2, vec4(0, 1.0, 0.0, 0.0), vec3(0.78, 0.7, 0.64), vec3(0.98, 0.6, 0.35)
+      );
+      expect(Math.abs(sliceDualPx.x - sliceDf64Px.x)).toBeLessThan(1e-5);
     });
   });
 });

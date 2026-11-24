@@ -13,14 +13,20 @@ import {
   OrbitSessionResult,
   Vec3Tuple,
   applyClearanceCushion,
+  applyPrecisionZoomCushion,
   cameraToLegacy,
   computeDiveTarget,
   computeEyeIterFloat,
+  computeRecenteredPullback,
   evalFractalDE64,
   getCameraBasis,
+  getMaxFocusDist,
+  getPrecisionMinFocusDist,
   legacyToCamera,
   probeRay64,
   resolveOrbitSession,
+  rotateCameraHorizonStabilized,
+  slideOrbitStepWithinClearance,
 } from '../utils/cpuFractalDE';
 
 export interface InteractionProps {
@@ -40,7 +46,9 @@ export interface InteractionProps {
   onGestureWaypoint?: (snapshotView: any) => void;
   onBeforeDive?: (snapshotView: any) => void;
   onStartTransition?: () => void;
-  onReticleCue?: (x: number, y: number, kind: 'dive' | 'phase') => void;
+  onReticleCue?: (x: number, y: number, kind: 'dive' | 'phase' | 'surface') => void;
+  onSurfaceOneLevel?: (screenX: number, screenY: number) => void;
+  onStepInsideAt?: (screenX: number, screenY: number, dRay: THREE.Vector3) => void;
   onInteriorChange?: (isInside: boolean) => void;
 }
 
@@ -137,6 +145,41 @@ function writeSyncedCamera(current: any, nextCam: CameraState64) {
   };
 }
 
+function computeOrbitSensitivity(
+  session: OrbitSessionResult,
+  viewport: ViewportBounds,
+  inputKind: 'mouse' | 'touch',
+  rotSensMultiplier: number
+): number {
+  const safeH = Math.max(
+    240,
+    Math.min(4096, Number.isFinite(viewport.height) ? viewport.height : 720)
+  );
+  const safeW = Math.max(
+    240,
+    Math.min(4096, Number.isFinite(viewport.width) ? viewport.width : 1280)
+  );
+  const fPx = 1.5 * safeH;
+  const isTouch = inputKind === 'touch';
+  const sMacro = isTouch
+    ? Math.max(0.0045, Math.min(0.0095, 3.2 / Math.min(safeW, safeH)))
+    : Math.max(0.0020, Math.min(0.0040, 3.4 / fPx));
+  const gTarget = isTouch ? 1.85 : 1.45;
+  const refDepth = Math.max(1e-30, session.refDepth);
+  const nearDepth = Math.max(1e-30, session.nearDepth);
+  const leverage =
+    session.mode === 'look' || session.pivotDist <= 1e-30
+      ? 1.0
+      : Math.max(
+          0.48,
+          Math.abs(1.0 - session.pivotDist / refDepth),
+          Math.min(1.5, Math.abs(session.pivotDist / nearDepth - 1.0))
+        );
+  const sLocal = gTarget / (fPx * leverage);
+  const wMacro = Math.max(0.0, Math.min(1.0, session.macroWeight));
+  return (sLocal + (sMacro - sLocal) * wMacro) * rotSensMultiplier;
+}
+
 /**
  * useFractalInteraction Hook.
  * Manages mouse, wheel, and multi-touch navigation using a CPU float64 DE probe:
@@ -145,8 +188,9 @@ function writeSyncedCamera(current: any, nextCam: CameraState64) {
  *   clamping, grazing-wall checks, slicer safety cushion, and 1.35x zoom-out recovery.
  * - **Depth-Locked Panning**: 2-finger drag, right-click + drag, or `Shift` + drag locks cursor
  *   depth at gesture start so fractal motion tracks CSS pixels 1:1 at every magnification.
- * - **3-Regime Context-Aware Orbiting**: Auto-selects macro sculpture turntable (`[0,0,0]` or
- *   slicer offset), cursor/center surface anchor, or gimbal-free eye-centered look-around when enclosed.
+ * - **Unified Context-Aware Orbiting**: Auto-selects macro sculpture turntable (`[0,0,0]` or
+ *   slicer offset), hole-safe surface anchor, clearance-bounded cavity orbit, or stationary
+ *   crevice/Alt-drag 360° look-in-place with FOV/parallax-normalized sensitivity and horizon-stabilized yaw.
  */
 export function useFractalInteraction({
   fractalType,
@@ -166,6 +210,8 @@ export function useFractalInteraction({
   onBeforeDive,
   onStartTransition,
   onReticleCue,
+  onSurfaceOneLevel,
+  onStepInsideAt,
   onInteriorChange,
 }: InteractionProps) {
   const lastTouchRef = useRef<{ x: number; y: number } | null>(null);
@@ -189,13 +235,26 @@ export function useFractalInteraction({
   const mouseDownPosRef = useRef<{ x: number; y: number } | null>(null);
   const mouseDragTravelRef = useRef<number>(0);
   const cleanupMouseGuardsRef = useRef<(() => void) | null>(null);
+  const cleanupTouchGuardsRef = useRef<(() => void) | null>(null);
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const panDepthRef = useRef<number | null>(null);
   const orbitSessionRef = useRef<OrbitSessionResult | null>(null);
   const wasInsideRef = useRef<boolean | null>(typeof isInside === 'boolean' ? isInside : null);
   const gestureWaypointCommittedRef = useRef<boolean>(false);
+  const gestureHadMotionRef = useRef<boolean>(false);
   const maxTouchesInGestureRef = useRef<number>(0);
   const tapStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const twoFingerTapRef = useRef<{
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    midX: number;
+    midY: number;
+    dist: number;
+    time: number;
+    moved: boolean;
+  } | null>(null);
   const lastTapRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const lastTouchEventTimeRef = useRef<number>(-Infinity);
   const pendingDiveFxRef = useRef<{
@@ -206,14 +265,28 @@ export function useFractalInteraction({
     isInside: boolean;
   } | null>(null);
   const wasPanningRef = useRef<boolean>(false);
+  const wasAltOrbitRef = useRef<boolean>(false);
+  const wasOrbitingRef = useRef<boolean>(false);
+  const sessionUpSignRef = useRef<1 | -1>(1);
   const adaptiveIterationsRef = useRef<number | undefined>(adaptiveIterations);
   adaptiveIterationsRef.current = adaptiveIterations;
 
+  const ownViewsRef = useRef<WeakSet<object>>(new WeakSet());
   const currentViewRef = useRef<any>(currentView);
   const prevPropViewRef = useRef<any>(currentView);
   if (currentView !== prevPropViewRef.current) {
+    const prevProp = prevPropViewRef.current;
+    const isExternalChange =
+      Boolean(currentView && typeof currentView === 'object') &&
+      !ownViewsRef.current.has(currentView);
     prevPropViewRef.current = currentView;
-    currentViewRef.current = currentView;
+    if (isExternalChange || prevProp === currentViewRef.current) {
+      currentViewRef.current = currentView;
+    }
+    if (isExternalChange) {
+      orbitSessionRef.current = null;
+      panDepthRef.current = null;
+    }
   }
   const onGestureWaypointRef = useRef(onGestureWaypoint);
   onGestureWaypointRef.current = onGestureWaypoint;
@@ -223,6 +296,10 @@ export function useFractalInteraction({
   onStartTransitionRef.current = onStartTransition;
   const onReticleCueRef = useRef(onReticleCue);
   onReticleCueRef.current = onReticleCue;
+  const onSurfaceOneLevelRef = useRef(onSurfaceOneLevel);
+  onSurfaceOneLevelRef.current = onSurfaceOneLevel;
+  const onStepInsideAtRef = useRef(onStepInsideAt);
+  onStepInsideAtRef.current = onStepInsideAt;
   const onInteriorChangeRef = useRef(onInteriorChange);
   onInteriorChangeRef.current = onInteriorChange;
 
@@ -247,7 +324,7 @@ export function useFractalInteraction({
       const params = viewObj?.parameters ?? defaultConfig.parameters;
       const slicer = viewObj?.slicer ?? defaultConfig.slicer;
       const baseIterations =
-        adaptiveIterationsRef.current ?? defaultConfig.defaultInteractiveIterations;
+        adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations;
       const session = resolveOrbitSession(fractalType, cam, params, baseIterations, slicer);
       emitInteriorState(session.isInside);
     },
@@ -260,6 +337,9 @@ export function useFractalInteraction({
         const current = prev[fractalType];
         const next = updaterFn(current);
         if (next && next !== current) {
+          if (typeof next === 'object') {
+            ownViewsRef.current.add(next);
+          }
           currentViewRef.current = next;
           return {
             ...prev,
@@ -282,13 +362,26 @@ export function useFractalInteraction({
     }
   }, []);
 
+  const clearPendingWheelFlush = useCallback(() => {
+    if (wheelFlushTimerRef.current) {
+      clearTimeout(wheelFlushTimerRef.current);
+      wheelFlushTimerRef.current = null;
+    }
+    pendingWheelDeltaRef.current = 0;
+    pendingWheelMetaRef.current = null;
+  }, []);
+
   useEffect(() => {
     orbitSessionRef.current = null;
     panDepthRef.current = null;
     wasInsideRef.current = null;
+    wasOrbitingRef.current = false;
     gestureWaypointCommittedRef.current = false;
+    gestureHadMotionRef.current = false;
+    twoFingerTapRef.current = null;
     lastTapRef.current = null;
-  }, [fractalType, cameraJumpId]);
+    clearPendingWheelFlush();
+  }, [fractalType, cameraJumpId, clearPendingWheelFlush]);
 
   const getViewportBounds = useCallback(
     (fallbackTarget?: EventTarget | null): ViewportBounds => {
@@ -399,30 +492,6 @@ export function useFractalInteraction({
     setInteractionType(0);
   }, [setIsInteracting, setInteractionType]);
 
-  /**
-   * Computes a normalized orientation quaternion after applying drag deltas, flipping horizontal
-   * yaw sign when the camera up-vector is inverted.
-   */
-  const calculateRotation = useCallback(
-    (currentRotation: THREE.Quaternion, dx: number, dy: number, sensitivity: number) => {
-      const unitRot = currentRotation.clone().normalize();
-      const upVector = new THREE.Vector3(0, 1, 0).applyQuaternion(unitRot);
-      const horizontalDirection = upVector.y < 0 ? -1 : 1;
-
-      const deltaRotX = new THREE.Quaternion().setFromAxisAngle(
-        new THREE.Vector3(1, 0, 0),
-        dy * sensitivity
-      );
-      const deltaRotY = new THREE.Quaternion().setFromAxisAngle(
-        new THREE.Vector3(0, 1, 0),
-        dx * sensitivity * horizontalDirection
-      );
-
-      return unitRot.multiply(deltaRotX).premultiply(deltaRotY).normalize();
-    },
-    []
-  );
-
   const applyPowersOfTenZoom = useCallback(
     (
       current: any,
@@ -447,7 +516,7 @@ export function useFractalInteraction({
       const params = current?.parameters ?? defaultConfig.parameters;
       const slicer = current?.slicer ?? defaultConfig.slicer;
       const baseIterations =
-        adaptiveIterationsRef.current ?? defaultConfig.defaultInteractiveIterations;
+        adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations;
 
       const D = cam.focusDist;
       const C = cam.position;
@@ -464,6 +533,8 @@ export function useFractalInteraction({
       if (rawDelta > 0) {
         let dTarget: number;
         let zTarget: number;
+        let moveDir = dRay;
+        let hasForwardHit = hit.hit || hit.exhausted;
         if (hit.hit) {
           dTarget = hit.dist;
           zTarget = Math.max(MIN_FOCUS_DIST, dTarget * cosRay);
@@ -480,29 +551,75 @@ export function useFractalInteraction({
             baseIterations,
             slicer
           );
-          const zPlane = centerHit.hit ? centerHit.dist : D;
-          dTarget = zPlane / cosRay;
-          zTarget = zPlane;
+          if (centerHit.hit || centerHit.exhausted) {
+            moveDir = basis.forward;
+            hasForwardHit = true;
+            dTarget = centerHit.hit ? centerHit.dist : Math.min(centerHit.dist * 0.5, D);
+            zTarget = Math.max(MIN_FOCUS_DIST, dTarget);
+          } else {
+            let bestCrossDist = Infinity;
+            const unitRot = cam.rotation.clone().normalize();
+            for (const [ox, oy] of [
+              [0.24, 0],
+              [-0.24, 0],
+              [0, 0.24],
+              [0, -0.24],
+            ] as const) {
+              const crossDir = new THREE.Vector3(ox, oy, 1.5)
+                .normalize()
+                .applyQuaternion(unitRot)
+                .normalize();
+              const crossHit = probeRay64(
+                fractalType,
+                C,
+                [crossDir.x, crossDir.y, crossDir.z],
+                D,
+                params,
+                baseIterations,
+                slicer
+              );
+              if (crossHit.hit && crossHit.dist < bestCrossDist) {
+                bestCrossDist = crossHit.dist;
+              }
+            }
+            moveDir = basis.forward;
+            if (bestCrossDist < Infinity) {
+              hasForwardHit = true;
+              dTarget = bestCrossDist;
+              zTarget = Math.max(MIN_FOCUS_DIST, bestCrossDist * 0.9);
+            } else {
+              dTarget = D;
+              zTarget = D;
+            }
+          }
         }
         dTarget = Math.max(0.1 * D, Math.min(8.0 * D, dTarget));
         zTarget = Math.max(MIN_FOCUS_DIST, Math.min(8.0 * D, zTarget));
 
-        const deltaLog =
+        const precisionMinD = getPrecisionMinFocusDist(fractalType, C);
+        if (D <= precisionMinD * (1 + 1e-6)) {
+          return current;
+        }
+        const rawInwardLog =
           slicer.enabled && dLocal < 0.08 * D
             ? rawDelta * Math.max(0.15, Math.min(1.0, dLocal / Math.max(1e-30, 0.08 * D)))
             : rawDelta;
+        const deltaLog = applyPrecisionZoomCushion(D, rawInwardLog, precisionMinD);
+        if (deltaLog <= 1e-12) {
+          return current;
+        }
 
         const alphaAdapt = hit.hit ? Math.min(0.45, 1.5 * deltaLog) : 0.0;
         const ratio = Math.max(0.2, Math.min(5.0, zTarget / Math.max(MIN_FOCUS_DIST, D)));
         const adaptLog = Math.min(0.5 * deltaLog, alphaAdapt * Math.log(ratio));
         const unclampedDNext = D * Math.exp(adaptLog - deltaLog);
 
-        let DNext = Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, unclampedDNext));
+        let DNext = Math.max(precisionMinD, Math.min(MAX_FOCUS_DIST, unclampedDNext));
         let actualDeltaLog = deltaLog;
-        if (unclampedDNext < MIN_FOCUS_DIST) {
-          if (D <= MIN_FOCUS_DIST * (1 + 1e-12)) {
+        if (unclampedDNext < precisionMinD) {
+          if (D <= precisionMinD * (1 + 1e-12)) {
             actualDeltaLog = 0.0;
-            DNext = MIN_FOCUS_DIST;
+            DNext = precisionMinD;
           } else {
             const denom = Math.max(
               1e-12,
@@ -510,7 +627,7 @@ export function useFractalInteraction({
             );
             const scaleFraction = Math.max(
               0.0,
-              Math.min(1.0, Math.log(D / MIN_FOCUS_DIST) / denom)
+              Math.min(1.0, Math.log(D / precisionMinD) / denom)
             );
             actualDeltaLog = deltaLog * scaleFraction;
           }
@@ -524,9 +641,9 @@ export function useFractalInteraction({
         );
 
         let stepDist = dTarget * (1.0 - Math.exp(-actualDeltaLog));
-        let cx = C[0] + dRay.x * stepDist;
-        let cy = C[1] + dRay.y * stepDist;
-        let cz = C[2] + dRay.z * stepDist;
+        let cx = C[0] + moveDir.x * stepDist;
+        let cy = C[1] + moveDir.y * stepDist;
+        let cz = C[2] + moveDir.z * stepDist;
 
         const deCand = evalFractalDE64(
           fractalType,
@@ -536,15 +653,22 @@ export function useFractalInteraction({
           slicer
         );
 
+        if (!hasForwardHit) {
+          const candClear = slicer.enabled ? Math.max(0.0, deCand) : Math.abs(deCand);
+          if (candClear >= dLocal * 0.98 && candClear > 0.25 * DNext) {
+            return current;
+          }
+        }
+
         if (
           rawDEAtEye > 0 &&
           ((!hit.hit && Math.abs(deCand) < 0.05 * D && dLocal > 0.05 * D) ||
             (Math.abs(deCand) < 0.06 * DNext && dLocal > 0.06 * DNext))
         ) {
           stepDist = Math.min(stepDist, (!hit.hit ? 0.5 : 0.65) * dLocal);
-          cx = C[0] + dRay.x * stepDist;
-          cy = C[1] + dRay.y * stepDist;
-          cz = C[2] + dRay.z * stepDist;
+          cx = C[0] + moveDir.x * stepDist;
+          cy = C[1] + moveDir.y * stepDist;
+          cz = C[2] + moveDir.z * stepDist;
         }
 
         if (slicer.enabled) {
@@ -557,9 +681,9 @@ export function useFractalInteraction({
           );
           if (checkDE <= 0.0) {
             stepDist = dLocal > 0.0 ? Math.min(stepDist, 0.5 * dLocal) : 0.0;
-            cx = C[0] + dRay.x * stepDist;
-            cy = C[1] + dRay.y * stepDist;
-            cz = C[2] + dRay.z * stepDist;
+            cx = C[0] + moveDir.x * stepDist;
+            cy = C[1] + moveDir.y * stepDist;
+            cz = C[2] + moveDir.z * stepDist;
             if (
               stepDist === 0.0 ||
               evalFractalDE64(fractalType, [cx, cy, cz], params, candIter, slicer) <= 0.0
@@ -579,32 +703,47 @@ export function useFractalInteraction({
         });
       }
 
-      // Zoom Out (rawDelta < 0): 1.35x recovery boost + clamped pivot + synchronized MAX_FOCUS_DIST clamp
+      // Zoom Out (rawDelta < 0): 1.35x recovery boost + clamped pivot + synchronized getMaxFocusDist clamp
       const deltaLog = Math.max(-0.55, rawDelta * 1.35);
       const dPivot = hit.hit ? Math.max(0.2 * D, Math.min(4.0 * D, hit.dist)) : D;
+      const maxOutD = Math.max(D, getMaxFocusDist(fractalType));
       const unclampedDNext = D * Math.exp(-deltaLog);
-      const DNext = Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, unclampedDNext));
+      const DNext = Math.max(MIN_FOCUS_DIST, Math.min(maxOutD, unclampedDNext));
 
       let actualDeltaLog = deltaLog;
-      if (unclampedDNext > MAX_FOCUS_DIST) {
+      if (unclampedDNext > maxOutD) {
         actualDeltaLog =
-          D >= MAX_FOCUS_DIST * (1 - 1e-12) ? 0.0 : -Math.log(MAX_FOCUS_DIST / D);
+          D >= maxOutD * (1 - 1e-12) ? 0.0 : -Math.log(maxOutD / D);
       }
 
       const pullDist = dPivot * (Math.exp(-actualDeltaLog) - 1.0);
-      const nextPos: Vec3Tuple = [
+      const rawNextPos: Vec3Tuple = [
         C[0] - dRay.x * pullDist,
         C[1] - dRay.y * pullDist,
         C[2] - dRay.z * pullDist,
       ];
       if (
         !Number.isFinite(DNext) ||
-        !Number.isFinite(nextPos[0]) ||
-        !Number.isFinite(nextPos[1]) ||
-        !Number.isFinite(nextPos[2])
+        !Number.isFinite(rawNextPos[0]) ||
+        !Number.isFinite(rawNextPos[1]) ||
+        !Number.isFinite(rawNextPos[2])
       ) {
         return current;
       }
+
+      const nextPos =
+        DNext > D
+          ? computeRecenteredPullback(
+              fractalType,
+              rawNextPos,
+              D,
+              DNext,
+              cam.rotation,
+              params,
+              baseIterations,
+              slicer
+            )
+          : rawNextPos;
 
       return writeSyncedCamera(current, {
         position: nextPos,
@@ -630,7 +769,7 @@ export function useFractalInteraction({
       const params = current?.parameters ?? defaultConfig.parameters;
       const slicer = current?.slicer ?? defaultConfig.slicer;
       const baseIterations =
-        adaptiveIterationsRef.current ?? defaultConfig.defaultInteractiveIterations;
+        adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations;
 
       if (panDepthRef.current === null) {
         const basis = getCameraBasis(cam.rotation);
@@ -704,41 +843,53 @@ export function useFractalInteraction({
       current: any,
       dx: number,
       dy: number,
-      sensitivity: number,
+      inputKind: 'mouse' | 'touch',
       fallbackTarget?: EventTarget | null,
-      preResolvedSession?: OrbitSessionResult | null
+      preResolvedSession?: OrbitSessionResult | null,
+      forceStationaryLook = false
     ) => {
       if (!Number.isFinite(dx) || !Number.isFinite(dy)) return current;
-      const safeSens = Number.isFinite(sensitivity) ? sensitivity : 0.003;
       const cam = readCameraState(current);
       const defaultConfig = FRACTAL_CONFIGS[fractalType.toString()];
       const params = current?.parameters ?? defaultConfig.parameters;
       const slicer = current?.slicer ?? defaultConfig.slicer;
       const baseIterations =
-        adaptiveIterationsRef.current ?? defaultConfig.defaultInteractiveIterations;
+        adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations;
 
-      const session =
+      let session =
         preResolvedSession ??
         orbitSessionRef.current ??
         resolveOrbitSession(fractalType, cam, params, baseIterations, slicer);
+
+      if (session.isInside && forceStationaryLook) {
+        session = {
+          ...session,
+          mode: 'look',
+          anchor: cam.position,
+          isInside: true,
+          pivotDist: 0,
+          macroWeight: 0,
+        };
+      }
+
       orbitSessionRef.current = session;
 
-      if (session.mode === 'look') {
-        const rect = getViewportBounds(fallbackTarget);
-        const lookSens =
-          (1.0 / (1.5 * Math.max(300, rect.height))) *
-          defaultConfig.rotSensitivityMultiplier;
-        const unitRot = cam.rotation.clone().normalize();
-        const qYawLocal = new THREE.Quaternion().setFromAxisAngle(
-          new THREE.Vector3(0, 1, 0),
-          -dx * lookSens
-        );
-        const qPitchLocal = new THREE.Quaternion().setFromAxisAngle(
-          new THREE.Vector3(1, 0, 0),
-          -dy * lookSens
-        );
-        const nextRot = unitRot.multiply(qYawLocal).multiply(qPitchLocal).normalize();
+      const viewport = getViewportBounds(fallbackTarget);
+      const sensitivity = computeOrbitSensitivity(
+        session,
+        viewport,
+        inputKind,
+        defaultConfig.rotSensitivityMultiplier
+      );
+      const nextRot = rotateCameraHorizonStabilized(
+        cam.rotation,
+        dx,
+        dy,
+        sensitivity,
+        sessionUpSignRef.current
+      );
 
+      if (session.mode === 'look' || session.pivotDist <= 1e-30) {
         return writeSyncedCamera(current, {
           position: cam.position,
           rotation: nextRot,
@@ -746,35 +897,84 @@ export function useFractalInteraction({
         });
       }
 
-      const anchor = session.anchor;
-      const nextRot = calculateRotation(cam.rotation, dx, dy, safeSens);
-      const deltaQWorld = nextRot.clone().multiply(cam.rotation.clone().invert());
-      const rel = new THREE.Vector3(
-        cam.position[0] - anchor[0],
-        cam.position[1] - anchor[1],
-        cam.position[2] - anchor[2]
-      ).applyQuaternion(deltaQWorld);
+      let rawNextPos: Vec3Tuple;
+      if (session.mode === 'cavity') {
+        const prevFwd = getCameraBasis(cam.rotation).forward;
+        const nextFwd = getCameraBasis(nextRot).forward;
+        rawNextPos = [
+          cam.position[0] + session.pivotDist * (prevFwd.x - nextFwd.x),
+          cam.position[1] + session.pivotDist * (prevFwd.y - nextFwd.y),
+          cam.position[2] + session.pivotDist * (prevFwd.z - nextFwd.z),
+        ];
+      } else {
+        const anchor = session.anchor;
+        const deltaQWorld = nextRot.clone().multiply(cam.rotation.clone().invert());
+        const rel = new THREE.Vector3(
+          cam.position[0] - anchor[0],
+          cam.position[1] - anchor[1],
+          cam.position[2] - anchor[2]
+        ).applyQuaternion(deltaQWorld);
 
-      const nextPos: Vec3Tuple = [
-        anchor[0] + rel.x,
-        anchor[1] + rel.y,
-        anchor[2] + rel.z,
-      ];
+        rawNextPos = [
+          anchor[0] + rel.x,
+          anchor[1] + rel.y,
+          anchor[2] + rel.z,
+        ];
+      }
+
       if (
-        !Number.isFinite(nextPos[0]) ||
-        !Number.isFinite(nextPos[1]) ||
-        !Number.isFinite(nextPos[2])
+        !Number.isFinite(rawNextPos[0]) ||
+        !Number.isFinite(rawNextPos[1]) ||
+        !Number.isFinite(rawNextPos[2])
       ) {
         return current;
       }
 
-      return writeSyncedCamera(current, {
+      const nextPos =
+        session.mode === 'cavity' || session.mode === 'surface'
+          ? slideOrbitStepWithinClearance(
+              fractalType,
+              cam.position,
+              rawNextPos,
+              cam.focusDist,
+              session.eyeClearance,
+              params,
+              baseIterations,
+              slicer
+            )
+          : rawNextPos;
+
+      const didWallSlide =
+        (session.mode === 'cavity' || session.mode === 'surface') &&
+        Math.hypot(
+          nextPos[0] - rawNextPos[0],
+          nextPos[1] - rawNextPos[1],
+          nextPos[2] - rawNextPos[2]
+        ) >
+          1e-9 * Math.max(MIN_FOCUS_DIST, cam.focusDist);
+
+      if (didWallSlide && session.mode === 'surface') {
+        const nextFwd = getCameraBasis(nextRot).forward;
+        orbitSessionRef.current = {
+          ...session,
+          anchor: [
+            nextPos[0] + nextFwd.x * session.pivotDist,
+            nextPos[1] + nextFwd.y * session.pivotDist,
+            nextPos[2] + nextFwd.z * session.pivotDist,
+          ],
+        };
+      }
+
+      const synced = writeSyncedCamera(current, {
         position: nextPos,
         rotation: nextRot,
         focusDist: cam.focusDist,
       });
+      return didWallSlide
+        ? { ...synced, orbitWallSlideId: ((current?.orbitWallSlideId as number | undefined) ?? 0) + 1 }
+        : synced;
     },
-    [calculateRotation, fractalType, getViewportBounds]
+    [fractalType, getViewportBounds]
   );
 
   const executeDiveAt = useCallback(
@@ -786,7 +986,7 @@ export function useFractalInteraction({
         const params = viewObj?.parameters ?? defaultConfig.parameters;
         const slicer = viewObj?.slicer ?? defaultConfig.slicer;
         const baseIterations =
-          adaptiveIterationsRef.current ?? defaultConfig.defaultInteractiveIterations;
+          adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations;
         const dRay = screenToRay(clientX, clientY, cam.rotation, false, targetEl);
         const dive = computeDiveTarget(
           fractalType,
@@ -820,6 +1020,9 @@ export function useFractalInteraction({
         lastActualMoveTimeRef.current = performance.now();
         setFractalViews((prev: any) => {
           const next = writeSyncedCamera(prev[fractalType], computed.dive.cam);
+          if (next && typeof next === 'object') {
+            ownViewsRef.current.add(next);
+          }
           currentViewRef.current = next;
           return {
             ...prev,
@@ -846,6 +1049,9 @@ export function useFractalInteraction({
           };
         }
         const next = writeSyncedCamera(viewObj, computed.dive.cam);
+        if (next && typeof next === 'object') {
+          ownViewsRef.current.add(next);
+        }
         currentViewRef.current = next;
         return {
           ...prev,
@@ -880,18 +1086,54 @@ export function useFractalInteraction({
     [emitInteriorState, fractalType, screenToRay, setFractalViews]
   );
 
+  const handleTouchCancelRef = useRef<() => void>(() => {});
+
+  const attachTouchGuards = useCallback(() => {
+    if (cleanupTouchGuardsRef.current) return;
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const onWindowBlur = () => handleTouchCancelRef.current();
+      const onVisibilityChange = () => {
+        if (document.hidden) handleTouchCancelRef.current();
+      };
+      window.addEventListener('blur', onWindowBlur);
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      cleanupTouchGuardsRef.current = () => {
+        window.removeEventListener('blur', onWindowBlur);
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      };
+    }
+  }, []);
+
   const beginTouchSession = useCallback(
     (e: ReactTouchEvent, isFromTouchEnd: boolean) => {
       const now = performance.now();
+      const prevGestureMode = gestureModeRef.current;
+      const isFreshGesture =
+        !isFromTouchEnd && lastTouchRef.current === null && maxTouchesInGestureRef.current === 0;
+      if (isFreshGesture) {
+        gestureHadMotionRef.current = false;
+      }
       lastTouchEventTimeRef.current = now;
       panDepthRef.current = null;
       orbitSessionRef.current = null;
       wasPanningRef.current = false;
+      wasOrbitingRef.current = false;
+
+      if (e.touches.length >= 1) {
+        attachTouchGuards();
+      }
 
       if (e.touches.length === 1) {
+        if (currentViewRef.current) {
+          const cam = readCameraState(currentViewRef.current);
+          sessionUpSignRef.current = getCameraBasis(cam.rotation).up.y < 0 ? -1 : 1;
+        } else {
+          sessionUpSignRef.current = 1;
+        }
         if (!isFromTouchEnd) {
           gestureWaypointCommittedRef.current = false;
           maxTouchesInGestureRef.current = 1;
+          twoFingerTapRef.current = null;
           tapStartRef.current = {
             x: e.touches[0].clientX,
             y: e.touches[0].clientY,
@@ -900,6 +1142,9 @@ export function useFractalInteraction({
         } else {
           maxTouchesInGestureRef.current = Math.max(maxTouchesInGestureRef.current, 2);
           tapStartRef.current = null;
+          if (prevGestureMode !== 0 || gestureHadMotionRef.current) {
+            twoFingerTapRef.current = null;
+          }
         }
         startInteraction(1, true);
         const pos = { x: e.touches[0].clientX, y: e.touches[0].clientY };
@@ -925,12 +1170,33 @@ export function useFractalInteraction({
         lastTouchRef.current = mid;
         panStartMidpointRef.current = mid;
         lastPointerPosRef.current = mid;
+        if (
+          !isFromTouchEnd &&
+          !gestureHadMotionRef.current &&
+          maxTouchesInGestureRef.current === 2
+        ) {
+          twoFingerTapRef.current = {
+            x0: e.touches[0].clientX,
+            y0: e.touches[0].clientY,
+            x1: e.touches[1].clientX,
+            y1: e.touches[1].clientY,
+            midX: avgX,
+            midY: avgY,
+            dist: Math.max(1, dist),
+            time: now,
+            moved: false,
+          };
+        } else {
+          twoFingerTapRef.current = null;
+        }
       } else if (e.touches.length > 2) {
         maxTouchesInGestureRef.current = e.touches.length;
+        gestureHadMotionRef.current = true;
         tapStartRef.current = null;
+        twoFingerTapRef.current = null;
       }
     },
-    [startInteraction]
+    [attachTouchGuards, startInteraction]
   );
 
   /**
@@ -952,6 +1218,20 @@ export function useFractalInteraction({
       lastTouchEventTimeRef.current = now;
 
       if (e.touches.length === 1 && lastTouchRef.current) {
+        if (twoFingerTapRef.current && !twoFingerTapRef.current.moved) {
+          const t = twoFingerTapRef.current;
+          const minShift = Math.min(
+            Math.hypot(e.touches[0].clientX - t.x0, e.touches[0].clientY - t.y0),
+            Math.hypot(e.touches[0].clientX - t.x1, e.touches[0].clientY - t.y1)
+          );
+          if (minShift > 14) {
+            t.moved = true;
+            gestureHadMotionRef.current = true;
+          } else if (now - t.time <= 320) {
+            // Suppress 1-finger orbit jitter while a staggered 2-finger tap is still completing
+            return;
+          }
+        }
         if (now - lastViewUpdateRef.current < 16) return;
         lastViewUpdateRef.current = now;
 
@@ -961,12 +1241,18 @@ export function useFractalInteraction({
         lastPointerPosRef.current = { x: touch.clientX, y: touch.clientY };
 
         if (dx !== 0 || dy !== 0) {
+          if (
+            !tapStartRef.current ||
+            Math.hypot(touch.clientX - tapStartRef.current.x, touch.clientY - tapStartRef.current.y) >
+              8
+          ) {
+            gestureHadMotionRef.current = true;
+          }
           const prevMoveTime = lastActualMoveTimeRef.current;
           lastActualMoveTimeRef.current = now;
           maybeCommitGestureWaypoint(prevMoveTime, now);
         }
 
-        const targetEl = e.currentTarget;
         let preSession = orbitSessionRef.current;
         if (!preSession && currentViewRef.current) {
           const cur = currentViewRef.current;
@@ -976,25 +1262,25 @@ export function useFractalInteraction({
             fractalType,
             cam,
             cur?.parameters ?? defaultConfig.parameters,
-            adaptiveIterationsRef.current ?? defaultConfig.defaultInteractiveIterations,
+            adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations,
             cur?.slicer ?? defaultConfig.slicer
           );
           orbitSessionRef.current = preSession;
           emitInteriorState(preSession.isInside);
         }
 
-        applyFractalViewUpdate((current) => {
-          const defaultConfig = FRACTAL_CONFIGS[fractalType.toString()];
-          const sensitivity = 0.011 * defaultConfig.rotSensitivityMultiplier;
-          return applyContextAwareOrbit(
+        const targetEl = e.currentTarget;
+        wasOrbitingRef.current = true;
+        applyFractalViewUpdate((current) =>
+          applyContextAwareOrbit(
             current,
             dx,
             dy,
-            sensitivity,
+            'touch',
             targetEl,
             preSession
-          );
-        });
+          )
+        );
 
         lastTouchRef.current = { x: touch.clientX, y: touch.clientY };
       } else if (
@@ -1002,6 +1288,19 @@ export function useFractalInteraction({
         lastPinchDistRef.current !== null &&
         lastTouchRef.current
       ) {
+        if (twoFingerTapRef.current && !twoFingerTapRef.current.moved) {
+          const t = twoFingerTapRef.current;
+          const d0 = Math.hypot(e.touches[0].clientX - t.x0, e.touches[0].clientY - t.y0);
+          const d1 = Math.hypot(e.touches[1].clientX - t.x1, e.touches[1].clientY - t.y1);
+          const curDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+          if (d0 > 14 || d1 > 14 || Math.abs(curDist - t.dist) / t.dist > 0.06) {
+            t.moved = true;
+            gestureHadMotionRef.current = true;
+          }
+        }
         if (now - lastViewUpdateRef.current < 16) return;
         lastViewUpdateRef.current = now;
 
@@ -1025,8 +1324,12 @@ export function useFractalInteraction({
 
           if (pinchDelta > PINCH_THRESHOLD && pinchDelta > panDist) {
             gestureModeRef.current = 1;
+            gestureHadMotionRef.current = true;
+            twoFingerTapRef.current = null;
           } else if (panDist > PAN_THRESHOLD && panDist > pinchDelta) {
             gestureModeRef.current = 2;
+            gestureHadMotionRef.current = true;
+            twoFingerTapRef.current = null;
             panDepthRef.current = null;
           }
         }
@@ -1082,22 +1385,45 @@ export function useFractalInteraction({
           clearTimeout(wheelTimeoutRef.current);
           wheelTimeoutRef.current = null;
         }
+        clearPendingWheelFlush();
+        cleanupTouchGuardsRef.current?.();
+        cleanupTouchGuardsRef.current = null;
         const tapStart = tapStartRef.current;
+        const twoTap = twoFingerTapRef.current;
         const wasSingleTouch = maxTouchesInGestureRef.current === 1;
+        const wasPureTwoTouch = maxTouchesInGestureRef.current === 2;
+        const gestureMode = gestureModeRef.current;
         const wasMultiTouch =
-          maxTouchesInGestureRef.current >= 2 || gestureModeRef.current !== 0;
+          maxTouchesInGestureRef.current >= 2 || gestureMode !== 0;
+        const shouldRefreshInterior =
+          wasMultiTouch || wasOrbitingRef.current || wasPanningRef.current;
         endInteraction();
         lastTouchRef.current = null;
         lastPinchDistRef.current = null;
         panDepthRef.current = null;
         orbitSessionRef.current = null;
         wasPanningRef.current = false;
+        wasOrbitingRef.current = false;
         gestureModeRef.current = 0;
         gestureWaypointCommittedRef.current = false;
+        gestureHadMotionRef.current = false;
         tapStartRef.current = null;
+        twoFingerTapRef.current = null;
         maxTouchesInGestureRef.current = 0;
 
-        if (wasMultiTouch && currentViewRef.current) {
+        if (
+          wasPureTwoTouch &&
+          gestureMode === 0 &&
+          twoTap &&
+          !twoTap.moved &&
+          now - twoTap.time <= 320
+        ) {
+          lastTapRef.current = null;
+          onSurfaceOneLevelRef.current?.(twoTap.midX, twoTap.midY);
+          return;
+        }
+
+        if (shouldRefreshInterior && currentViewRef.current) {
           refreshInteriorFromView(currentViewRef.current);
         }
 
@@ -1126,7 +1452,7 @@ export function useFractalInteraction({
         beginTouchSession(e, true);
       }
     },
-    [beginTouchSession, endInteraction, executeDiveAt, refreshInteriorFromView]
+    [beginTouchSession, clearPendingWheelFlush, endInteraction, executeDiveAt, refreshInteriorFromView]
   );
 
   /**
@@ -1137,24 +1463,27 @@ export function useFractalInteraction({
       clearTimeout(wheelTimeoutRef.current);
       wheelTimeoutRef.current = null;
     }
-    if (wheelFlushTimerRef.current) {
-      clearTimeout(wheelFlushTimerRef.current);
-      wheelFlushTimerRef.current = null;
-    }
-    pendingWheelDeltaRef.current = 0;
-    pendingWheelMetaRef.current = null;
+    clearPendingWheelFlush();
+    cleanupTouchGuardsRef.current?.();
+    cleanupTouchGuardsRef.current = null;
     endInteraction();
     lastTouchRef.current = null;
     lastPinchDistRef.current = null;
     panDepthRef.current = null;
     orbitSessionRef.current = null;
     wasPanningRef.current = false;
+    wasAltOrbitRef.current = false;
+    wasOrbitingRef.current = false;
     gestureModeRef.current = 0;
     gestureWaypointCommittedRef.current = false;
+    gestureHadMotionRef.current = false;
     tapStartRef.current = null;
+    twoFingerTapRef.current = null;
     lastTapRef.current = null;
     maxTouchesInGestureRef.current = 0;
-  }, [endInteraction]);
+  }, [clearPendingWheelFlush, endInteraction]);
+
+  handleTouchCancelRef.current = handleTouchCancel;
 
   /**
    * Handles mouse up and mouse leave events.
@@ -1164,9 +1493,11 @@ export function useFractalInteraction({
       clearTimeout(wheelTimeoutRef.current);
       wheelTimeoutRef.current = null;
     }
+    clearPendingWheelFlush();
     cleanupMouseGuardsRef.current?.();
     cleanupMouseGuardsRef.current = null;
-    const wasPanning = wasPanningRef.current;
+    const shouldRefreshInterior =
+      wasPanningRef.current || wasAltOrbitRef.current || wasOrbitingRef.current;
     isMouseDraggingRef.current = false;
     mouseDownPosRef.current = null;
     endInteraction();
@@ -1175,17 +1506,19 @@ export function useFractalInteraction({
     panDepthRef.current = null;
     orbitSessionRef.current = null;
     wasPanningRef.current = false;
+    wasAltOrbitRef.current = false;
+    wasOrbitingRef.current = false;
     gestureWaypointCommittedRef.current = false;
-    if (wasPanning && currentViewRef.current) {
+    if (shouldRefreshInterior && currentViewRef.current) {
       refreshInteriorFromView(currentViewRef.current);
     }
-  }, [endInteraction, refreshInteriorFromView]);
+  }, [clearPendingWheelFlush, endInteraction, refreshInteriorFromView]);
 
   const handleMouseUpRef = useRef(handleMouseUp);
   handleMouseUpRef.current = handleMouseUp;
 
   /**
-   * Handles mouse down events (left-click to orbit / Shift-pan, right-click to pan).
+   * Handles mouse down events (left-click to orbit / Shift-pan, right-click to pan, Alt-drag look-in-place).
    */
   const handleMouseDown = useCallback(
     (e: ReactMouseEvent) => {
@@ -1197,6 +1530,14 @@ export function useFractalInteraction({
       orbitSessionRef.current = null;
       gestureWaypointCommittedRef.current = false;
       wasPanningRef.current = isRightPan || Boolean(e.shiftKey);
+      wasAltOrbitRef.current = Boolean(e.altKey) && !isRightPan && !e.shiftKey;
+      wasOrbitingRef.current = false;
+      if (currentViewRef.current) {
+        const cam = readCameraState(currentViewRef.current);
+        sessionUpSignRef.current = getCameraBasis(cam.rotation).up.y < 0 ? -1 : 1;
+      } else {
+        sessionUpSignRef.current = 1;
+      }
       startInteraction(1, true);
       const pos = { x: e.clientX, y: e.clientY };
       mouseDownPosRef.current = pos;
@@ -1258,11 +1599,16 @@ export function useFractalInteraction({
           Boolean(e.shiftKey) ||
           isRightClickPanRef.current ||
           (e.buttons !== undefined && (e.buttons & 2) !== 0);
+        const isAltOrbit = Boolean(e.altKey) && !isPanning;
 
         if (isPanning !== wasPanningRef.current) {
           panDepthRef.current = null;
           orbitSessionRef.current = null;
           wasPanningRef.current = isPanning;
+        }
+        if (isAltOrbit !== wasAltOrbitRef.current) {
+          orbitSessionRef.current = null;
+          wasAltOrbitRef.current = isAltOrbit;
         }
 
         if (dx !== 0 || dy !== 0) {
@@ -1281,16 +1627,17 @@ export function useFractalInteraction({
             fractalType,
             cam,
             cur?.parameters ?? defaultConfig.parameters,
-            adaptiveIterationsRef.current ?? defaultConfig.defaultInteractiveIterations,
+            adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations,
             cur?.slicer ?? defaultConfig.slicer
           );
           orbitSessionRef.current = preSession;
           emitInteriorState(preSession.isInside);
         }
 
+        if (!isPanning) {
+          wasOrbitingRef.current = true;
+        }
         applyFractalViewUpdate((current) => {
-          const defaultConfig = FRACTAL_CONFIGS[fractalType.toString()];
-
           if (isPanning) {
             return applyDepthLockedPan(
               current,
@@ -1302,14 +1649,14 @@ export function useFractalInteraction({
             );
           }
 
-          const sensitivity = 0.003 * defaultConfig.rotSensitivityMultiplier;
           return applyContextAwareOrbit(
             current,
             dx,
             dy,
-            sensitivity,
+            'mouse',
             targetEl,
-            preSession
+            preSession,
+            isAltOrbit
           );
         });
 
@@ -1359,10 +1706,6 @@ export function useFractalInteraction({
     (e: WheelEvent) => {
       e.preventDefault();
 
-      const now = performance.now();
-
-      startInteraction(2, false);
-
       let deltaPx = Number.isFinite(e.deltaY) ? e.deltaY : 0;
       if (e.deltaMode === 1) {
         deltaPx *= 16;
@@ -1373,6 +1716,14 @@ export function useFractalInteraction({
           800;
         deltaPx *= viewportH;
       }
+
+      if (!Number.isFinite(deltaPx) || Math.abs(deltaPx) < 1e-9) {
+        return;
+      }
+
+      const now = performance.now();
+
+      startInteraction(2, false);
 
       const rawIncrement = -deltaPx * 0.001;
       if (Number.isFinite(rawIncrement)) {
@@ -1456,7 +1807,8 @@ export function useFractalInteraction({
   );
 
   /**
-   * Handles mouse double-click dives, skipping synthesized clicks, drags, or modifier chords.
+   * Handles mouse double-click dives (`Alt+Double-Click` to surface one level,
+   * `Shift+Double-Click` to step inside behind the clicked region).
    */
   const handleDoubleClick = useCallback(
     (e: ReactMouseEvent) => {
@@ -1464,12 +1816,28 @@ export function useFractalInteraction({
         return;
       }
       if (e.button !== undefined && e.button !== 0) return;
-      if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
       if (mouseDragTravelRef.current >= 6) return;
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
+        onSurfaceOneLevelRef.current?.(e.clientX, e.clientY);
+        return;
+      }
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
+        orbitSessionRef.current = null;
+        panDepthRef.current = null;
+        const rot = currentViewRef.current
+          ? readCameraState(currentViewRef.current).rotation
+          : new THREE.Quaternion();
+        const dRay = screenToRay(e.clientX, e.clientY, rot, false, e.currentTarget);
+        onStepInsideAtRef.current?.(e.clientX, e.clientY, dRay);
+        return;
+      }
+      if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
       lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
       executeDiveAt(e.clientX, e.clientY, e.currentTarget);
     },
-    [executeDiveAt]
+    [executeDiveAt, screenToRay]
   );
 
   useEffect(() => {
@@ -1484,6 +1852,8 @@ export function useFractalInteraction({
       }
       cleanupMouseGuardsRef.current?.();
       cleanupMouseGuardsRef.current = null;
+      cleanupTouchGuardsRef.current?.();
+      cleanupTouchGuardsRef.current = null;
     };
   }, []);
 

@@ -496,8 +496,14 @@ describe('usePerformanceAdaptation Hook', () => {
     expect(result.current.interactiveIterations).toBe(config.defaultInteractiveIterations);
     expect(result.current.forceInteractiveF32).toBe(false);
 
-    // Re-trigger via immediate >350ms TDR fast-path and verify release clears forceInteractiveF32
+    // Re-trigger via 2 consecutive slow frames (>350ms TDR fast-path) and verify release clears forceInteractiveF32
+    // Single isolated >350ms frame must NOT prematurely trip forceInteractiveF32
     now += 100;
+    act(() => {
+      result.current.onFrameTime(0.4, now, { mode: 'interactive' });
+    });
+    expect(result.current.forceInteractiveF32).toBe(false);
+    now += 400;
     act(() => {
       result.current.onFrameTime(0.4, now, { mode: 'interactive' });
     });
@@ -595,7 +601,62 @@ describe('usePerformanceAdaptation Hook', () => {
       result.current.onFrameTime(0.04, now, { mode: 'settled-slice', tileCount: 16 });
     });
     expect(result.current.settledTileCount).toBe(32);
-    expect(result.current.settledIterations).toBe(config.minSettledIterations);
+    // Settled target restores defaultSettled* quality (not coarse interactive floor) and pre-seeds K=4 when recovering from deep degradation
+    expect(result.current.settledIterations).toBe(config.defaultSettledIterations);
+    expect(result.current.settledEpsilon).toBe(config.defaultSettledEpsilon);
+  });
+
+  it('prevents Julia Set settled carryover lock after deep degradation and pre-seeds clamped tile count', () => {
+    const juliaCfg = FRACTAL_CONFIGS['2'];
+    expect(juliaCfg.minInteractiveIterations).toBe(40);
+    expect(juliaCfg.defaultInteractiveIterations).toBe(48);
+    expect(juliaCfg.minSettledIterations).toBe(64);
+
+    let now = 5_000;
+    const { result, rerender } = renderHook(
+      ({ isInteracting, maxTileCount }) =>
+        usePerformanceAdaptation(2, isInteracting, {
+          minInteractiveScale: 0.5,
+          minSettledScale: 0.5,
+          tierId: 'mobile-high',
+          interactiveTargetMs: 1000 / 30,
+          sliceBudgetMs: 24,
+          maxTileCount,
+          defaultSettledSamples: 10,
+          allowInteractiveF32Fallback: true,
+          isDeepZoom: false,
+        }),
+      { initialProps: { isInteracting: true, maxTileCount: 16 } }
+    );
+
+    // Exhaust all 4 interactive tiers on Julia down to minInteractiveIterations (40), minInteractiveSteps (64), maxInteractiveEpsilon (0.0009)
+    for (let i = 0; i < 45; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.interactiveIterations).toBe(40);
+    expect(result.current.interactiveSteps).toBe(64);
+    expect(result.current.interactiveEpsilon).toBeCloseTo(0.0009, 9);
+
+    // Release into settled-slice mode: must restore defaultSettled* (64 iters, 0.0001 eps) and pre-seed K=4
+    rerender({ isInteracting: false, maxTileCount: 16 });
+    expect(result.current.settledIterations).toBe(juliaCfg.defaultSettledIterations);
+    expect(result.current.settledEpsilon).toBe(juliaCfg.defaultSettledEpsilon);
+    expect(result.current.settledTileCount).toBe(4);
+
+    // Pre-seeded tile count respects smaller maxTileCount (e.g. 2)
+    rerender({ isInteracting: true, maxTileCount: 2 });
+    for (let i = 0; i < 45; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'interactive' });
+      });
+    }
+    rerender({ isInteracting: false, maxTileCount: 2 });
+    expect(result.current.settledIterations).toBe(juliaCfg.defaultSettledIterations);
+    expect(result.current.settledTileCount).toBe(2);
   });
 
   it('clamps overrideKnobs, sheds bonus epsilon before DPR, resets tiles, and enforces f32 cooldown anti-sawtooth', () => {
@@ -659,5 +720,405 @@ describe('usePerformanceAdaptation Hook', () => {
       result.current.resetSettledTiles();
     });
     expect(result.current.settledTileCount).toBe(1);
+  });
+
+  it('ignores isolated >500ms OS stalls, prevents 0.25x DPR limit-cycle thrashing, releases f32 inside deadband, clears f32 on fractal switch, and degrades settledSteps on 1x lag', () => {
+    const config = FRACTAL_CONFIGS['0'];
+    let now = 5000;
+    const { result, rerender } = renderHook(
+      ({ fractal, isInteracting }) =>
+        usePerformanceAdaptation(fractal, isInteracting, {
+          minInteractiveScale: 0.5,
+          minSettledScale: 1.0,
+          tierId: 'mobile-high',
+          interactiveTargetMs: 1000 / 30,
+          sliceBudgetMs: 24,
+          maxTileCount: 8,
+          defaultSettledSamples: 10,
+          allowInteractiveF32Fallback: true,
+          isDeepZoom: true,
+          zoom: 2_800,
+        }),
+      { initialProps: { fractal: 0, isInteracting: true } }
+    );
+
+    // Warm up with healthy 60fps frames, then inject a single isolated 1.0s wall-clock stall
+    for (let i = 0; i < 15; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(1 / 60, now, { mode: 'interactive' });
+      });
+    }
+    now += 1000;
+    act(() => {
+      result.current.onFrameTime(1.0, now, { mode: 'interactive' });
+    });
+    expect(result.current.forceInteractiveF32).toBe(false);
+    expect(result.current.interactiveResolutionScale).toBe(1.0);
+    expect(result.current.interactiveSteps).toBe(config.interactiveSteps);
+
+    // Non-finite `now` is ignored safely without poisoning lastUpdateRef
+    act(() => {
+      expect(result.current.onFrameTime(0.05, Number.NaN, { mode: 'interactive' })).toBe('waiting');
+    });
+
+    // Limit-cycle test: GPU takes 42ms @ 1.0x DPR and 23.6ms @ 0.75x DPR (between deadband bounds)
+    let scaleDrops = 0;
+    let scaleRises = 0;
+    let prevScale = result.current.interactiveResolutionScale;
+    for (let i = 0; i < 60; i++) {
+      now += 100;
+      const simulatedDelta = result.current.interactiveResolutionScale >= 0.999 ? 0.042 : 0.0236;
+      act(() => {
+        result.current.onFrameTime(simulatedDelta, now, { mode: 'interactive' });
+      });
+      if (result.current.interactiveResolutionScale < prevScale - 1e-6) scaleDrops++;
+      if (result.current.interactiveResolutionScale > prevScale + 1e-6) scaleRises++;
+      prevScale = result.current.interactiveResolutionScale;
+    }
+    expect(scaleDrops).toBeGreaterThanOrEqual(1);
+    expect(scaleRises).toBe(0);
+    expect(result.current.interactiveResolutionScale).toBeLessThan(1.0);
+
+    // Once scene lightens below headroom (12ms) past 2s cooldown, resolution scale recovers cleanly
+    now += 2500;
+    for (let i = 0; i < 30; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.012, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.interactiveResolutionScale).toBe(1.0);
+
+    // Deadband release test: trip forceInteractiveF32 via 2 consecutive >350ms frames, recover to 100%,
+    // then run steady 33ms frames (inside ±15% deadband) past the 3s cooldown -> must release forceInteractiveF32!
+    now += 100;
+    act(() => {
+      result.current.onFrameTime(0.4, now, { mode: 'interactive' });
+    });
+    now += 400;
+    act(() => {
+      result.current.onFrameTime(0.4, now, { mode: 'interactive' });
+    });
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    // Recover knobs to 100% past the 2s DPR hold while still inside the 3s f32 cooldown
+    for (let i = 0; i < 30; i++) {
+      now += 20; // 600ms total: decays EMA fast to ~6ms
+      act(() => {
+        result.current.onFrameTime(0.005, now, { mode: 'interactive' });
+      });
+    }
+    now += 1500; // t = 2100ms (past 2s DPR hold, inside 3s f32 cooldown)
+    for (let i = 0; i < 10; i++) {
+      now += 70; // t = 2800ms < 3000ms: recovers interactiveResolutionScale to 1.0
+      act(() => {
+        result.current.onFrameTime(0.005, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.interactiveResolutionScale).toBe(1.0);
+    expect(result.current.interactiveSteps).toBe(config.interactiveSteps);
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    // Pull smoothedDelta cleanly INTO the ±15% deadband (33.3ms) BEFORE the 3s f32 cooldown expires (t < 3000ms)
+    for (let i = 0; i < 25; i++) {
+      now += 5; // +125ms -> t = 2925ms < 3000ms; lagging relative uses window=10 -> EMA reaches ~31.3ms
+      act(() => {
+        result.current.onFrameTime(1 / 30, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    // Now expire the 3s cooldown and send a single exact-target frame strictly inside the ±15% deadband
+    now += 200; // t = 3125ms > 3000ms
+    act(() => {
+      result.current.onFrameTime(1 / 30, now, { mode: 'interactive' });
+    });
+    expect(Math.abs(result.current.smoothedDelta - 1 / 30)).toBeLessThan((1 / 30) * 0.15);
+    expect(result.current.forceInteractiveF32).toBe(false);
+
+    // Re-trip forceInteractiveF32 on fractal 0, switch to fractal 1 while still interacting, then back to 0 -> must be cleared!
+    now += 100;
+    act(() => {
+      result.current.onFrameTime(0.4, now, { mode: 'interactive' });
+    });
+    now += 400;
+    act(() => {
+      result.current.onFrameTime(0.4, now, { mode: 'interactive' });
+    });
+    expect(result.current.forceInteractiveF32).toBe(true);
+    rerender({ fractal: 1, isInteracting: true });
+    rerender({ fractal: 0, isInteracting: true });
+    expect(result.current.forceInteractiveF32).toBe(false);
+
+    // Settled-slice severe lag on 1x display (minSettledScale = 1.0) degrades settledSteps once at maxTileCount
+    rerender({ fractal: 0, isInteracting: false });
+    const initialSettledSteps = result.current.settledSteps;
+    for (let i = 0; i < 20; i++) {
+      now += 200;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'settled-slice', tileCount: 8 });
+      });
+    }
+    expect(result.current.settledSteps).toBeLessThan(initialSettledSteps);
+  });
+
+  it('recovers Tier 1 DPR on 60Hz displays (desktop-high & <0.75x) with 2s->4s->8s backoff and sustained-recovery reset', () => {
+    let now = 10_000;
+    const { result } = renderHook(() =>
+      usePerformanceAdaptation(0, true, {
+        minInteractiveScale: 0.5,
+        minSettledScale: 0.5,
+        tierId: 'desktop-high',
+        interactiveTargetMs: 1000 / 45,
+        sliceBudgetMs: 28,
+        maxTileCount: 8,
+        defaultSettledSamples: 16,
+      })
+    );
+
+    const pushDuration = (durationMs: number, delta: number) => {
+      const stepMs = delta * 1000;
+      const end = now + durationMs;
+      while (now < end) {
+        now += stepMs;
+        act(() => {
+          result.current.onFrameTime(delta, now, { mode: 'interactive' });
+        });
+      }
+    };
+
+    const degradeToFloor = () => {
+      for (let i = 0; i < 40 && result.current.interactiveResolutionScale > 0.5 + 1e-6; i++) {
+        now += 45;
+        act(() => {
+          result.current.onFrameTime(0.045, now, { mode: 'interactive' });
+        });
+      }
+      expect(result.current.interactiveResolutionScale).toBeCloseTo(0.5, 6);
+    };
+
+    // Drop #1 (streak 0 -> exact 2s hold)
+    degradeToFloor();
+    pushDuration(1800, 0.0168); // +1.8s (< 2s)
+    expect(result.current.interactiveResolutionScale).toBeCloseTo(0.5, 6);
+    pushDuration(500, 0.0168); // +2.3s (> 2s)
+    expect(result.current.interactiveResolutionScale).toBeGreaterThan(0.5);
+
+    // Immediate Drop #2 within 4s of step-up -> streak 1 -> exact 4s hold
+    degradeToFloor();
+    pushDuration(3700, 0.0168); // +3.7s (> 2s, < 4s)
+    expect(result.current.interactiveResolutionScale).toBeCloseTo(0.5, 6);
+    pushDuration(600, 0.0168); // +4.3s (> 4s)
+    expect(result.current.interactiveResolutionScale).toBeGreaterThan(0.5);
+
+    // Immediate Drop #3 within 4s of step-up -> streak 2 -> exact 8s hold
+    degradeToFloor();
+    pushDuration(7700, 0.0168); // +7.7s (> 4s, < 8s)
+    expect(result.current.interactiveResolutionScale).toBeCloseTo(0.5, 6);
+    pushDuration(2500, 0.0168); // +10.2s (> 8s) -> recovers all the way to 1.0 on 60Hz
+    expect(result.current.interactiveResolutionScale).toBe(1.0);
+
+    // Sustained 60Hz recovery (>= 4s at 1.0) resets backoff streak back to 2s
+    pushDuration(4500, 0.0168);
+    degradeToFloor();
+    pushDuration(1800, 0.0168); // +1.8s (< 2s)
+    expect(result.current.interactiveResolutionScale).toBeCloseTo(0.5, 6);
+    pushDuration(500, 0.0168); // +2.3s (> 2s, < 4s) -> back to 2s hold!
+    expect(result.current.interactiveResolutionScale).toBeGreaterThan(0.5);
+  });
+
+  it('recovers from <0.75x scale and releases forceInteractiveF32 at 60Hz (delta = 0.0168)', () => {
+    const config = FRACTAL_CONFIGS['0'];
+    let now = 20_000;
+    const { result } = renderHook(() =>
+      usePerformanceAdaptation(0, true, {
+        minInteractiveScale: 0.35,
+        minSettledScale: 0.5,
+        tierId: 'mobile-high',
+        interactiveTargetMs: 1000 / 30,
+        sliceBudgetMs: 24,
+        maxTileCount: 16,
+        defaultSettledSamples: 10,
+        allowInteractiveF32Fallback: true,
+        isDeepZoom: true,
+        zoom: 2_800,
+      })
+    );
+
+    // Exhaust Tiers 1-4 down to 0.35 (< 0.75) and trip forceInteractiveF32
+    for (let i = 0; i < 50; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.interactiveResolutionScale).toBeCloseTo(0.35, 6);
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    // Steady 60Hz (16.8ms) frames must cross the 0.75 boundary, reach 1.0, and release forceInteractiveF32
+    for (let i = 0; i < 80; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.0168, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.interactiveResolutionScale).toBe(1.0);
+    expect(result.current.interactiveSteps).toBe(config.interactiveSteps);
+    expect(result.current.interactiveIterations).toBe(config.defaultInteractiveIterations);
+    expect(result.current.forceInteractiveF32).toBe(false);
+  });
+
+  it('resetKnobs restores defaults, clears manualSettledOverride and f32 fallback, re-runs settled selection, and resumes auto-adaptation', () => {
+    const config = FRACTAL_CONFIGS['0'];
+    let now = 30_000;
+    const { result, rerender } = renderHook(
+      ({ isInteracting }) =>
+        usePerformanceAdaptation(0, isInteracting, {
+          minInteractiveScale: 0.5,
+          minSettledScale: 0.5,
+          tierId: 'desktop-high',
+          interactiveTargetMs: 1000 / 45,
+          sliceBudgetMs: 28,
+          maxTileCount: 4,
+          defaultSettledSamples: 16,
+          allowInteractiveF32Fallback: true,
+          isDeepZoom: true,
+          zoom: 2_800,
+        }),
+      { initialProps: { isInteracting: false } }
+    );
+
+    // Manual override locks settled knobs against automatic lag degradation
+    act(() => {
+      result.current.overrideKnobs({
+        settledSteps: 42,
+        settledIterations: 15,
+        settledResolutionScale: 0.6,
+        interactiveResolutionScale: 0.5,
+      });
+    });
+    expect(result.current.settledSteps).toBe(42);
+    expect(result.current.settledResolutionScale).toBe(0.6);
+
+    for (let i = 0; i < 10; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'settled-slice', tileCount: 4 });
+      });
+    }
+    expect(result.current.settledSteps).toBe(42);
+    expect(result.current.settledResolutionScale).toBe(0.6);
+    expect(result.current.settledTileCount).toBe(4);
+
+    // resetKnobs clears manualSettledOverride, resets tiles/defaults, and re-runs selectSettledTargetOnce
+    act(() => {
+      result.current.resetKnobs();
+    });
+    expect(result.current.interactiveResolutionScale).toBe(1.0);
+    expect(result.current.interactiveSteps).toBe(config.interactiveSteps);
+    expect(result.current.interactiveEpsilon).toBe(config.defaultInteractiveEpsilon);
+    expect(result.current.interactiveIterations).toBe(config.defaultInteractiveIterations);
+    expect(result.current.settledResolutionScale).toBe(1.0);
+    expect(result.current.settledSteps).toBe(config.settledSteps);
+    expect(result.current.settledIterations).toBe(config.maxSettledIterations);
+    expect(result.current.settledEpsilon).toBe(config.minSettledEpsilon);
+    expect(result.current.settledTileCount).toBe(1);
+    expect(result.current.forceInteractiveF32).toBe(false);
+
+    // Auto-adaptation resumes immediately in settled mode without requiring an interaction toggle
+    for (let i = 0; i < 12; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'settled-slice', tileCount: 4 });
+      });
+    }
+    expect(result.current.settledResolutionScale).toBeLessThan(1.0);
+
+    // While interacting, resetKnobs clears forceInteractiveF32 and restores factory FRACTAL_CONFIGS defaults
+    rerender({ isInteracting: true });
+    for (let i = 0; i < 45; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.forceInteractiveF32).toBe(true);
+    expect(result.current.interactiveResolutionScale).toBeLessThan(1.0);
+
+    act(() => {
+      result.current.resetKnobs();
+    });
+    expect(result.current.forceInteractiveF32).toBe(false);
+    expect(result.current.interactiveResolutionScale).toBe(1.0);
+    expect(result.current.interactiveSteps).toBe(config.interactiveSteps);
+    expect(result.current.settledIterations).toBe(config.defaultSettledIterations);
+    expect(result.current.settledEpsilon).toBe(config.defaultSettledEpsilon);
+  });
+
+  it('ignores moderate <100ms early lag and 250ms mid-sample lag at maxTileCount, while degrading on early Sample 0 lag or catastrophic >600ms lag and resetting EMA', () => {
+    const config = FRACTAL_CONFIGS['2'];
+    let now = 5_000;
+    const { result } = renderHook(() =>
+      usePerformanceAdaptation(2, false, {
+        minInteractiveScale: 0.35,
+        minSettledScale: 0.5,
+        tierId: 'mobile-high',
+        interactiveTargetMs: 1000 / 30,
+        sliceBudgetMs: 24,
+        maxTileCount: 32,
+        defaultSettledSamples: 10,
+      })
+    );
+
+    const initialScale = result.current.settledResolutionScale;
+    const initialEps = result.current.settledEpsilon;
+    const initialIter = result.current.settledIterations;
+    const initialSteps = result.current.settledSteps;
+
+    // 1. Moderate ~85ms slices (< 100ms floor) at maxTileCount=32 must NOT degrade quality or restart accumulation
+    for (let i = 0; i < 12; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.085, now, { mode: 'settled-slice', tileCount: 32, sampleIndex: 0, tileIndex: 0 });
+      });
+    }
+    expect(result.current.settledResolutionScale).toBe(initialScale);
+    expect(result.current.settledEpsilon).toBe(initialEps);
+    expect(result.current.settledIterations).toBe(initialIter);
+    expect(result.current.settledSteps).toBe(initialSteps);
+
+    // 2. Mid-sample (tileIndex >= 4) 250ms slices (< 600ms catastrophic floor) must NOT restart partial accumulation
+    for (let i = 0; i < 4; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'settled-slice', tileCount: 32, sampleIndex: 0, tileIndex: 12 });
+      });
+    }
+    expect(result.current.settledResolutionScale).toBe(initialScale);
+    expect(result.current.settledEpsilon).toBe(initialEps);
+    expect(result.current.settledIterations).toBe(initialIter);
+    expect(result.current.settledSteps).toBe(initialSteps);
+
+    // 3. Early Sample 0 (< 4) 250ms lag triggers degradation once AND resets smoothedDelta back to sliceBudgetMs / 1000 (0.024)
+    now += 100;
+    act(() => {
+      result.current.onFrameTime(0.25, now, { mode: 'settled-slice', tileCount: 32, sampleIndex: 0, tileIndex: 0 });
+    });
+    const afterEarlyScale = result.current.settledResolutionScale;
+    expect(afterEarlyScale).toBeLessThan(initialScale);
+    expect(result.current.smoothedDelta).toBeCloseTo(0.024, 6);
+    expect(result.current.settledTileCount).toBe(32);
+    expect(result.current.settledSteps).toBe(config.settledSteps);
+
+    // 4. Catastrophic >600ms single-slice stall even at tileIndex >= 4 still triggers TDR-protective degradation
+    for (let i = 0; i < 2; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.65, now, { mode: 'settled-slice', tileCount: 32, sampleIndex: 0, tileIndex: 12 });
+      });
+    }
+    expect(result.current.settledResolutionScale).toBeLessThan(afterEarlyScale);
+    expect(result.current.smoothedDelta).toBeCloseTo(0.024, 6);
   });
 });

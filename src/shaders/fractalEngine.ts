@@ -12,10 +12,11 @@ import { wgslFn } from 'three/tsl';
  * 1. Dual-Regime Precision (`uniformPrecisionMode`):
  *    - Mode `0` (Fast `f32` Camera-Relative): Evaluates `pt = uniformOriginHi + (uniformOriginLo + deltaFrac)`
  *      with zero `uniformOffset` cancellation and minimal register pressure.
- *    - Mode `1` (Deep-Zoom `df64` + 72-bit `tf`): Uses Dekker/Knuth `dfTwoSum` / `dfTwoProd` (with
- *      `bitcast` `dfBarrier` guards against `-ffast-math` reassociation) and 72-bit triple-float
- *      modular folding for Menger Sponge (`type 1`) across `1x` to `10^13x` magnifications, while
- *      keeping the primary raymarch loop in single-precision `f32`.
+ *    - Mode `1` (Deep-Zoom `df64` + 72-bit `tf`): Uses Dekker/Knuth `dfTwoSum` and portable bitwise-split
+ *      (`& 0xfffff000u`) `dfTwoProd` / `dfTwoSqr` (zero reliance on WGSL `fma` single-rounding, which mobile
+ *      Vulkan drivers may double-round, plus `bitcast` `dfBarrier` guards against `-ffast-math` reassociation)
+ *      and 72-bit triple-float modular folding for Menger Sponge (`type 1`) across `1x` to `10^13x`
+ *      magnifications, while keeping the primary raymarch loop in single-precision `f32`.
  * 2. Continuous Pixel-Cone Detail & Over-Relaxed Sphere Tracing:
  *    - Computes continuous `iterFloat` from `uniformLog2Zoom` and `totalDist`, smoothly blending
  *      adjacent iterations via `smoothstep` (`0` LOD popping) and applying $C^1$-smooth pixel-cone
@@ -23,44 +24,50 @@ import { wgslFn } from 'three/tsl';
  *    - Traces with over-relaxation (`omega = 1.35` / `1.50`) and conservative step-back (`0.85 * r`)
  *      preserving `(prevDist, prevSigned, hasPrev)` so hollow-shell secant refinement never punches
  *      through thin geometry, plus the fixed near-clipping window (`totalDist < 0.38`).
- * 3. Normals, Stochastic 1-Tap IGN AO, & Scale-Invariant Fog:
+ * 3. Curated 3-Knob Parameters, Normals, Stochastic 1-Tap IGN AO, & Scale-Invariant Fog:
+ *    - `uniformParameters.(y, z, w)` maps cleanly to bounded per-fractal sliders defined in
+ *      `FRACTAL_PARAM_SPECS` (with bit-for-bit identical default renders and CPU float64 parity).
  *    - 4-tap tetrahedral central differences with `df64`-tightened stencil floor, Halton sub-pixel
- *      jitter, 1-tap Interleaved Gradient Noise AO (`uniformSampleIndex`), ACES tonemapping, and
- *      zoom-normalized canyon fog.
+ *      jitter, 1-tap Interleaved Gradient Noise AO (`uniformSampleIndex`), single-pass linear HDR
+ *      lighting (tone-mapped once by Three.js `ACESFilmicToneMapping`), and scale-invariant canyon fog.
  */
 function buildRenderFractalEntry(
   fnName: string,
   fractalDataFnName: string,
   regime: string = 'dual',
 ): string {
+  const df64FloorExpr =
+    'let df64FloorFrac = select(6.0 * maxOriginAbs * 7.105427e-15, 1e-15, uniformType == 1);';
   const epsFloorBlock =
     regime === 'f32'
       ? `let epsFloorFrac = f32FloorFrac;`
       : regime === 'df64'
-        ? `let df64FloorFrac = select(1.5 * maxOriginAbs * 7.105427e-15, 1e-15, uniformType == 1);
+        ? `${df64FloorExpr}
       let epsFloorFrac = df64FloorFrac;`
-        : `let df64FloorFrac = select(1.5 * maxOriginAbs * 7.105427e-15, 1e-15, uniformType == 1);
+        : `${df64FloorExpr}
       let epsFloorFrac = select(f32FloorFrac, df64FloorFrac, uniformPrecisionMode == 1);`;
   const df64StepCapLogic = `var interactiveDfSteps = 80.0;
     var settledDfSteps = 240.0;
-    if (uniformType == 0) { interactiveDfSteps = 96.0; settledDfSteps = 320.0; } else if (uniformType == 4) { interactiveDfSteps = 64.0; settledDfSteps = 136.0; }`;
+    if (uniformType == 0) { interactiveDfSteps = 96.0; settledDfSteps = 320.0; } else if (uniformType == 2) { interactiveDfSteps = 64.0; settledDfSteps = 160.0; } else if (uniformType == 4) { interactiveDfSteps = 64.0; settledDfSteps = 136.0; } else if (uniformType == 5) { settledDfSteps = 160.0; }`;
   const df64StepCapBlock =
     regime === 'f32'
       ? ''
       : regime === 'df64'
         ? `\n    ${df64StepCapLogic}\n    maxSteps = min(maxSteps, i32(mix(interactiveDfSteps, settledDfSteps, clampedSettle)));`
         : `\n    ${df64StepCapLogic}\n    if (uniformPrecisionMode == 1) { maxSteps = min(maxSteps, i32(mix(interactiveDfSteps, settledDfSteps, clampedSettle))); }`;
+  const maxOriginTopExpr =
+    'let maxOriginAbsTop = max(1.0, max(abs(uniformOriginHi.x), max(abs(uniformOriginHi.y), abs(uniformOriginHi.z))));';
   const df64MinConeBlock =
     regime === 'f32'
       ? `\n    let df64MinConeWorld = 0.0;`
       : regime === 'df64'
-        ? `\n    let maxOriginAbsTop = max(1.0, max(abs(uniformOriginHi.x), max(abs(uniformOriginHi.y), abs(uniformOriginHi.z))));\n    let df64MinConeWorld = select(0.0, 64.0 * maxOriginAbsTop * 3.5527137e-15 * zoomScale, uniformType != 1);`
-        : `\n    let maxOriginAbsTop = max(1.0, max(abs(uniformOriginHi.x), max(abs(uniformOriginHi.y), abs(uniformOriginHi.z))));\n    let df64MinConeWorld = select(0.0, 64.0 * maxOriginAbsTop * 3.5527137e-15 * zoomScale, uniformPrecisionMode == 1 && uniformType != 1);`;
+        ? `\n    ${maxOriginTopExpr}\n    let df64MinConeWorld = select(0.0, 12.0 * maxOriginAbsTop * 3.5527137e-15 * zoomScale, uniformType != 1 && uniformType != 3);`
+        : `\n    ${maxOriginTopExpr}\n    let df64MinConeWorld = select(0.0, 12.0 * maxOriginAbsTop * 3.5527137e-15 * zoomScale, uniformPrecisionMode == 1 && uniformType != 1 && uniformType != 3);`;
   const df64IterCapLogic = `if (uniformType == 0) { maxIterCap = 40.0; }
       else if (uniformType == 1) { maxIterCap = mix(26.0, 36.0, effectiveSettle); }
-      else if (uniformType == 2) { maxIterCap = 128.0; }
-      else if (uniformType == 3) { maxIterCap = 64.0; }
-      else if (uniformType == 4) { maxIterCap = mix(32.0, 48.0, effectiveSettle); }
+      else if (uniformType == 2) { maxIterCap = mix(160.0, 248.0, effectiveSettle); }
+      else if (uniformType == 3) { maxIterCap = clamp(64.0 / max(0.5, log2(max(1.25, uniformParameters.y))), 64.0, 128.0); }
+      else if (uniformType == 4) { maxIterCap = mix(clamp(uniformLog2Zoom + 8.0, 32.0, 48.0), 48.0, effectiveSettle); }
       else if (uniformType == 5) { maxIterCap = mix(26.0, 36.0, effectiveSettle); }`;
   const df64IterCapBlock =
     regime === 'f32'
@@ -69,6 +76,15 @@ function buildRenderFractalEntry(
         ? `\n    var maxIterCap = 250.0;\n    ${df64IterCapLogic}`
         : `\n    var maxIterCap = 250.0;\n    if (uniformPrecisionMode == 1) {\n      ${df64IterCapLogic}\n    }`;
   const iterUpperBound = regime === 'f32' ? '250.0' : 'maxIterCap';
+  const sMaskExpr = `let sMask = select(select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), uniformSlicerAxis == 1), vec3<f32>(1.0, 0.0, 0.0), uniformSlicerAxis == 0);
+      let dirAxis = dot(rayDirection, sMask);`;
+  const slicerOriginBlock =
+    regime === 'f32'
+      ? `${sMaskExpr}
+      let origAxisFrac = (dot(uniformOriginHi, sMask) - uniformSlicerOffset) + dot(uniformOriginLo, sMask);`
+      : `${sMaskExpr}
+      let oAxisDf = dfAddF32(dfSubF32(vec2<f32>(dot(uniformOriginHi, sMask), dot(uniformOriginLo, sMask)), uniformSlicerOffset, uniformZeroGuard), dot(uniformOriginSub, sMask), uniformZeroGuard);
+      let origAxisFrac = oAxisDf.x + oAxisDf.y;`;
   return `
   fn ${fnName}(
     vUv: vec2<f32>,
@@ -121,7 +137,11 @@ function buildRenderFractalEntry(
     var isHit = false;
     var hitOrbitTrap = 0.0;
     var hitIterFloat = 1.0;
-    var lastDist = 10.0;
+    var hitSign: f32 = 1.0;
+    var lastDist = 1e30;
+    var lastValidDist = 0.25;
+    var hasValidLastDist = false;
+    var lastSigned: f32 = 1.0;
     var lastOrbitTrap = 0.0;
     var lastIterFloat = 1.0;
 
@@ -159,6 +179,26 @@ function buildRenderFractalEntry(
     let k3 = vec3<f32>(-1.0,  1.0, -1.0);
     let k4 = vec3<f32>( 1.0,  1.0,  1.0);
     let minHitDist = select(0.38, 0.0, uniformSlicerEnabled > 0.5);
+    if (uniformSlicerEnabled > 0.5) {
+      ${slicerOriginBlock}
+      let startPlaneFrac = origAxisFrac + dirAxis * (totalDist * uniformWorldScale);
+      if (startPlaneFrac < 0.0) {
+        if (dirAxis <= 1e-12) {
+          return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+        let tPlane = (-origAxisFrac * zoomScale) / dirAxis;
+        if (tPlane > escapeDist) {
+          return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+        let safeGap = max(0.005, (effectiveEpsilon * tPlane * 4.0) / max(0.05, dirAxis));
+        let safeT = tPlane - safeGap;
+        if (safeT > totalDist) {
+          totalDist = safeT;
+          prevDist = safeT;
+          lastValidDist = safeT;
+        }
+      }
+    }
 
     for (var loopIter: i32 = 0; loopIter < 1032; loopIter = loopIter + 1) {
       var threshold: f32 = 0.0;
@@ -168,10 +208,13 @@ function buildRenderFractalEntry(
 
       if (phase == 0) {
         if (stepIdx >= maxSteps) {
-          if (stepCount > 0 && totalDist >= minHitDist && totalDist < escapeDist && lastDist < max(0.0000005, effectiveEpsilon * totalDist) * 12.0) {
+          let exhaustMult = mix(5.0, 12.0, effectiveSettle);
+          if (stepCount > 0 && hasValidLastDist && lastValidDist >= minHitDist && lastValidDist < escapeDist && lastDist < max(0.0000005, effectiveEpsilon * lastValidDist) * exhaustMult) {
+            totalDist = lastValidDist;
             isHit = true;
             hitOrbitTrap = lastOrbitTrap;
             hitIterFloat = lastIterFloat;
+            hitSign = select(select(1.0, -1.0, lastSigned < 0.0), 1.0, uniformSlicerEnabled > 0.5);
             phase = 1;
           } else {
             break;
@@ -244,12 +287,16 @@ function buildRenderFractalEntry(
         if (!(signedDist >= 0.0 || signedDist < 0.0)) { break; }
         let dist = select(abs(signedDist), signedDist, uniformSlicerEnabled > 0.5);
         lastDist = dist;
+        lastValidDist = totalDist;
+        hasValidLastDist = true;
+        lastSigned = signedDist;
         lastOrbitTrap = data.y;
         lastIterFloat = iterFloat;
 
         if (wasOverRelaxed && (prevStepLength > (prevStepRadius + max(0.0, dist)) * 0.95 || (hasPrev && prevSigned * signedDist < 0.0))) {
           totalDist = prevDist + 0.85 * prevStepRadius;
-          lastDist = 10.0;
+          lastDist = 1e30;
+          hasValidLastDist = false;
           wasOverRelaxed = false;
           relaxCooldown = 4;
           stepIdx = stepIdx + 1;
@@ -257,12 +304,13 @@ function buildRenderFractalEntry(
           continue;
         }
 
-        if (totalDist >= minHitDist && hasPrev && prevSigned * signedDist < 0.0 && abs(prevSigned) < 0.2) {
+        if (totalDist >= minHitDist && hasPrev && prevSigned * signedDist < 0.0 && abs(prevSigned) < max(0.2, (totalDist - prevDist) * 2.0)) {
           let tFrac = abs(prevSigned) / (abs(prevSigned) + abs(signedDist) + 1e-10);
           let crossDist = prevDist + (totalDist - prevDist) * tFrac;
           if (crossDist < minHitDist) {
             totalDist = minHitDist + 0.04;
-            lastDist = 10.0;
+            lastDist = 1e30;
+            hasValidLastDist = false;
             hasPrev = false;
             wasOverRelaxed = false;
             stepIdx = stepIdx + 1;
@@ -272,6 +320,7 @@ function buildRenderFractalEntry(
           isHit = true;
           hitOrbitTrap = data.y;
           hitIterFloat = iterFloat;
+          hitSign = select(select(1.0, -1.0, prevSigned < 0.0), 1.0, uniformSlicerEnabled > 0.5);
           phase = 1;
           continue;
         }
@@ -279,7 +328,8 @@ function buildRenderFractalEntry(
         if (dist < threshold) {
           if (totalDist < minHitDist) {
             totalDist = totalDist + max(0.05, dist);
-            lastDist = 10.0;
+            lastDist = 1e30;
+            hasValidLastDist = false;
             hasPrev = false;
             wasOverRelaxed = false;
             stepIdx = stepIdx + 1;
@@ -288,6 +338,8 @@ function buildRenderFractalEntry(
           isHit = true;
           hitOrbitTrap = data.y;
           hitIterFloat = iterFloat;
+          let approachSign = select(signedDist, prevSigned, hasPrev);
+          hitSign = select(select(1.0, -1.0, approachSign < 0.0), 1.0, uniformSlicerEnabled > 0.5);
           phase = 1;
           continue;
         }
@@ -337,7 +389,7 @@ function buildRenderFractalEntry(
           break;
         }
       } else {
-        let ddWorld = abs(data.x);
+        let ddWorld = max(0.0, data.x * hitSign);
         let occ = max(0.0, hrWorld - ddWorld) * 1.8;
         let targetAO = clamp(1.0 - 2.5 * (occ / aoDistScale), 0.0, 1.0);
         distAO = mix(1.0, targetAO, clampedSettle);
@@ -373,16 +425,9 @@ function buildRenderFractalEntry(
       baseColor = mix(baseColor, variation, 0.06);
 
       let rawColor = (baseColor * diffuse + vec3<f32>(specular) + vec3<f32>(rim * 0.15)) * ambientOcclusion;
+      let finalColor = clamp(rawColor * 1.35, vec3<f32>(0.0), vec3<f32>(4.0));
 
-      let a = 2.51;
-      let b = 0.03;
-      let c = 2.43;
-      let d = 0.59;
-      let e = 0.14;
-      let mappedColor = (rawColor * (a * rawColor + b)) / (rawColor * (c * rawColor + d) + e);
-      let finalColor = clamp(mappedColor, vec3<f32>(0.0), vec3<f32>(1.0));
-
-      let fogDist = totalDist / max(1.0, exp2(min(20.0, uniformLog2Zoom) * 0.8));
+      let fogDist = totalDist / max(1.0, exp2(min(120.0, uniformLog2Zoom) * 0.88));
       let fogFactor = exp(-max(0.0, fogDist - 5.5) * 0.25);
       return vec4<f32>(finalColor * fogFactor, 1.0);
     }
@@ -401,7 +446,7 @@ const WGSL_SHARED_CONSTANTS_AND_ITERS = `
     } else if (fractalType == 1) {
       return 1.0 / max(0.5, log2(max(1.5, param1)));
     } else if (fractalType == 2) {
-      return 1.25;
+      return 5.5;
     } else if (fractalType == 3) {
       return 1.0 / max(0.3, log2(max(1.25, param1)));
     } else if (fractalType == 4) {
@@ -419,7 +464,11 @@ const WGSL_SHARED_CONSTANTS_AND_ITERS = `
     let factor = select(0.8, 0.3, isInside);
     let rawDist = 0.5 * logR * safeR / max(1e-30, derivative) * factor * exp2(log2Zoom - derivLog2);
     let zoomScale = exp2(log2Zoom);
-    return select(rawDist, min(rawDist, (pLen - 1.2) * zoomScale), pLen > 1.35);
+    return select(
+      max(-2.0 * zoomScale, min(rawDist, (pLen - 2.05) * zoomScale)),
+      clamp(rawDist, -2.0 * zoomScale, 2.5 * zoomScale),
+      pLen <= 2.2
+    );
   }
 
   fn juliaFinalDist(radius: f32, rLo: f32, derivative: f32, derivLog2: f32, pLen: f32, log2Zoom: f32) -> f32 {
@@ -432,7 +481,7 @@ const WGSL_SHARED_CONSTANTS_AND_ITERS = `
     let rawDist = factor * safeR * logR / max(1e-30, derivative) * exp2(log2Zoom - derivLog2);
     let zoomScale = exp2(log2Zoom);
     return select(
-      min(rawDist, (pLen - 1.8) * zoomScale),
+      max(-2.0 * zoomScale, min(rawDist, (pLen - 1.8) * zoomScale)),
       clamp(rawDist, -2.0 * zoomScale, 2.5 * zoomScale),
       pLen <= 2.0
     );
@@ -485,9 +534,34 @@ const WGSL_DF64_TYPES_AND_HELPERS = `
     return vec2<f32>(s, e1 + e2);
   }
 
+  fn dfSplit(a: f32, g: f32) -> vec2<f32> {
+    let hi = bitcast<f32>(bitcast<u32>(a) & 0xfffff000u);
+    return vec2<f32>(hi, dfBarrier(a - hi, g));
+  }
+
   fn dfTwoProd(a: f32, b: f32, g: f32) -> vec2<f32> {
     let p = dfBarrier(a * b, g);
-    return vec2<f32>(p, fma(a, b, -p));
+    let sa = dfSplit(a, g);
+    let sb = dfSplit(b, g);
+    let p0 = dfBarrier(sa.x * sb.x, g);
+    let e1 = dfBarrier(p0 - p, g);
+    let p1 = dfBarrier(sa.x * sb.y, g);
+    let e2 = dfBarrier(e1 + p1, g);
+    let p2 = dfBarrier(sa.y * sb.x, g);
+    let e3 = dfBarrier(e2 + p2, g);
+    let p3 = dfBarrier(sa.y * sb.y, g);
+    return vec2<f32>(p, e3 + p3);
+  }
+
+  fn dfTwoSqr(a: f32, g: f32) -> vec2<f32> {
+    let p = dfBarrier(a * a, g);
+    let s = dfSplit(a, g);
+    let p0 = dfBarrier(s.x * s.x, g);
+    let e1 = dfBarrier(p0 - p, g);
+    let p1 = dfBarrier(2.0 * dfBarrier(s.x * s.y, g), g);
+    let e2 = dfBarrier(e1 + p1, g);
+    let p2 = dfBarrier(s.y * s.y, g);
+    return vec2<f32>(p, e2 + p2);
   }
 
   fn dfAdd(a: vec2<f32>, b: vec2<f32>, g: f32) -> vec2<f32> {
@@ -524,22 +598,22 @@ const WGSL_DF64_TYPES_AND_HELPERS = `
   }
 
   fn dfSqr(a: vec2<f32>, g: f32) -> vec2<f32> {
-    let p = dfTwoProd(a.x, a.x, g);
+    let p = dfTwoSqr(a.x, g);
     return dfQuickTwoSum(p.x, dfBarrier(p.y + 2.0 * a.x * a.y, g), g);
   }
 
   fn dfDiv(a: vec2<f32>, b: vec2<f32>, g: f32) -> vec2<f32> {
     if (abs(b.x) < 1e-37) { return vec2<f32>(0.0, 0.0); }
     let invB = 1.0 / b.x;
-    let q1 = a.x * invB;
+    let q1 = dfBarrier(a.x * invB, g);
     let r = dfSub(a, dfMulF32(b, q1, g), g);
     return dfQuickTwoSum(q1, (r.x + r.y) * invB, g);
   }
 
   fn dfSqrt(a: vec2<f32>, g: f32) -> vec2<f32> {
     if (a.x <= 0.0) { return vec2<f32>(0.0, 0.0); }
-    let x = sqrt(a.x);
-    let x2 = dfTwoProd(x, x, g);
+    let x = dfBarrier(sqrt(a.x), g);
+    let x2 = dfTwoSqr(x, g);
     let diff = dfSub(a, x2, g);
     let dx = (diff.x + diff.y) / (2.0 * x);
     return dfQuickTwoSum(x, dx, g);
@@ -547,8 +621,8 @@ const WGSL_DF64_TYPES_AND_HELPERS = `
 
   fn dfInvSqrt(a: vec2<f32>, g: f32) -> vec2<f32> {
     if (a.x < 1e-36) { return vec2<f32>(0.0, 0.0); }
-    let y = inverseSqrt(a.x);
-    let ay2 = dfMul(a, dfSqr(vec2<f32>(y, 0.0), g), g);
+    let y = dfBarrier(inverseSqrt(a.x), g);
+    let ay2 = dfMul(a, dfTwoSqr(y, g), g);
     let diff = dfAddF32(-ay2, 1.0, g);
     return dfQuickTwoSum(y, (diff.x + diff.y) * (0.5 * y), g);
   }
@@ -601,15 +675,15 @@ const WGSL_DF64_TYPES_AND_HELPERS = `
     return df3(vec3<f32>(px.x, py.x, pz.x), vec3<f32>(px.y, py.y, pz.y));
   }
 
-  fn df3Dot(a: df3, b: df3, g: f32) -> vec2<f32> {
-    let xx = dfMul(vec2<f32>(a.hi.x, a.lo.x), vec2<f32>(b.hi.x, b.lo.x), g);
-    let yy = dfMul(vec2<f32>(a.hi.y, a.lo.y), vec2<f32>(b.hi.y, b.lo.y), g);
-    let zz = dfMul(vec2<f32>(a.hi.z, a.lo.z), vec2<f32>(b.hi.z, b.lo.z), g);
+  fn df3DotSelf(a: df3, g: f32) -> vec2<f32> {
+    let xx = dfSqr(vec2<f32>(a.hi.x, a.lo.x), g);
+    let yy = dfSqr(vec2<f32>(a.hi.y, a.lo.y), g);
+    let zz = dfSqr(vec2<f32>(a.hi.z, a.lo.z), g);
     return dfAdd(dfAdd(xx, yy, g), zz, g);
   }
 
   fn df3Length(a: df3, g: f32) -> vec2<f32> {
-    return dfSqrt(df3Dot(a, a, g), g);
+    return dfSqrt(df3DotSelf(a, g), g);
   }
 
   fn makePointDf(originHi: vec3<f32>, originLo: vec3<f32>, originSub: vec3<f32>, deltaFrac: vec3<f32>, g: f32) -> df3 {
@@ -640,14 +714,14 @@ const WGSL_DF64_TYPES_AND_HELPERS = `
     return tf(r0.x, r1.x, r1.y);
   }
 
-  fn tfMengerFoldCoord(p: tf, s: tf, scale: f32, g: f32) -> f32 {
+  fn tfMengerFoldCoord(p: tf, s: tf, scale: f32, basePhase: f32, g: f32) -> f32 {
     let hx = p.x * 0.5;
     let hy = p.y * 0.5;
     let hz = p.z * 0.5;
     if (s.x < 4.0e6) {
       let p0 = dfTwoProd(hx, s.x, g);
       let f0 = p0.x - trunc(p0.x);
-      let s1 = dfTwoSum(0.5, f0, g);
+      let s1 = dfTwoSum(basePhase, f0, g);
       let lo = s1.y + (p0.y + hy * s.x + hx * s.y + hz * s.x);
       let uRaw = s1.x + lo;
       var u = uRaw - floor(uRaw);
@@ -671,7 +745,7 @@ const WGSL_DF64_TYPES_AND_HELPERS = `
     let f5x = p5.x - trunc(p5.x);
     let tail = (p3.y + p4.y + p5.y) + (hy * s.z + hz * s.y);
     let a01 = dfAdd(dfTwoSum(f0x, f1x, g), dfTwoSum(f2x, f3x, g), g);
-    let a45 = dfAdd(dfTwoSum(f4x, f5x, g), dfTwoSum(0.5, f0y, g), g);
+    let a45 = dfAdd(dfTwoSum(f4x, f5x, g), dfTwoSum(basePhase, f0y, g), g);
     let aLo = dfTwoSum(f1y + f2y, tail, g);
     let total = dfAdd(dfAdd(a01, a45, g), aLo, g);
     let fl = floor(total.x);
@@ -687,11 +761,11 @@ const WGSL_DF64_TYPES_AND_HELPERS = `
   fn dfComplexPowInt(cr: vec2<f32>, ci: vec2<f32>, expInt: i32, g: f32) -> vec4<f32> {
     if (expInt == 8) {
       let r1 = dfSub(dfSqr(cr, g), dfSqr(ci, g), g);
-      let i1 = dfMulF32(dfMul(cr, ci, g), 2.0, g);
+      let i1 = dfMul(cr, ci, g) * 2.0;
       let r2 = dfSub(dfSqr(r1, g), dfSqr(i1, g), g);
-      let i2 = dfMulF32(dfMul(r1, i1, g), 2.0, g);
+      let i2 = dfMul(r1, i1, g) * 2.0;
       let r3 = dfSub(dfSqr(r2, g), dfSqr(i2, g), g);
-      let i3 = dfMulF32(dfMul(r2, i2, g), 2.0, g);
+      let i3 = dfMul(r2, i2, g) * 2.0;
       return vec4<f32>(r3.x, r3.y, i3.x, i3.y);
     }
     var resR = vec2<f32>(1.0, 0.0);
@@ -710,7 +784,7 @@ const WGSL_DF64_TYPES_AND_HELPERS = `
       e = i32(e / 2);
       if (e > 0) {
         let br = dfSub(dfSqr(baseR, g), dfSqr(baseI, g), g);
-        let bi = dfMulF32(dfMul(baseR, baseI, g), 2.0, g);
+        let bi = dfMul(baseR, baseI, g) * 2.0;
         baseR = br;
         baseI = bi;
       }
@@ -839,11 +913,16 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
     return vec2<f32>(resR, resI);
   }
 
-  fn getMandelbulbF32(point: vec3<f32>, power: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32) -> vec2<f32> {
+  fn getMandelbulbF32(point: vec3<f32>, power: f32, tilt: f32, morph: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32) -> vec2<f32> {
     let safePower = clamp(power, 1.0, 24.0);
+    let safeMorph = clamp(morph, -1.0, 1.0);
+    let absMorph = abs(safeMorph);
+    let cMix = 1.0 - absMorph;
+    let hasMorph = absMorph > 1e-6;
+    let c = select(point, point * cMix + vec3<f32>(0.4375, -0.3125, 0.25) * safeMorph, hasMorph);
     var z = point;
     var derivative: f32 = 1.0;
-    var derivBias: f32 = 1.0;
+    var derivBias: f32 = cMix;
     var derivLog2: f32 = 0.0;
     var radius = length(z);
     var orbitTrap = dot(z, z);
@@ -855,6 +934,9 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
     let intPow = i32(round(safePower));
     let sinPPi = sin(safePower * 3.14159265);
     let cosPPi = cos(safePower * 3.14159265);
+    let hasTilt = abs(tilt) > 1e-6;
+    let cT = cos(tilt);
+    let sT = sin(tilt);
 
     var hasBlend = false;
     var dPrev = 0.0;
@@ -863,7 +945,7 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
 
     for (var i: i32 = 0; i < 256; i = i + 1) {
       if (radius > 4.0) { break; }
-      if (coneWorld > 0.0 && i >= 2) {
+      if (coneWorld > 0.0 && i >= 2 && radius > 2.0) {
         let derivWorld = derivative * exp2(derivLog2 - log2Zoom);
         if (derivWorld * coneWorld > kEscape) { break; }
       }
@@ -881,16 +963,16 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
         derivLog2 = derivLog2 + 60.0;
       }
 
-      let safeRadius = max(1e-10, radius);
-      if (radius < 1e-10) {
-        derivative = select(derivBias, derivative + derivBias, abs(safePower - 1.0) < 1e-4);
-        z = point;
+      if (radius < 1e-18) {
+        derivative = max(1e-20, select(derivBias, derivative + derivBias, abs(safePower - 1.0) < 1e-4));
+        z = c;
       } else {
-        derivative = pow(safeRadius, safePower - 1.0) * safePower * derivative + derivBias;
-        let zr = pow(safeRadius, safePower);
+        derivative = max(1e-20, pow(radius, safePower - 1.0) * safePower * derivative + derivBias);
+        let zr = pow(radius, safePower);
         let rho2 = z.x * z.x + z.y * z.y;
         let rho = sqrt(rho2);
-        let invR = 1.0 / safeRadius;
+        let invR = 1.0 / radius;
+        var v = vec3<f32>(0.0, 0.0, 0.0);
         if (isIntPow) {
           let thetaPow = f32ComplexPowInt(z.z * invR, rho * invR, intPow);
           var phiPow = vec2<f32>(1.0, 0.0);
@@ -898,11 +980,11 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
             let invRho = 1.0 / rho;
             phiPow = f32ComplexPowInt(z.x * invRho, z.y * invRho, intPow);
           }
-          z = zr * vec3<f32>(
+          v = zr * vec3<f32>(
             thetaPow.y * phiPow.x,
             thetaPow.y * phiPow.y,
             thetaPow.x
-          ) + point;
+          );
         } else {
           let alpha = atan2(rho, abs(z.z));
           let pa = safePower * alpha;
@@ -917,12 +999,19 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
             cosPPhi = cos(pPhi);
             sinPPhi = sin(pPhi);
           }
-          z = zr * vec3<f32>(
+          v = zr * vec3<f32>(
             sinTP * cosPPhi,
             sinTP * sinPPhi,
             cosTP
-          ) + point;
+          );
         }
+        if (hasTilt) {
+          let ny = v.y * cT - v.z * sT;
+          let nz = v.y * sT + v.z * cT;
+          v.y = ny;
+          v.z = nz;
+        }
+        z = v + c;
       }
 
       radius = length(z);
@@ -938,8 +1027,9 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
     return vec2<f32>(dCurr, trapCurr);
   }
 
-  fn getMengerSpongeF32(point: vec3<f32>, scale: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32) -> vec2<f32> {
+  fn getMengerSpongeF32(point: vec3<f32>, scale: f32, carve: f32, phaseShift: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32) -> vec2<f32> {
     let safeScale = max(1.0, scale);
+    let effCarve = clamp(carve, 0.0, max(0.5, safeScale - 2.0));
     let z = point;
     let zoomScale = exp2(log2Zoom);
     var d = (max(abs(z.x), max(abs(z.y), abs(z.z))) - 1.0) * zoomScale;
@@ -953,13 +1043,13 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
       if (i > n || (i == n && sf < 1e-5)) { break; }
       if (s > 1e17) { break; }
 
-      let a = safeScale * abs(fract((z * s + 1.0) * 0.5) * 2.0 - 1.0) - 1.0;
+      let a = safeScale * abs(fract((z * s + 1.0) * 0.5 + phaseShift) * 2.0 - 1.0) - 1.0;
       s = s * safeScale;
 
       let da = max(a.x, a.y);
       let db = max(a.y, a.z);
       let dc = max(a.z, a.x);
-      let c = ((1.0 - min(da, min(db, dc))) / s) * zoomScale;
+      let c = ((effCarve - min(da, min(db, dc))) / s) * zoomScale;
 
       var coneFade = 1.0;
       var coneRatio = 0.0;
@@ -983,10 +1073,13 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
 
   fn getJuliaF32(point: vec3<f32>, constant: vec3<f32>, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32) -> vec2<f32> {
     var z = point;
+    var zx2 = z.x * z.x;
+    var zy2 = z.y * z.y;
+    var zz2 = z.z * z.z;
+    var r2 = zx2 + zy2 + zz2;
     var derivative: f32 = 1.0;
     var derivLog2: f32 = 0.0;
-    var orbitTrap = dot(z, z);
-    var radius = length(z);
+    var orbitTrap = r2;
 
     let n = i32(floor(iterFloat));
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
@@ -998,14 +1091,14 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
     var blendW = sf;
 
     for (var i: i32 = 0; i < 256; i = i + 1) {
-      if (radius > 4.0) { break; }
-      if (coneWorld > 0.0 && i >= 2) {
+      if (r2 > 16.0) { break; }
+      if (coneWorld > 0.0 && i >= 2 && r2 > 4.0) {
         let derivWorld = derivative * exp2(derivLog2 - log2Zoom);
         if (derivWorld * coneWorld > kEscape) { break; }
       }
       if (i == n) {
         if (sf < 1e-5) { break; }
-        dPrev = juliaFinalDist(radius, 0.0, derivative, derivLog2, pLen, log2Zoom);
+        dPrev = juliaFinalDist(sqrt(r2), 0.0, derivative, derivLog2, pLen, log2Zoom);
         trapPrev = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
         hasBlend = true;
         blendW = sf;
@@ -1016,19 +1109,23 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
         derivLog2 = derivLog2 + 60.0;
       }
 
-      derivative = max(1e-20, 2.0 * radius * derivative);
+      derivative = max(1e-20, 2.0 * sqrt(r2) * derivative);
+      let twoZx = 2.0 * z.x;
       z = vec3<f32>(
-        z.x * z.x - z.y * z.y - z.z * z.z,
-        2.0 * z.x * z.y,
-        2.0 * z.x * z.z
+        zx2 - zy2 - zz2,
+        twoZx * z.y,
+        twoZx * z.z
       ) + constant;
 
-      orbitTrap = min(orbitTrap, dot(z, z));
-      radius = length(z);
+      zx2 = z.x * z.x;
+      zy2 = z.y * z.y;
+      zz2 = z.z * z.z;
+      r2 = zx2 + zy2 + zz2;
+      orbitTrap = min(orbitTrap, r2);
       if (i == n) { break; }
     }
 
-    let dCurr = juliaFinalDist(radius, 0.0, derivative, derivLog2, pLen, log2Zoom);
+    let dCurr = juliaFinalDist(sqrt(r2), 0.0, derivative, derivLog2, pLen, log2Zoom);
     let trapCurr = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
     if (hasBlend) {
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
@@ -1036,8 +1133,14 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
     return vec2<f32>(dCurr, trapCurr);
   }
 
-  fn getSierpinskiF32(point: vec3<f32>, scale: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32) -> vec2<f32> {
+  fn getSierpinskiF32(point: vec3<f32>, scale: f32, twist: f32, apexStretch: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32) -> vec2<f32> {
     let safeScale = max(1.0, scale);
+    let hasRot = abs(twist) > 1e-6;
+    let cA = cos(twist);
+    let sA = sin(twist) * 0.57735027;
+    let kD = (1.0 - cA) * 0.33333334;
+    let offXY = safeScale - 1.0;
+    let offZ = offXY * clamp(apexStretch, 0.5, 1.5);
     var z = point;
     var folds: f32 = 0.0;
     var scaleFactor: f32 = 1.0;
@@ -1069,7 +1172,16 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
       if (z.x + z.z < 0.0) { z = vec3<f32>(-z.z, z.y, -z.x); folds = folds + 1.0; }
       if (z.y + z.z < 0.0) { z = vec3<f32>(z.x, -z.z, -z.y); folds = folds + 1.0; }
 
-      z = z * safeScale - vec3<f32>(1.0) * (safeScale - 1.0);
+      if (hasRot) {
+        let dS = (z.x + z.y + z.z) * kD;
+        z = vec3<f32>(
+          z.x * cA + (z.z - z.y) * sA + dS,
+          z.y * cA + (z.x - z.z) * sA + dS,
+          z.z * cA + (z.y - z.x) * sA + dS
+        );
+      }
+
+      z = z * safeScale - vec3<f32>(offXY, offXY, offZ);
       if (scaleFactor > 1e18) {
         scaleFactor = scaleFactor * POW2_NEG60;
         scaleLog2 = scaleLog2 + 60.0;
@@ -1115,6 +1227,7 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
 
     var hasBlend = false;
+    var didIter = false;
     var blendW = sf;
     var prevZ = z;
     var prevScale = scaleFactor;
@@ -1124,6 +1237,7 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
     for (var i: i32 = 0; i < 256; i = i + 1) {
       if (dot(z, z) > 1e4) { break; }
       if (i == n && sf < 1e-5) { break; }
+      didIter = true;
 
       prevZ = z;
       prevScale = scaleFactor;
@@ -1176,7 +1290,8 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
       }
     }
 
-    let dCurr = length(z) / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
+    let lenD = length(z) / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
+    let dCurr = select(max(0.0, lenD - 20.0 * exp2(log2Zoom)), lenD, didIter);
     let trapCurr = clamp(sqrt(orbitTrap) * 2.0, 0.0, 1.0);
     if (hasBlend) {
       let dPrev = length(prevZ) / max(1e-30, prevScale) * exp2(log2Zoom - prevScaleLog2);
@@ -1186,8 +1301,14 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
     return vec2<f32>(dCurr, trapCurr);
   }
 
-  fn getApollonianF32(point: vec3<f32>, scale: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32) -> vec2<f32> {
+  fn getApollonianF32(point: vec3<f32>, scale: f32, twist: f32, cellShift: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32) -> vec2<f32> {
     let safeScale = max(0.05, abs(scale));
+    let hasTwist = abs(twist) > 1e-6;
+    let hasShift = abs(cellShift) > 1e-6;
+    let canPeriod2 = !hasTwist && !hasShift;
+    let cT = cos(twist);
+    let sT = sin(twist);
+    let hSh = 0.5 + 0.5 * cellShift;
     var z = point;
     var scaleFactor: f32 = 1.0;
     var scaleLog2: f32 = 0.0;
@@ -1212,10 +1333,17 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
       prevScaleLog2 = scaleLog2;
       prevTrap = orbitTrap;
 
-      z = -1.0 + 2.0 * fract(0.5 * z + 0.5);
+      z = -1.0 + 2.0 * fract(0.5 * z + vec3<f32>(hSh, 0.5, hSh));
+      let maxFolded = max(abs(z.x), max(abs(z.y), abs(z.z)));
       let r2 = max(1e-30, dot(z, z));
       var k = safeScale / r2;
       z = z * k;
+      if (hasTwist) {
+        let ny = z.y * cT - z.z * sT;
+        let nz = z.y * sT + z.z * cT;
+        z.y = ny;
+        z.z = nz;
+      }
       if (k > 1e15) {
         k = k * POW2_NEG60;
         scaleLog2 = scaleLog2 + 60.0;
@@ -1235,6 +1363,13 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
         hasBlend = true;
         blendW = sf;
         break;
+      }
+      if (canPeriod2 && i < n - 1 && maxFolded < 0.9995) {
+        let maxInv = max(abs(z.x), max(abs(z.y), abs(z.z)));
+        if (maxInv < 0.9995) {
+          orbitTrap = min(orbitTrap, (safeScale * safeScale) / r2);
+          break;
+        }
       }
     }
 
@@ -1267,21 +1402,22 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
   ) -> vec2<f32> {
     var data: vec2<f32> = vec2<f32>(10.0, 0.0);
     let kCone = mix(4.0, 16.0, effectiveSettle);
+    let kConeSierp = mix(10.0, 24.0, effectiveSettle);
     let kConeMbox = mix(32.0, 96.0, effectiveSettle);
     let kEscape = mix(64.0, 256.0, effectiveSettle);
     let pt = originHi + (originLo + deltaFrac);
     if (fractalType == 0) {
-      data = getMandelbulbF32(pt, params.y, iterFloat, log2Zoom, coneWorld, kEscape);
+      data = getMandelbulbF32(pt, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kEscape);
     } else if (fractalType == 1) {
-      data = getMengerSpongeF32(pt, params.y, iterFloat, log2Zoom, coneWorld, kCone);
+      data = getMengerSpongeF32(pt, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kCone);
     } else if (fractalType == 2) {
-      data = getJuliaF32(pt, vec3<f32>(params.z, params.w, 0.1), iterFloat, log2Zoom, coneWorld, kEscape);
+      data = getJuliaF32(pt, vec3<f32>(params.z, params.w, params.y), iterFloat, log2Zoom, coneWorld, kEscape);
     } else if (fractalType == 3) {
-      data = getSierpinskiF32(pt, params.y, iterFloat, log2Zoom, coneWorld, kCone);
+      data = getSierpinskiF32(pt, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeSierp);
     } else if (fractalType == 4) {
       data = getMandelboxF32(pt, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeMbox);
     } else if (fractalType == 5) {
-      data = getApollonianF32(pt, params.y, iterFloat, log2Zoom, coneWorld, kCone);
+      data = getApollonianF32(pt, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kCone);
     }
 
     if (slicerEnabled > 0.5) {
@@ -1298,13 +1434,26 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
 const WGSL_DF64_KERNELS = `
   // --- Regime 1: Deep-Zoom df64 / 72-bit tf Distance Estimators ---
 
-  fn getMandelbulbDf64(pt: df3, power: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32, g: f32) -> vec2<f32> {
+  fn getMandelbulbDf64(pt: df3, power: f32, tilt: f32, morph: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32, g: f32) -> vec2<f32> {
     let safePower = clamp(power, 1.0, 24.0);
+    let safeMorph = clamp(morph, -1.0, 1.0);
+    let absMorph = abs(safeMorph);
+    let cMix = 1.0 - absMorph;
+    let hasMorph = absMorph > 1e-6;
+    var cDf = pt;
+    if (hasMorph) {
+      let ptScaled = df3MulF32(pt, cMix, g);
+      let jx = dfTwoProd(0.4375, safeMorph, g);
+      let jy = dfTwoProd(-0.3125, safeMorph, g);
+      let jz = dfTwoProd(0.25, safeMorph, g);
+      let jVec = df3(vec3<f32>(jx.x, jy.x, jz.x), vec3<f32>(jx.y, jy.y, jz.y));
+      cDf = df3Add(ptScaled, jVec, g);
+    }
     var z = pt;
     var derivative: f32 = 1.0;
-    var derivBias: f32 = 1.0;
+    var derivBias: f32 = cMix;
     var derivLog2: f32 = 0.0;
-    var r2Df = df3Dot(z, z, g);
+    var r2Df = df3DotSelf(z, g);
     var rDf = dfSqrt(r2Df, g);
     var radius = rDf.x;
     var orbitTrap: f32 = r2Df.x;
@@ -1314,6 +1463,14 @@ const WGSL_DF64_KERNELS = `
     let pLen = length(pt.hi);
     let isIntPow = abs(safePower - round(safePower)) < 1e-5 && safePower >= 1.0 && safePower <= 24.0;
     let intPow = i32(round(safePower));
+    let hasTilt = abs(tilt) > 1e-6;
+    var cTDf = vec2<f32>(1.0, 0.0);
+    var sTDf = vec2<f32>(0.0, 0.0);
+    if (hasTilt) {
+      let sc = dfSinCos(vec2<f32>(tilt, 0.0), g);
+      sTDf = vec2<f32>(sc.x, sc.y);
+      cTDf = vec2<f32>(sc.z, sc.w);
+    }
 
     var hasBlend = false;
     var dPrev = 0.0;
@@ -1322,7 +1479,7 @@ const WGSL_DF64_KERNELS = `
 
     for (var i: i32 = 0; i < 256; i = i + 1) {
       if (radius > 4.0) { break; }
-      if (coneWorld > 0.0 && i >= 2) {
+      if (coneWorld > 0.0 && i >= 2 && radius > 2.0) {
         let derivWorld = derivative * exp2(derivLog2 - log2Zoom);
         if (derivWorld * coneWorld > kEscape) { break; }
       }
@@ -1341,10 +1498,10 @@ const WGSL_DF64_KERNELS = `
       }
 
       if (rDf.x < 1e-18) {
-        derivative = select(derivBias, derivative + derivBias, abs(safePower - 1.0) < 1e-4);
-        z = pt;
+        derivative = max(1e-20, select(derivBias, derivative + derivBias, abs(safePower - 1.0) < 1e-4));
+        z = cDf;
       } else {
-        derivative = pow(max(1e-10, radius), safePower - 1.0) * safePower * derivative + derivBias;
+        derivative = max(1e-20, pow(radius, safePower - 1.0) * safePower * derivative + derivBias);
         let zx = vec2<f32>(z.hi.x, z.lo.x);
         let zy = vec2<f32>(z.hi.y, z.lo.y);
         let zz = vec2<f32>(z.hi.z, z.lo.z);
@@ -1356,36 +1513,49 @@ const WGSL_DF64_KERNELS = `
           rho = dfMul(rho2, invRho, g);
         }
 
+        var nx = vec2<f32>(0.0, 0.0);
+        var ny = vec2<f32>(0.0, 0.0);
+        var nz = vec2<f32>(0.0, 0.0);
         if (isIntPow) {
           let thetaPow = dfComplexPowInt(zz, rho, intPow, g);
+          let zrCos = vec2<f32>(thetaPow.x, thetaPow.y);
+          let zrSin = vec2<f32>(thetaPow.z, thetaPow.w);
           var phiPow = vec4<f32>(1.0, 0.0, 0.0, 0.0);
           if (rho.x >= 1e-18) {
             let cPhi = dfMul(zx, invRho, g);
             let sPhi = dfMul(zy, invRho, g);
             phiPow = dfComplexPowInt(cPhi, sPhi, intPow, g);
           }
-          let zrSin = vec2<f32>(thetaPow.z, thetaPow.w);
-          let nx = dfMul(zrSin, vec2<f32>(phiPow.x, phiPow.y), g);
-          let ny = dfMul(zrSin, vec2<f32>(phiPow.z, phiPow.w), g);
-          let zTerm = df3(vec3<f32>(nx.x, ny.x, thetaPow.x), vec3<f32>(nx.y, ny.y, thetaPow.y));
-          z = df3Add(zTerm, pt, g);
+          let pCos = vec2<f32>(phiPow.x, phiPow.y);
+          let pSin = vec2<f32>(phiPow.z, phiPow.w);
+          nx = dfMul(zrSin, pCos, g);
+          ny = dfMul(zrSin, pSin, g);
+          nz = zrCos;
         } else {
           let lnR = dfLog(rDf, g);
           let rPowN = dfExp(dfMulF32(lnR, safePower, g), g);
           let theta = dfAtan2(rho, zz, g);
           let phi = dfAtan2(zy, zx, g);
-          let scTheta = dfSinCos(dfMulF32(theta, safePower, g), g);
-          let scPhi = dfSinCos(dfMulF32(phi, safePower, g), g);
+          let thP = dfMulF32(theta, safePower, g);
+          let phP = dfMulF32(phi, safePower, g);
+          let scTheta = dfSinCos(thP, g);
+          let scPhi = dfSinCos(phP, g);
           let zrSin = dfMul(rPowN, vec2<f32>(scTheta.x, scTheta.y), g);
-          let nx = dfMul(zrSin, vec2<f32>(scPhi.z, scPhi.w), g);
-          let ny = dfMul(zrSin, vec2<f32>(scPhi.x, scPhi.y), g);
-          let nz = dfMul(rPowN, vec2<f32>(scTheta.z, scTheta.w), g);
-          let zTerm = df3(vec3<f32>(nx.x, ny.x, nz.x), vec3<f32>(nx.y, ny.y, nz.y));
-          z = df3Add(zTerm, pt, g);
+          nx = dfMul(zrSin, vec2<f32>(scPhi.z, scPhi.w), g);
+          ny = dfMul(zrSin, vec2<f32>(scPhi.x, scPhi.y), g);
+          nz = dfMul(rPowN, vec2<f32>(scTheta.z, scTheta.w), g);
         }
+        if (hasTilt) {
+          let rY = dfSub(dfMul(ny, cTDf, g), dfMul(nz, sTDf, g), g);
+          let rZ = dfAdd(dfMul(ny, sTDf, g), dfMul(nz, cTDf, g), g);
+          ny = rY;
+          nz = rZ;
+        }
+        let zTerm = df3(vec3<f32>(nx.x, ny.x, nz.x), vec3<f32>(nx.y, ny.y, nz.y));
+        z = df3Add(zTerm, cDf, g);
       }
 
-      r2Df = df3Dot(z, z, g);
+      r2Df = df3DotSelf(z, g);
       rDf = dfSqrt(r2Df, g);
       radius = rDf.x;
       orbitTrap = min(orbitTrap, r2Df.x);
@@ -1406,6 +1576,8 @@ const WGSL_DF64_KERNELS = `
     originSub: vec3<f32>,
     deltaFrac: vec3<f32>,
     scale: f32,
+    carve: f32,
+    phaseShift: f32,
     iterFloat: f32,
     log2Zoom: f32,
     coneWorld: f32,
@@ -1429,6 +1601,8 @@ const WGSL_DF64_KERNELS = `
     var orbitTrap: f32 = 1.0;
 
     let safeScale = max(1.0, scale);
+    let effCarve = clamp(carve, 0.0, max(0.5, safeScale - 2.0));
+    let basePhase = 0.5 + phaseShift;
     let n = i32(floor(iterFloat));
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
 
@@ -1436,15 +1610,15 @@ const WGSL_DF64_KERNELS = `
       if (i > n || (i == n && sf < 1e-5)) { break; }
       if (sTf.x > 1e17) { break; }
 
-      let fx = tfMengerFoldCoord(zx, sTf, safeScale, g);
-      let fy = tfMengerFoldCoord(zy, sTf, safeScale, g);
-      let fz = tfMengerFoldCoord(zz, sTf, safeScale, g);
+      let fx = tfMengerFoldCoord(zx, sTf, safeScale, basePhase, g);
+      let fy = tfMengerFoldCoord(zy, sTf, safeScale, basePhase, g);
+      let fz = tfMengerFoldCoord(zz, sTf, safeScale, basePhase, g);
       sTf = tfMulF32(sTf, safeScale, g);
 
       let da = max(fx, fy);
       let db = max(fy, fz);
       let dc = max(fz, fx);
-      let c = ((1.0 - min(da, min(db, dc))) / sTf.x) * zoomScale;
+      let c = ((effCarve - min(da, min(db, dc))) / sTf.x) * zoomScale;
 
       var coneFade = 1.0;
       var coneRatio = 0.0;
@@ -1467,13 +1641,16 @@ const WGSL_DF64_KERNELS = `
   }
 
   fn getJuliaDf64(pt: df3, constant: vec3<f32>, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32, g: f32) -> vec2<f32> {
-    var z = pt;
+    var zx = vec2<f32>(pt.hi.x, pt.lo.x);
+    var zy = vec2<f32>(pt.hi.y, pt.lo.y);
+    var zz = vec2<f32>(pt.hi.z, pt.lo.z);
+    var zx2 = dfSqr(zx, g);
+    var zy2 = dfSqr(zy, g);
+    var zz2 = dfSqr(zz, g);
     var derivative: f32 = 1.0;
     var derivLog2: f32 = 0.0;
-    var r2Df = df3Dot(z, z, g);
-    var rDf = dfSqrt(r2Df, g);
-    var radius = rDf.x;
-    var orbitTrap: f32 = r2Df.x;
+    var r2Approx = max(0.0, (zx2.x + zy2.x) + zz2.x);
+    var orbitTrap: f32 = r2Approx;
 
     let n = i32(floor(iterFloat));
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
@@ -1485,14 +1662,15 @@ const WGSL_DF64_KERNELS = `
     var blendW = sf;
 
     for (var i: i32 = 0; i < 256; i = i + 1) {
-      if (radius > 4.0) { break; }
-      if (coneWorld > 0.0 && i >= 2) {
+      if (r2Approx > 16.0) { break; }
+      if (coneWorld > 0.0 && i >= 2 && r2Approx > 4.0) {
         let derivWorld = derivative * exp2(derivLog2 - log2Zoom);
         if (derivWorld * coneWorld > kEscape) { break; }
       }
       if (i == n) {
         if (sf < 1e-5) { break; }
-        dPrev = juliaFinalDist(radius, rDf.y, derivative, derivLog2, pLen, log2Zoom);
+        let prevRDf = dfSqrt(dfAdd(dfAdd(zx2, zy2, g), zz2, g), g);
+        dPrev = juliaFinalDist(prevRDf.x, prevRDf.y, derivative, derivLog2, pLen, log2Zoom);
         trapPrev = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
         hasBlend = true;
         blendW = sf;
@@ -1503,23 +1681,24 @@ const WGSL_DF64_KERNELS = `
         derivLog2 = derivLog2 + 60.0;
       }
 
-      derivative = max(1e-20, 2.0 * radius * derivative);
-      let zx = vec2<f32>(z.hi.x, z.lo.x);
-      let zy = vec2<f32>(z.hi.y, z.lo.y);
-      let zz = vec2<f32>(z.hi.z, z.lo.z);
-      let nx = dfAddF32(dfSub(dfSub(dfSqr(zx, g), dfSqr(zy, g), g), dfSqr(zz, g), g), constant.x, g);
-      let ny = dfAddF32(dfMulF32(dfMul(zx, zy, g), 2.0, g), constant.y, g);
-      let nz = dfAddF32(dfMulF32(dfMul(zx, zz, g), 2.0, g), constant.z, g);
-      z = df3(vec3<f32>(nx.x, ny.x, nz.x), vec3<f32>(nx.y, ny.y, nz.y));
+      derivative = max(1e-20, 2.0 * sqrt(r2Approx) * derivative);
+      let nx = dfAddF32(dfSub(dfSub(zx2, zy2, g), zz2, g), constant.x, g);
+      let ny = dfAddF32(dfMul(zx, zy, g) * 2.0, constant.y, g);
+      let nz = dfAddF32(dfMul(zx, zz, g) * 2.0, constant.z, g);
+      zx = nx;
+      zy = ny;
+      zz = nz;
+      zx2 = dfSqr(zx, g);
+      zy2 = dfSqr(zy, g);
+      zz2 = dfSqr(zz, g);
 
-      r2Df = df3Dot(z, z, g);
-      rDf = dfSqrt(r2Df, g);
-      radius = rDf.x;
-      orbitTrap = min(orbitTrap, r2Df.x);
+      r2Approx = max(0.0, (zx2.x + zy2.x) + zz2.x);
+      orbitTrap = min(orbitTrap, r2Approx);
       if (i == n) { break; }
     }
 
-    let dCurr = juliaFinalDist(radius, rDf.y, derivative, derivLog2, pLen, log2Zoom);
+    let rDf = dfSqrt(dfAdd(dfAdd(zx2, zy2, g), zz2, g), g);
+    let dCurr = juliaFinalDist(rDf.x, rDf.y, derivative, derivLog2, pLen, log2Zoom);
     let trapCurr = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
     if (hasBlend) {
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
@@ -1527,12 +1706,23 @@ const WGSL_DF64_KERNELS = `
     return vec2<f32>(dCurr, trapCurr);
   }
 
-  fn getSierpinskiDf64(pt: df3, scale: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32, g: f32) -> vec2<f32> {
+  fn getSierpinskiDf64(pt: df3, scale: f32, twist: f32, apexStretch: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32, g: f32) -> vec2<f32> {
     let safeScale = max(1.0, scale);
     var zx = vec2<f32>(pt.hi.x, pt.lo.x);
     var zy = vec2<f32>(pt.hi.y, pt.lo.y);
     var zz = vec2<f32>(pt.hi.z, pt.lo.z);
     let scaleM1 = dfTwoSum(safeScale, -1.0, g);
+    let offZ = dfMulF32(scaleM1, clamp(apexStretch, 0.5, 1.5), g);
+    let hasRot = abs(twist) > 1e-6;
+    var cA = vec2<f32>(1.0, 0.0);
+    var sA = vec2<f32>(0.0, 0.0);
+    var kD = vec2<f32>(0.0, 0.0);
+    if (hasRot) {
+      let sc = dfSinCos(vec2<f32>(twist, 0.0), g);
+      cA = vec2<f32>(sc.z, sc.w);
+      sA = dfMul(vec2<f32>(sc.x, sc.y), vec2<f32>(0.5773502588272095, 1.0362416702491828e-8), g);
+      kD = dfMul(dfSub(vec2<f32>(1.0, 0.0), cA, g), vec2<f32>(0.3333333432674408, -9.934107758624577e-9), g);
+    }
     var folds: f32 = 0.0;
     var scaleFactor: f32 = 1.0;
     var scaleLog2: f32 = 0.0;
@@ -1586,9 +1776,19 @@ const WGSL_DF64_KERNELS = `
         folds = folds + 1.0;
       }
 
+      if (hasRot) {
+        let dS = dfMul(dfAdd(dfAdd(zx, zy, g), zz, g), kD, g);
+        let nx = dfAdd(dfAdd(dfMul(zx, cA, g), dfMul(dfSub(zz, zy, g), sA, g), g), dS, g);
+        let ny = dfAdd(dfAdd(dfMul(zy, cA, g), dfMul(dfSub(zx, zz, g), sA, g), g), dS, g);
+        let nz = dfAdd(dfAdd(dfMul(zz, cA, g), dfMul(dfSub(zy, zx, g), sA, g), g), dS, g);
+        zx = nx;
+        zy = ny;
+        zz = nz;
+      }
+
       zx = dfSub(dfMulF32(zx, safeScale, g), scaleM1, g);
       zy = dfSub(dfMulF32(zy, safeScale, g), scaleM1, g);
-      zz = dfSub(dfMulF32(zz, safeScale, g), scaleM1, g);
+      zz = dfSub(dfMulF32(zz, safeScale, g), offZ, g);
       if (scaleFactor > 1e18) {
         scaleFactor = scaleFactor * POW2_NEG60;
         scaleLog2 = scaleLog2 + 60.0;
@@ -1639,9 +1839,9 @@ const WGSL_DF64_KERNELS = `
     var scaleLog2: f32 = 0.0;
     var orbitTrap: f32 = 1e10;
 
-    let minR2Raw = dfTwoProd(minRadius, minRadius, g);
+    let minR2Raw = dfTwoSqr(minRadius, g);
     let minR2 = select(minR2Raw, vec2<f32>(1e-12, 0.0), minR2Raw.x < 1e-12);
-    let fixR2Raw = dfTwoProd(fixedRadius, fixedRadius, g);
+    let fixR2Raw = dfTwoSqr(fixedRadius, g);
     let fixR2 = select(fixR2Raw, minR2, fixR2Raw.x < minR2.x || (fixR2Raw.x == minR2.x && fixR2Raw.y < minR2.y));
     let fixOverMin = dfDiv(fixR2, minR2, g);
 
@@ -1649,6 +1849,7 @@ const WGSL_DF64_KERNELS = `
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
 
     var hasBlend = false;
+    var didIter = false;
     var blendW = sf;
     var prevZ = z;
     var prevScale = scaleFactor;
@@ -1658,6 +1859,7 @@ const WGSL_DF64_KERNELS = `
     for (var i: i32 = 0; i < 256; i = i + 1) {
       if (dot(z.hi, z.hi) > 1e4) { break; }
       if (i == n && sf < 1e-5) { break; }
+      didIter = true;
 
       prevZ = z;
       prevScale = scaleFactor;
@@ -1669,7 +1871,7 @@ const WGSL_DF64_KERNELS = `
       let bz = dfBoxFold1(vec2<f32>(z.hi.z, z.lo.z), g);
       z = df3(vec3<f32>(bx.x, by.x, bz.x), vec3<f32>(bx.y, by.y, bz.y));
 
-      let r2 = df3Dot(z, z, g);
+      let r2 = df3DotSelf(z, g);
       let ltMin = r2.x < minR2.x || (r2.x == minR2.x && r2.y < minR2.y);
       let ltFix = r2.x < fixR2.x || (r2.x == fixR2.x && r2.y < fixR2.y);
       if (ltMin) {
@@ -1717,7 +1919,8 @@ const WGSL_DF64_KERNELS = `
     }
 
     let zLen = df3Length(z, g);
-    let dCurr = (zLen.x + zLen.y) / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
+    let lenD = (zLen.x + zLen.y) / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
+    let dCurr = select(max(0.0, lenD - 20.0 * exp2(log2Zoom)), lenD, didIter);
     let trapCurr = clamp(sqrt(orbitTrap) * 2.0, 0.0, 1.0);
     if (hasBlend) {
       let pLen = df3Length(prevZ, g);
@@ -1728,8 +1931,19 @@ const WGSL_DF64_KERNELS = `
     return vec2<f32>(dCurr, trapCurr);
   }
 
-  fn getApollonianDf64(pt: df3, scale: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32, g: f32) -> vec2<f32> {
+  fn getApollonianDf64(pt: df3, scale: f32, twist: f32, cellShift: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32, g: f32) -> vec2<f32> {
     let safeScale = max(0.05, abs(scale));
+    let hasTwist = abs(twist) > 1e-6;
+    let hasShift = abs(cellShift) > 1e-6;
+    let canPeriod2 = !hasTwist && !hasShift;
+    var cTDf = vec2<f32>(1.0, 0.0);
+    var sTDf = vec2<f32>(0.0, 0.0);
+    if (hasTwist) {
+      let sc = dfSinCos(vec2<f32>(twist, 0.0), g);
+      sTDf = vec2<f32>(sc.x, sc.y);
+      cTDf = vec2<f32>(sc.z, sc.w);
+    }
+    let hSh = 0.5 + 0.5 * cellShift;
     var z = pt;
     var scaleFactor: f32 = 1.0;
     var scaleLog2: f32 = 0.0;
@@ -1754,15 +1968,29 @@ const WGSL_DF64_KERNELS = `
       prevScaleLog2 = scaleLog2;
       prevTrap = orbitTrap;
 
-      let fx = dfAddF32(dfMulF32(dfFract(dfAddF32(dfMulF32(vec2<f32>(z.hi.x, z.lo.x), 0.5, g), 0.5, g), g), 2.0, g), -1.0, g);
-      let fy = dfAddF32(dfMulF32(dfFract(dfAddF32(dfMulF32(vec2<f32>(z.hi.y, z.lo.y), 0.5, g), 0.5, g), g), 2.0, g), -1.0, g);
-      let fz = dfAddF32(dfMulF32(dfFract(dfAddF32(dfMulF32(vec2<f32>(z.hi.z, z.lo.z), 0.5, g), 0.5, g), g), 2.0, g), -1.0, g);
+      let ux = dfFract(dfAddF32(vec2<f32>(z.hi.x, z.lo.x) * 0.5, hSh, g), g);
+      let uy = dfFract(dfAddF32(vec2<f32>(z.hi.y, z.lo.y) * 0.5, 0.5, g), g);
+      let uz = dfFract(dfAddF32(vec2<f32>(z.hi.z, z.lo.z) * 0.5, hSh, g), g);
+      let fx = dfAddF32(ux * 2.0, -1.0, g);
+      let fy = dfAddF32(uy * 2.0, -1.0, g);
+      let fz = dfAddF32(uz * 2.0, -1.0, g);
       z = df3(vec3<f32>(fx.x, fy.x, fz.x), vec3<f32>(fx.y, fy.y, fz.y));
+      let maxFolded = max(abs(z.hi.x), max(abs(z.hi.y), abs(z.hi.z)));
 
-      let r2 = df3Dot(z, z, g);
+      let r2 = df3DotSelf(z, g);
       let safeR2 = select(r2, vec2<f32>(1e-30, 0.0), r2.x < 1e-30);
       let kDf = dfDiv(vec2<f32>(safeScale, 0.0), safeR2, g);
       z = df3MulDf(z, kDf, g);
+      if (hasTwist) {
+        let zy = vec2<f32>(z.hi.y, z.lo.y);
+        let zz = vec2<f32>(z.hi.z, z.lo.z);
+        let ny = dfSub(dfMul(zy, cTDf, g), dfMul(zz, sTDf, g), g);
+        let nz = dfAdd(dfMul(zy, sTDf, g), dfMul(zz, cTDf, g), g);
+        z.hi.y = ny.x;
+        z.lo.y = ny.y;
+        z.hi.z = nz.x;
+        z.lo.z = nz.y;
+      }
 
       var kVal = kDf.x + kDf.y;
       if (kVal > 1e15) {
@@ -1784,6 +2012,13 @@ const WGSL_DF64_KERNELS = `
         hasBlend = true;
         blendW = sf;
         break;
+      }
+      if (canPeriod2 && i < n - 1 && maxFolded < 0.9995) {
+        let maxInv = max(abs(z.hi.x), max(abs(z.hi.y), abs(z.hi.z)));
+        if (maxInv < 0.9995) {
+          orbitTrap = min(orbitTrap, (safeScale * safeScale) / max(1e-30, r2.x));
+          break;
+        }
       }
     }
 
@@ -1820,21 +2055,22 @@ const WGSL_GET_FRACTAL_DATA_DF64 = `
   ) -> vec2<f32> {
     var data: vec2<f32> = vec2<f32>(10.0, 0.0);
     let kConeDf = mix(3.0, 8.0, effectiveSettle);
+    let kConeSierpDf = mix(10.0, 24.0, effectiveSettle);
     let kConeMbox = mix(24.0, 48.0, effectiveSettle);
     let kEscapeDf = mix(24.0, 96.0, effectiveSettle);
     let ptDf = makePointDf(originHi, originLo, originSub, deltaFrac, zeroGuard);
     if (fractalType == 0) {
-      data = getMandelbulbDf64(ptDf, params.y, iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroGuard);
+      data = getMandelbulbDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroGuard);
     } else if (fractalType == 1) {
-      data = getMengerSpongeTf(originHi, originLo, originSub, deltaFrac, params.y, iterFloat, log2Zoom, coneWorld, kConeDf, zeroGuard);
+      data = getMengerSpongeTf(originHi, originLo, originSub, deltaFrac, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroGuard);
     } else if (fractalType == 2) {
-      data = getJuliaDf64(ptDf, vec3<f32>(params.z, params.w, 0.1), iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroGuard);
+      data = getJuliaDf64(ptDf, vec3<f32>(params.z, params.w, params.y), iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroGuard);
     } else if (fractalType == 3) {
-      data = getSierpinskiDf64(ptDf, params.y, iterFloat, log2Zoom, coneWorld, kConeDf, zeroGuard);
+      data = getSierpinskiDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeSierpDf, zeroGuard);
     } else if (fractalType == 4) {
       data = getMandelboxDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeMbox, zeroGuard);
     } else if (fractalType == 5) {
-      data = getApollonianDf64(ptDf, params.y, iterFloat, log2Zoom, coneWorld, kConeDf, zeroGuard);
+      data = getApollonianDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroGuard);
     }
 
     if (slicerEnabled > 0.5) {

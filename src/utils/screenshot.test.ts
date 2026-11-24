@@ -170,8 +170,9 @@ describe('takeWallpaperScreenshot', () => {
     const rendererInstance = mockState.rendererInstance;
     expect(rendererInstance.outputColorSpace).toBe(THREE.SRGBColorSpace);
     expect(rendererInstance.toneMapping).toBe(THREE.ACESFilmicToneMapping);
-    // 2560x1440 => 10 strips per sample, paced every 5 strips = 2 syncs/sample * 4 samples + 1 blit = 9
-    expect(mockState.onSubmittedWorkDone).toHaveBeenCalledTimes(9);
+    // 2560x1440 => 10 strips per sample, paced every 5 strips = 2 syncs/sample * 4 samples = 8
+    // (final blit captures synchronously via ctx.drawImage with zero intervening async wait)
+    expect(mockState.onSubmittedWorkDone).toHaveBeenCalledTimes(8);
     expect(mockState.callOrder.indexOf('rt.dispose')).toBeLessThan(
       mockState.callOrder.indexOf('renderer.dispose'),
     );
@@ -232,8 +233,8 @@ describe('takeWallpaperScreenshot', () => {
     // 3840x2160 (~8.29M px) -> 21 horizontal strips * 4 samples + 1 blit = 85 render calls
     expect(mockState.rendererInstance.setScissorTest).toHaveBeenCalledWith(true);
     expect(mockState.rendererInstance.render.mock.calls.length).toBeGreaterThan(80);
-    // 21 strips paced every 5 strips => 5 syncs/sample * 4 + 1 blit = 21
-    expect(mockState.onSubmittedWorkDone).toHaveBeenCalledTimes(21);
+    // 21 strips paced every 5 strips => 5 syncs/sample * 4 = 20 (final blit captures synchronously)
+    expect(mockState.onSubmittedWorkDone).toHaveBeenCalledTimes(20);
   });
 
   it('disposes renderer when init rejects before allocations', async () => {
@@ -340,5 +341,93 @@ describe('takeWallpaperScreenshot', () => {
     expect(disposeFn).not.toHaveBeenCalled();
     expect(animDispose).toHaveBeenCalledTimes(1);
     expect(backendDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('captures ctx.drawImage synchronously after final blit without awaiting onSubmittedWorkDone and rejects non-finite cameraPosition into legacy fallback', async () => {
+    const events: string[] = [];
+    const drawImage = vi.fn(() => events.push('drawImage'));
+    mockState.onSubmittedWorkDone.mockImplementation(async () => {
+      events.push('onSubmittedWorkDone');
+    });
+
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          toBlob: vi.fn((cb) => cb(new Blob(['mock_content'], { type: 'image/jpeg' }))),
+          getContext: vi.fn().mockReturnValue({
+            imageSmoothingEnabled: false,
+            imageSmoothingQuality: 'low',
+            drawImage,
+          }),
+        } as any;
+      }
+      if (tag === 'a') {
+        return { href: '', download: '', click: vi.fn() } as any;
+      }
+      return document.createElement(tag);
+    });
+
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      const renderObject = {
+        outputColorSpace: '',
+        toneMapping: 0,
+        autoClear: true,
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        setRenderTarget: vi.fn(),
+        setScissorTest: vi.fn(),
+        initRenderTarget: vi.fn(),
+        render: vi.fn(() => events.push('render')),
+        dispose: vi.fn(() => mockState.callOrder.push('renderer.dispose')),
+        init: vi.fn().mockResolvedValue(undefined),
+        backend: {
+          device: {
+            queue: {
+              onSubmittedWorkDone: mockState.onSubmittedWorkDone,
+            },
+          },
+        },
+      };
+      mockState.rendererInstance = renderObject;
+      return renderObject;
+    });
+
+    const { uniform } = await import('three/tsl');
+    (uniform as any).mockClear();
+
+    await takeWallpaperScreenshot({
+      fractalType: 0,
+      cameraPosition: [Number.NaN, 0, -2.5],
+      focusDist: 2.5,
+      zoom: 1.2,
+      offset: new THREE.Vector3(0, 0, 0),
+      rotation: new THREE.Quaternion(),
+      parameters: { qualityOffset: 0, param1: 8, param2: 0, param3: 0 },
+      slicerEnabled: false,
+      slicerOffset: 0,
+      slicerAxis: 2,
+      adaptiveSettledIterations: 10,
+      settledSteps: 800,
+      interactiveSteps: 120,
+      interactiveEpsilon: 0.0005,
+      settledEpsilon: 0.0001,
+    });
+
+    // Final blit render must be immediately followed by drawImage with zero intervening queue syncs
+    const drawIdx = events.indexOf('drawImage');
+    expect(drawIdx).toBeGreaterThan(0);
+    expect(events[drawIdx - 1]).toBe('render');
+    expect(events.slice(drawIdx)).toEqual(['drawImage']);
+
+    // Non-finite cameraPosition fell back to legacy zoom=1.2 => finite uniformOriginHi/Lo/Sub
+    const vec3Calls = (uniform as any).mock.calls
+      .map((c: any[]) => c[0])
+      .filter((v: any) => v instanceof THREE.Vector3);
+    expect(vec3Calls.length).toBeGreaterThanOrEqual(3);
+    for (const v of vec3Calls) {
+      expect(Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)).toBe(true);
+    }
   });
 });

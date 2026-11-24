@@ -1,8 +1,10 @@
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import * as THREE from 'three';
 import App from './App';
 import FractalCanvas from './components/FractalCanvas';
 import { encodeViewHash } from './utils/viewHistory';
+import { PWA_RELOAD_VIEW_STORAGE_KEY } from './utils/pwa';
 
 // Mock FractalCanvas because it uses WebGL/WebGPU which is not available in jsdom
 vi.mock('./components/FractalCanvas', () => ({
@@ -103,27 +105,43 @@ describe('App Component', () => {
     expect(paramSlider).toHaveValue('10');
   });
 
-  it('updates opacity when a parameter is being dragged', () => {
+  it('updates opacity when a parameter or canvas interaction is active', () => {
     render(<App />);
     // Open settings panel
     fireEvent.click(screen.getByRole('button', { name: /settings/i }));
-    
+
     const paramSlider = screen.getByLabelText(/Power/i);
-    
-    // Start dragging
-    fireEvent.mouseDown(paramSlider);
-    
-    // The settings panel should have full opacity because it's the active param
     const settingsPanel = screen.getByTestId('parameters-panel');
-    expect(settingsPanel).toHaveClass('opacity-100');
-    
-    // The main controls group should have reduced opacity
     const mainControls = screen.getByTestId('main-controls-group');
-    expect(mainControls).toHaveClass('opacity-20');
-    
-    // Stop dragging
+    const topRight = screen.getByTestId('top-right-controls');
+    const scaleReadout = screen.getByTestId('scale-readout');
+
+    // Start dragging slider: chrome dissolves transparently, main controls/readout/top-right fade to 0
+    fireEvent.mouseDown(paramSlider);
+    expect(settingsPanel).toHaveClass('opacity-100');
+    expect(settingsPanel).toHaveClass('bg-transparent');
+    expect(settingsPanel).toHaveClass('border-transparent');
+    expect(mainControls).toHaveClass('opacity-0');
+    expect(topRight).toHaveClass('opacity-0');
+    expect(scaleReadout).toHaveClass('opacity-0');
+
+    // Stop dragging slider
     fireEvent.mouseUp(paramSlider);
     expect(mainControls).toHaveClass('opacity-100');
+    expect(settingsPanel).not.toHaveClass('bg-transparent');
+    expect(topRight).toHaveClass('opacity-100');
+    expect(scaleReadout).toHaveClass('opacity-100');
+
+    // Canvas drag fades UI controls & top-right to 0 while gently ghosting scale-readout to 30%
+    const canvas = screen.getByTestId('fractal-canvas');
+    fireEvent.mouseDown(canvas, { button: 0, clientX: 400, clientY: 300 });
+    expect(screen.getByTestId('ui-controls-overlay')).toHaveClass('opacity-0');
+    expect(topRight).toHaveClass('opacity-0');
+    expect(scaleReadout).toHaveClass('opacity-30');
+    fireEvent.mouseUp(canvas);
+    expect(screen.getByTestId('ui-controls-overlay')).toHaveClass('opacity-100');
+    expect(topRight).toHaveClass('opacity-100');
+    expect(scaleReadout).toHaveClass('opacity-100');
   });
 
   it('verifies default fractal parameters are rendered', () => {
@@ -135,10 +153,50 @@ describe('App Component', () => {
     expect(screen.getByText('8.00')).toBeInTheDocument();
   });
 
-  it('displays the correct interaction instructions', () => {
+  it('keeps permanent instructions compact and opens accessible native Navigation Guide dialog on Help click or ?', async () => {
     render(<App />);
-    expect(screen.getByText(/2-Finger Drag or Shift\+Drag to Pan/i)).toBeInTheDocument();
-    expect(screen.getByText(/Scroll or Pinch to Zoom/i)).toBeInTheDocument();
+    expect(screen.queryByText(/2-Finger Drag or Shift\+Drag to Pan/i)).toBeNull();
+    expect(screen.getByTestId('help-button')).toBeInTheDocument();
+    expect(screen.getByTestId('help-dialog')).not.toHaveAttribute('open');
+
+    // Clicking ? button opens native <dialog> via showModal() with full controls documentation
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('help-button'));
+    });
+    const dialog = screen.getByTestId('help-dialog') as HTMLDialogElement;
+    expect(dialog.open).toBe(true);
+    expect(screen.getByRole('heading', { name: /Navigation Guide/i })).toBeInTheDocument();
+    expect(screen.getByText(/Orbit \/ Rotate/i)).toBeInTheDocument();
+    expect(screen.getByText(/Barrel Roll/i)).toBeInTheDocument();
+    expect(screen.getByText(/Look in Place/i)).toBeInTheDocument();
+
+    // Camera hotkeys ('w', 'q') are suppressed while the modal Help dialog is open
+    const bridge = window.__FRACTAL_DIVER_DEBUG__!;
+    const startZ = bridge.getState().view!.position[2];
+    const startQ = [...bridge.getState().view!.rotation];
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'w' });
+      fireEvent.keyDown(window, { key: 'q' });
+    });
+    expect(bridge.getState().view!.position[2]).toBeCloseTo(startZ, 6);
+    expect(bridge.getState().view!.rotation[2]).toBeCloseTo(startQ[2], 6);
+
+    // Close button inside <form method="dialog"> closes the dialog and resets returnValue
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Close navigation guide/i }));
+    });
+    expect(dialog.open).toBe(false);
+    expect(dialog.returnValue).toBe('');
+
+    // '?' key toggles dialog open and back closed (ignoring inputs)
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '?' });
+    });
+    expect(dialog.open).toBe(true);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '?' });
+    });
+    expect(dialog.open).toBe(false);
   });
 
   it('separates pinch and pan gestures with thresholds', async () => {
@@ -333,18 +391,18 @@ describe('App Component', () => {
     let mockTime = 1000;
     vi.spyOn(performance, 'now').mockImplementation(() => mockTime);
 
-    // Simulate slow frames (e.g. 200ms) while not interacting
-    // Target is 15fps (66ms), so 200ms is very slow.
+    // Simulate severe settled lag (1000ms vs 200ms 5 FPS legacy target => multiplier 3.0 > 2.5)
     await act(async () => {
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 25; i++) {
         mockTime += 100;
-        handleFrameTime(0.2);
+        handleFrameTime(1.0);
       }
     });
     
-    // Check if settledEpsilon increased (lower precision)
+    // Check that settled lag degradation actually shed epsilon above default 0.0001 (bounded by interactiveEpsilon 0.0005)
     const updatedCall = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
-    expect(updatedCall.settledEpsilon).toBeGreaterThan(0.00001);
+    expect(updatedCall.settledEpsilon).toBeGreaterThan(0.0001);
+    expect(updatedCall.settledEpsilon).toBeLessThanOrEqual(0.0005);
 
     vi.restoreAllMocks();
   });
@@ -747,7 +805,12 @@ describe('App Component', () => {
     render(<App />);
     const readout = screen.getByTestId('scale-readout');
     expect(readout.textContent).toContain('1.2×');
-    expect(readout.textContent).toContain('Sculpture');
+    expect(readout.textContent).not.toContain('Sculpture');
+
+    const surfaceOneBtn = screen.getByTestId('surface-one-btn');
+    const surfaceOverviewBtn = screen.getByTestId('surface-overview-btn');
+    expect(surfaceOneBtn).not.toBeDisabled();
+    expect(surfaceOverviewBtn).toBeDisabled();
 
     const stepBackBtn = screen.getByRole('button', { name: /step back/i });
     expect(stepBackBtn).toHaveAttribute('aria-disabled', 'true');
@@ -804,72 +867,206 @@ describe('App Component', () => {
     expect(stepBackBtn).toHaveAttribute('aria-disabled', 'true');
   });
 
-  it('boots synchronously from #v= URL hash, updates on Share button click, and announces copy status', async () => {
+  it('boots synchronously from #v= URL hash with non-default params, handles Share affordance (desktop, mobile native share, standalone PWA, clipboard failure), and handles hashchange', async () => {
+    const rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, -0.45, 0.2)).normalize();
     const encodedHash = encodeViewHash(4, {
       position: [0.5, 0.3, -3.9623925440362546 - 5e-7],
       focusDist: 5e-7,
-      rotation: [0, 0, 0, 1],
+      rotation: [rot.x, rot.y, rot.z, rot.w],
       parameters: {
-        qualityOffset: 0,
-        param1: 2.0,
-        param2: 0.135,
-        param3: 1.0,
+        qualityOffset: 2,
+        param1: 2.35,
+        param2: 0.24,
+        param3: 1.35,
         baseColor: '#112233',
         accentColor: '#abcdef',
       },
       slicer: { enabled: true, axis: 1, offset: -0.25 },
     });
-    window.history.replaceState(null, '', `/${encodedHash}`);
+    window.history.replaceState(null, '', `/?utm_source=test${encodedHash}`);
+
+    const origMatchMedia = window.matchMedia;
+    const origShareDesc = Object.getOwnPropertyDescriptor(navigator, 'share');
+    const origClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const origStandaloneDesc = Object.getOwnPropertyDescriptor(navigator, 'standalone');
+    let isStandaloneMock = false;
+    let isCoarseMock = false;
+
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches:
+        query === '(display-mode: standalone)'
+          ? isStandaloneMock
+          : query === '(pointer: coarse)'
+            ? isCoarseMock
+            : false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
 
     const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const nativeShareMock = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText: writeTextMock },
     });
-
-    render(<App />);
-    const initialProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
-    expect(initialProps.fractalType).toBe(4);
-    expect(initialProps.zoom).toBeCloseTo(1e7, -2);
-    expect(initialProps.isInteracting).toBe(false);
-    expect(initialProps.slicerEnabled).toBe(true);
-    expect(initialProps.slicerOffset).toBe(-0.25);
-    expect(screen.getByTestId('scale-readout').textContent).toContain('1.0 × 10⁷×');
-
-    const shareBtn = screen.getByRole('button', { name: /share view link/i });
-    expect(shareBtn.textContent).toContain('Share');
-    await act(async () => {
-      fireEvent.click(shareBtn);
+    // Desktop (pointer: fine) must prefer direct clipboard copy even if navigator.share is defined
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: nativeShareMock,
     });
-    expect(writeTextMock).toHaveBeenCalledTimes(1);
-    expect(writeTextMock.mock.calls[0][0]).toContain('#v=');
-    expect(window.location.hash.startsWith('#v=')).toBe(true);
-    expect(shareBtn).toHaveAttribute('aria-label', 'Copied shareable view link');
-    expect(shareBtn.textContent).toContain('Copied');
-    expect(screen.getByRole('status').textContent).toContain('Copied shareable view link');
 
-    // hashchange restores encoded fractal view and pushes current view to Step Back stack
-    const nextHash = encodeViewHash(1, {
-      position: [-0.5, 0.25, -2.5],
-      focusDist: 2.5,
-      rotation: [0, 0, 0, 1],
-      parameters: { qualityOffset: 0, param1: 3.48, param2: 0, param3: 0 },
-      slicer: { enabled: false, axis: 2, offset: 0 },
-    });
-    window.history.replaceState(null, '', `/${nextHash}`);
-    await act(async () => {
-      window.dispatchEvent(new HashChangeEvent('hashchange'));
-    });
-    expect(
-      mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].fractalType
-    ).toBe(1);
-    expect(screen.getByRole('button', { name: /step back/i })).toHaveAttribute(
-      'aria-disabled',
-      'false'
-    );
+    try {
+      const { unmount } = render(<App />);
+      const initialProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+      expect(initialProps.fractalType).toBe(4);
+      expect(initialProps.cameraPosition[0]).toBeCloseTo(0.5, 10);
+      expect(initialProps.cameraPosition[1]).toBeCloseTo(0.3, 10);
+      expect(initialProps.focusDist).toBeCloseTo(5e-7, 15);
+      expect(initialProps.zoom).toBeCloseTo(1e7, -2);
+      expect(Math.abs(initialProps.rotation.dot(rot))).toBeGreaterThan(0.999999);
+      expect(initialProps.adaptiveIterations).toBe(24);
+      expect(initialProps.parameters).toEqual(
+        expect.objectContaining({
+          qualityOffset: 2,
+          param1: 2.35,
+          param2: 0.24,
+          param3: 1.35,
+          baseColor: '#112233',
+          accentColor: '#abcdef',
+        }),
+      );
+      expect(initialProps.isInteracting).toBe(false);
+      expect(initialProps.slicerEnabled).toBe(true);
+      expect(initialProps.slicerAxis).toBe(1);
+      expect(initialProps.slicerOffset).toBe(-0.25);
+      const scaleReadout = screen.getByTestId('scale-readout');
+      expect(scaleReadout.textContent).toContain('1.0 × 10');
+      expect(scaleReadout.querySelector('sup')?.textContent).toBe('7');
+
+      // Browser desktop share strips ?utm_source=test, copies clean link, and shows visible opacity bubble
+      const shareBtn = screen.getByRole('button', { name: /share view link/i });
+      expect(shareBtn.textContent).toContain('Share');
+      expect(screen.getByTestId('share-status-bubble').className).toContain('opacity-0');
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+      expect(nativeShareMock).not.toHaveBeenCalled();
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const desktopSharedUrl = writeTextMock.mock.calls[0][0] as string;
+      expect(desktopSharedUrl).toContain('#v=');
+      expect(desktopSharedUrl).not.toContain('utm_source');
+      expect(window.location.hash.startsWith('#v=')).toBe(true);
+      expect(shareBtn).toHaveAttribute('aria-label', 'Copied shareable view link');
+      expect(shareBtn).not.toBeDisabled();
+      expect(shareBtn.textContent).toContain('Copied');
+      expect(screen.getByTestId('share-status-bubble').className).toContain('opacity-100');
+      expect(screen.getByTestId('share-status-bubble').textContent).toContain('Copied');
+
+      // hashchange restores non-default Julia (flipped slicer.enabled=false) + pushes Step Back history
+      const juliaHash = encodeViewHash(2, {
+        position: [-0.5, 0.25, -2.5],
+        focusDist: 2.5,
+        rotation: [0, 0, 0, 1],
+        parameters: {
+          qualityOffset: -1,
+          param1: -0.2,
+          param2: -0.42,
+          param3: 0.31,
+          baseColor: '#cc88ff',
+          accentColor: '#110022',
+        },
+        slicer: { enabled: false, axis: 0, offset: 0.5 },
+      });
+      window.history.replaceState(null, '', `/${juliaHash}`);
+      await act(async () => {
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      });
+      const juliaProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+      expect(juliaProps.fractalType).toBe(2);
+      expect(juliaProps.slicerEnabled).toBe(false);
+      expect(juliaProps.slicerAxis).toBe(0);
+      expect(juliaProps.slicerOffset).toBe(0.5);
+      expect(juliaProps.parameters).toEqual(
+        expect.objectContaining({
+          qualityOffset: -1,
+          param1: -0.2,
+          param2: -0.42,
+          param3: 0.31,
+        }),
+      );
+      expect(screen.getByRole('button', { name: /step back/i })).toHaveAttribute(
+        'aria-disabled',
+        'false',
+      );
+
+      // Booting directly into Mandelbulb hollow interior via #v= immediately displays 'Inside' badge
+      unmount();
+      const insideHash = encodeViewHash(0, {
+        position: [0, 0, -0.5],
+        focusDist: 1.0,
+        rotation: [0, 0, 0, 1],
+        parameters: { qualityOffset: 0, param1: 8, param2: 0, param3: 0 },
+        slicer: { enabled: false, axis: 2, offset: 0 },
+      });
+      window.history.replaceState(null, '', `/${insideHash}`);
+      const secondMount = render(<App />);
+      expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
+
+      // Standalone PWA mode copies share URL without mutating window.location.hash
+      window.history.replaceState(null, '', '/');
+      isStandaloneMock = true;
+      writeTextMock.mockClear();
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('share-button'));
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      expect(writeTextMock.mock.calls[0][0]).toContain('#v=');
+      expect(window.location.hash).toBe('');
+
+      // Touch coarse-pointer mode uses navigator.share({ title, url }) first, stays silent on AbortError, and falls back to clipboard on failure
+      isCoarseMock = true;
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('share-button'));
+      });
+      expect(nativeShareMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Fractal Diver — Mandelbulb',
+          url: expect.stringContaining('#v='),
+        }),
+      );
+      expect(screen.getByTestId('share-status-bubble').textContent).toContain('Shared');
+
+      nativeShareMock.mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError'));
+      writeTextMock.mockClear();
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('share-button'));
+      });
+      expect(writeTextMock).not.toHaveBeenCalled();
+
+      nativeShareMock.mockRejectedValueOnce(new Error('Share unavailable'));
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('share-button'));
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('share-status-bubble').textContent).toContain('Copied');
+
+      secondMount.unmount();
+    } finally {
+      window.matchMedia = origMatchMedia;
+      if (origShareDesc) Object.defineProperty(navigator, 'share', origShareDesc);
+      else delete (navigator as unknown as Record<string, unknown>).share;
+      if (origClipboardDesc) Object.defineProperty(navigator, 'clipboard', origClipboardDesc);
+      else delete (navigator as unknown as Record<string, unknown>).clipboard;
+      if (origStandaloneDesc) Object.defineProperty(navigator, 'standalone', origStandaloneDesc);
+    }
   });
 
-  it('handles Share URL-ready fallback, open-listbox Backspace guard, Alt+ArrowLeft step-back, Inside badge, Slicer drag dimming, and prototype-safe debugBridge', async () => {
+  it('shows compact copy-link fallback popover on clipboard failure, handles open-listbox Backspace guard, Alt+ArrowLeft step-back, Inside badge, Slicer drag dimming, and prototype-safe debugBridge', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
       () =>
         ({
@@ -885,7 +1082,9 @@ describe('App Component', () => {
         }) as DOMRect
     );
 
-    // Reject modern clipboard and fail execCommand -> 'URL Ready' visible & Label-in-Name preserved
+    // Reject modern clipboard and fail execCommand -> 'Copy failed' bubble + manual fallback URL box
+    const origShareDesc = Object.getOwnPropertyDescriptor(navigator, 'share');
+    delete (navigator as unknown as Record<string, unknown>).share;
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
@@ -901,16 +1100,40 @@ describe('App Component', () => {
       fireEvent.click(shareBtn);
     });
     expect(shareBtn).not.toBeDisabled();
-    expect(shareBtn.textContent).toContain('URL Ready');
-    expect(shareBtn).toHaveAttribute('aria-label', 'URL Ready in address bar');
-    expect(screen.getByRole('status').textContent).toContain('Updated address bar view link');
+    expect(shareBtn.textContent).toContain('Link Ready');
+    expect(shareBtn).toHaveAttribute('aria-label', 'Copy failed — view link ready');
+    expect(screen.getByTestId('share-status-bubble').textContent).toContain('Copy failed');
+    expect(screen.getByTestId('share-status-bubble').className).toContain('opacity-100');
+
+    const fallbackPopover = screen.getByTestId('share-fallback-popover');
+    const urlInput = screen.getByRole('textbox', { name: /shareable view url/i }) as HTMLInputElement;
+    expect(fallbackPopover).toBeInTheDocument();
+    expect(urlInput.readOnly).toBe(true);
+    expect(urlInput.value).toContain('#v=');
+
+    // Close fallback popover via Escape, reopen and close via close button
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    expect(screen.queryByTestId('share-fallback-popover')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(shareBtn);
+    });
+    expect(screen.getByTestId('share-fallback-popover')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /close share link/i }));
+    });
+    expect(screen.queryByTestId('share-fallback-popover')).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(2005);
     });
     expect(shareBtn.textContent).toContain('Share');
+    expect(screen.getByTestId('share-status-bubble').className).toContain('opacity-0');
     vi.useRealTimers();
     (document as any).execCommand = origExecCommand;
+    if (origShareDesc) Object.defineProperty(navigator, 'share', origShareDesc);
 
     // Debug bridge rejects prototype keys and invalid types, then jumps inside Mandelbulb hollow shell
     const bridge = window.__FRACTAL_DIVER_DEBUG__!;
@@ -970,15 +1193,18 @@ describe('App Component', () => {
     });
     expect(screen.getByTestId('scale-readout').textContent).not.toContain('Inside');
 
-    // SlicerPanel data-testid, slider drag dimming, and window blur drag cleanup
+    // SlicerPanel data-testid, slider drag dimming + chrome dissolve, and window blur drag cleanup
     fireEvent.click(screen.getByTestId('slicer-toggle'));
     const slicerPanel = screen.getByTestId('slicer-panel');
     expect(slicerPanel).toBeInTheDocument();
     const offsetSlider = screen.getByRole('slider', { name: /offset/i });
     fireEvent.mouseDown(offsetSlider);
-    expect(screen.getByTestId('main-controls-group').className).toContain('opacity-20');
+    expect(screen.getByTestId('main-controls-group').className).toContain('opacity-0');
+    expect(slicerPanel.className).toContain('bg-transparent');
+    expect(slicerPanel.className).toContain('border-transparent');
     fireEvent(window, new Event('blur'));
     expect(screen.getByTestId('main-controls-group').className).toContain('opacity-100');
+    expect(slicerPanel.className).not.toContain('bg-transparent');
 
     // Per-fractal slicer state is preserved across fractal switches
     await act(async () => {
@@ -995,5 +1221,442 @@ describe('App Component', () => {
     });
     expect(screen.getByTestId('slicer-toggle')).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByTestId('slicer-panel')).toBeInTheDocument();
+
+    // Compact Surface controls (↑ / ⇈) and -, [, 0 shortcuts preserve angle & recenter cleanly
+    const halfAngle = 0.35;
+    await act(async () => {
+      bridge.setView({
+        fractalType: 0,
+        position: [1.5, 0.25, -0.35],
+        focusDist: 0.2,
+        rotation: [0, Math.sin(halfAngle), 0, Math.cos(halfAngle)],
+      });
+    });
+    const ovBtn = screen.getByRole('button', { name: 'Zoom out to overview' });
+    const oneBtn = screen.getByRole('button', { name: 'Zoom out one level' });
+    expect(ovBtn).toHaveAttribute('data-testid', 'surface-overview-btn');
+    expect(oneBtn).toHaveAttribute('data-testid', 'surface-one-btn');
+    expect(oneBtn.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(ovBtn.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(oneBtn.className).toContain('min-w-11 min-h-11 sm:min-w-9 sm:min-h-9');
+    expect(ovBtn.className).toContain('min-w-11 min-h-11 sm:min-w-9 sm:min-h-9');
+    expect(ovBtn).not.toBeDisabled();
+    expect(oneBtn).not.toBeDisabled();
+
+    // Pressing '-' steps out one level and plays 'surface' reticle
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '-' });
+    });
+    const afterOne = bridge.getState().view!;
+    expect(afterOne.focusDist).toBeGreaterThan(0.2);
+    expect(screen.getByTestId('anchor-reticle').style.transform).toContain('scale(1.85)');
+
+    // Clicking '⇈' returns directly to centered home overview while preserving viewing angle
+    await act(async () => {
+      fireEvent.click(ovBtn);
+    });
+    const afterOv = bridge.getState().view!;
+    expect(afterOv.focusDist).toBeCloseTo(5.0 / 1.2, 4);
+    expect(afterOv.offset[0]).toBeCloseTo(0, 4);
+    expect(afterOv.offset[1]).toBeCloseTo(0, 4);
+    expect(afterOv.offset[2]).toBeCloseTo(0, 4);
+    expect(screen.getByTestId('surface-overview-btn')).toBeDisabled();
+
+    // Pressing '[' surfaces one level outward beyond overview
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '[' });
+    });
+    expect(bridge.getState().view!.focusDist).toBeGreaterThan(afterOv.focusDist);
+
+    // Pressing '0' surfaces back to home overview (while typing in inputs ignores hotkeys)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Settings/i }));
+    });
+    const sliderAfterOv = screen.getByRole('slider', { name: /Power/i });
+    await act(async () => {
+      fireEvent.keyDown(sliderAfterOv, { key: '0' });
+    });
+    expect(bridge.getState().view!.focusDist).toBeCloseTo(afterOv.focusDist * 2, 3);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '0' });
+    });
+    expect(bridge.getState().view!.focusDist).toBeCloseTo(5.0 / 1.2, 4);
+  });
+
+  it('supports one-tap Step Inside, Slicer-as-Doorway, I & Shift+Double-Click interior entry, and W/S free-flight shortcuts', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () =>
+        ({
+          left: 0,
+          top: 0,
+          width: 1280,
+          height: 720,
+          right: 1280,
+          bottom: 720,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect
+    );
+
+    render(<App />);
+    const bridge = window.__FRACTAL_DIVER_DEBUG__!;
+    const canvas = screen.getByTestId('fractal-canvas');
+
+    const insideBtn = screen.getByTestId('step-inside-btn');
+    expect(insideBtn).toHaveAttribute('aria-label', 'Step inside fractal');
+    expect(insideBtn.className).toContain('min-w-11 min-h-11 sm:min-w-9 sm:min-h-9');
+    expect(insideBtn.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+
+    // 1. Clicking Step Inside enters hollow Mandelbulb cavity, lights Inside badge, updates label & Step Back
+    await act(async () => {
+      fireEvent.click(insideBtn);
+    });
+    expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
+    expect(insideBtn).toHaveAttribute('aria-label', 'Step to next chamber');
+    const reticle = screen.getByTestId('anchor-reticle');
+    expect(reticle.style.borderStyle).toBe('dashed');
+    expect(screen.getByRole('button', { name: /step back/i })).toHaveAttribute(
+      'aria-disabled',
+      'false',
+    );
+
+    // Step Back pops back outside
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Backspace' });
+    });
+    expect(screen.getByTestId('scale-readout').textContent).not.toContain('Inside');
+    expect(insideBtn).toHaveAttribute('aria-label', 'Step inside fractal');
+
+    // 2. Slicer-as-Doorway on Mandelbox: pressing 'I' disables Slicer, enters vault, and Backspace restores Slicer=true
+    await act(async () => {
+      bridge.resetView(4);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('slicer-toggle'));
+    });
+    expect(bridge.getState().view!.slicer.enabled).toBe(true);
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'i' });
+    });
+    expect(bridge.getState().view!.slicer.enabled).toBe(false);
+    expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Backspace' });
+    });
+    expect(bridge.getState().view!.slicer.enabled).toBe(true);
+    expect(screen.getByTestId('scale-readout').textContent).not.toContain('Inside');
+
+    // 3. Shift+Drag must pan WITHOUT firing Shift+Double-Click interior jump
+    await act(async () => {
+      bridge.resetView(4);
+    });
+    const beforePanPos = [...bridge.getState().view!.position];
+    await act(async () => {
+      fireEvent.mouseDown(canvas, { button: 0, clientX: 640, clientY: 360, shiftKey: true });
+    });
+    await act(async () => {
+      fireEvent.mouseMove(canvas, { clientX: 700, clientY: 360, buttons: 1, shiftKey: true });
+    });
+    await act(async () => {
+      fireEvent.doubleClick(canvas, { button: 0, clientX: 700, clientY: 360, shiftKey: true });
+    });
+    await act(async () => {
+      fireEvent.mouseUp(canvas);
+    });
+    expect(screen.getByTestId('scale-readout').textContent).not.toContain('Inside');
+    expect(bridge.getState().view!.position[0]).not.toBeCloseTo(beforePanPos[0], 5);
+
+    // 4. Clean Shift+Double-Click on center Mandelbox enters interior and shows dashed phase reticle
+    await act(async () => {
+      bridge.resetView(4);
+    });
+    await act(async () => {
+      fireEvent.mouseDown(canvas, { button: 0, clientX: 640, clientY: 360, shiftKey: true });
+      fireEvent.mouseUp(canvas);
+      fireEvent.mouseDown(canvas, { button: 0, clientX: 640, clientY: 360, shiftKey: true });
+      fireEvent.mouseUp(canvas);
+      fireEvent.doubleClick(canvas, { button: 0, clientX: 640, clientY: 360, shiftKey: true });
+    });
+    expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
+    expect(reticle.style.borderStyle).toBe('dashed');
+
+    // 5. W / S & ArrowUp / ArrowDown free-flight + throttled history + combobox/listbox/slider guards
+    await act(async () => {
+      bridge.resetView(0);
+    });
+    const startZ = bridge.getState().view!.position[2];
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'w' });
+    });
+    const afterWZ = bridge.getState().view!.position[2];
+    expect(afterWZ).toBeGreaterThan(startZ);
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowUp', repeat: true });
+    });
+    const afterUpZ = bridge.getState().view!.position[2];
+    expect(afterUpZ).toBeGreaterThan(afterWZ);
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 's', repeat: true });
+    });
+    expect(bridge.getState().view!.position[2]).toBeLessThan(afterUpZ);
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowDown', repeat: true });
+    });
+    const beforeGuardsZ = bridge.getState().view!.position[2];
+
+    // Focused combobox must ignore I / W / ArrowUp (ArrowUp opens listbox cleanly without flying)
+    const combo = screen.getByRole('combobox');
+    await act(async () => {
+      fireEvent.keyDown(combo, { key: 'w' });
+      fireEvent.keyDown(combo, { key: 'i' });
+      fireEvent.keyDown(combo, { key: 'ArrowUp' });
+    });
+    expect(bridge.getState().view!.position[2]).toBeCloseTo(beforeGuardsZ, 6);
+    expect(document.querySelector('[role="listbox"]')).not.toBeNull();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'w' });
+      fireEvent.keyDown(window, { key: 'i' });
+    });
+    expect(bridge.getState().view!.position[2]).toBeCloseTo(beforeGuardsZ, 6);
+    await act(async () => {
+      fireEvent.keyDown(document.querySelector('[role="listbox"]')!, { key: 'Escape' });
+    });
+
+    // Focused range slider must ignore hotkeys
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+    });
+    const powerSlider = screen.getByRole('slider', { name: /Power/i });
+    await act(async () => {
+      fireEvent.keyDown(powerSlider, { key: 's' });
+      fireEvent.keyDown(powerSlider, { key: 'i' });
+      fireEvent.keyDown(powerSlider, { key: 'q' });
+    });
+    expect(bridge.getState().view!.position[2]).toBeCloseTo(beforeGuardsZ, 6);
+
+    // 6. Q / E barrel roll rotates camera around local +Z without moving position
+    await act(async () => {
+      bridge.resetView(0);
+    });
+    const rollStartPos = [...bridge.getState().view!.position];
+    const rollStartRot = [...bridge.getState().view!.rotation];
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'q' });
+    });
+    const afterQ = bridge.getState().view!;
+    expect(afterQ.position).toEqual(rollStartPos);
+    expect(afterQ.rotation[2]).toBeGreaterThan(rollStartRot[2]);
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'e', repeat: true });
+    });
+    const afterE = bridge.getState().view!;
+    expect(afterE.position).toEqual(rollStartPos);
+    expect(afterE.rotation[2]).toBeCloseTo(rollStartRot[2], 5);
+  });
+
+  it('guards wheel scrolling over overlays/HelpDialog, cleans slider drag on visibilitychange, shows wallpaper error alert, guards share concurrency, and restores PWA sessionStorage view', async () => {
+    // 1. PWA sessionStorage reload view takes precedence over URL hash and clears after boot
+    const savedHash = encodeViewHash(4, {
+      position: [0.2, 0.1, -12],
+      focusDist: 12,
+      rotation: [0, 0, 0, 1],
+      parameters: { qualityOffset: 0, param1: 2.1, param2: 0.2, param3: 1.0 },
+      slicer: { enabled: false, axis: 2, offset: 0 },
+    });
+    window.sessionStorage.setItem(PWA_RELOAD_VIEW_STORAGE_KEY, savedHash);
+
+    render(<App />);
+    const bridge = window.__FRACTAL_DIVER_DEBUG__!;
+    expect(bridge.getState().fractalType).toBe(4);
+    expect(window.sessionStorage.getItem(PWA_RELOAD_VIEW_STORAGE_KEY)).toBeNull();
+
+    // 2. Wheel over ParameterPanel or while HelpDialog is open must NOT zoom canvas
+    fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+    const paramsPanel = screen.getByTestId('parameters-panel');
+    const zoomBeforePanelWheel = bridge.getState().view!.zoom;
+    fireEvent.wheel(paramsPanel, { deltaY: -400 });
+    expect(bridge.getState().view!.zoom).toBeCloseTo(zoomBeforePanelWheel, 8);
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '?' });
+    });
+    expect((screen.getByTestId('help-dialog') as HTMLDialogElement).open).toBe(true);
+    fireEvent.wheel(screen.getByTestId('app-container'), { deltaY: -400 });
+    expect(bridge.getState().view!.zoom).toBeCloseTo(zoomBeforePanelWheel, 8);
+    // Repeated '?' keydown must NOT flicker HelpDialog closed
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '?', repeat: true });
+    });
+    expect((screen.getByTestId('help-dialog') as HTMLDialogElement).open).toBe(true);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '?' });
+    });
+    expect((screen.getByTestId('help-dialog') as HTMLDialogElement).open).toBe(false);
+
+    // 3. Slider drag cleans up when document becomes hidden
+    const scaleSlider = screen.getByLabelText(/Scale/i);
+    fireEvent.mouseDown(scaleSlider, { button: 0 });
+    expect(screen.getByTestId('main-controls-group').className).toContain('opacity-0');
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.getByTestId('main-controls-group').className).toContain('opacity-100');
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+
+    // 4. Wallpaper capture error renders visible role="alert" banner with dismiss button
+    const screenshotUtils = await import('./utils/screenshot');
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(screenshotUtils, 'takeWallpaperScreenshot').mockRejectedValueOnce(
+      new Error('WebGPU lost'),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTitle(/Download Ultra-HD Wallpaper/i));
+    });
+    const alertEl = screen.getByTestId('capture-error-alert');
+    expect(alertEl).toHaveAttribute('role', 'alert');
+    expect(alertEl.textContent).toContain('Wallpaper export failed');
+    fireEvent.click(screen.getByRole('button', { name: /Dismiss wallpaper error/i }));
+    expect(screen.queryByTestId('capture-error-alert')).toBeNull();
+    errSpy.mockRestore();
+
+    // 5. Rapid chorded W + Q keyboard moves compose both position & rotation without clobbering
+    await act(async () => {
+      bridge.resetView(0);
+    });
+    const beforeChordPos = [...bridge.getState().view!.position];
+    const beforeChordRot = [...bridge.getState().view!.rotation];
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'w' });
+      fireEvent.keyDown(window, { key: 'q' });
+    });
+    const afterChord = bridge.getState().view!;
+    expect(afterChord.position[2]).toBeGreaterThan(beforeChordPos[2]);
+    expect(afterChord.rotation[2]).toBeGreaterThan(beforeChordRot[2]);
+
+    // 6. Switching away from an interior view and returning preserves Inside badge; debugBridge sanitizes bad inputs
+    await act(async () => {
+      bridge.setView({ position: [0, 0, -0.5], focusDist: 1.0 });
+    });
+    expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
+
+    await act(async () => {
+      bridge.setFractalType(1);
+    });
+    expect(screen.getByTestId('scale-readout').textContent).not.toContain('Inside');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /^Mandelbulb$/i }));
+    });
+    expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
+
+    await act(async () => {
+      bridge.setView({
+        position: [Number.NaN, Number.POSITIVE_INFINITY, 0],
+        parameters: { param1: 9999, baseColor: 'invalid-color' },
+        slicer: { axis: 99, offset: 500 },
+      });
+    });
+    const sanitized = bridge.getState().view!;
+    expect(sanitized.position.every(Number.isFinite)).toBe(true);
+    expect(sanitized.parameters.param1).toBe(24.0);
+    expect(sanitized.parameters.baseColor).not.toBe('invalid-color');
+    expect(sanitized.slicer.offset).toBe(2);
+    expect([0, 1, 2]).toContain(sanitized.slicer.axis);
+
+    // 7. onPrecisionModeChange holds deep-zoom DPR budget & post-idle frame avoids 0 FPS dip
+    let nowMs = 50_000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    const latestCanvasProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(typeof latestCanvasProps.onPrecisionModeChange).toBe('function');
+    await act(async () => {
+      latestCanvasProps.onPrecisionModeChange(true);
+    });
+    await act(async () => {
+      latestCanvasProps.onFrameTime(0.016, true, { mode: 'interactive' });
+      nowMs += 10_000;
+      latestCanvasProps.onFrameTime(0.016, true, { mode: 'interactive' });
+    });
+    expect(bridge.getState().fps).toBeGreaterThan(30);
+    nowSpy.mockRestore();
+  });
+
+  it('aligns Overview with active slicer plane and preserves query string when clearing stale #v= hash', async () => {
+    const hash = encodeViewHash(0, {
+      position: [0, 0, -4.1666666667],
+      focusDist: 4.1666666667,
+      rotation: [0, 0, 0, 1],
+      parameters: { qualityOffset: 0, param1: 8, param2: 0, param3: 0 },
+      slicer: { enabled: true, axis: 2, offset: 1.5 },
+    });
+    window.history.replaceState(null, '', `/?utm_source=audit${hash}`);
+
+    render(<App />);
+    const bridge = window.__FRACTAL_DIVER_DEBUG__!;
+
+    // Slicer-aligned Overview enables button when looking at world origin (z = 0) instead of slice plane (z = 1.5),
+    // centers on z = 1.5, disables once aligned, and preserves ?utm_source=audit while clearing stale #v= hash
+    const overviewBtn = screen.getByRole('button', { name: /overview/i });
+    expect(overviewBtn).not.toBeDisabled();
+    await act(async () => {
+      fireEvent.click(overviewBtn);
+    });
+    const afterOverview = bridge.getState().view!;
+    expect(afterOverview.position[2] + afterOverview.focusDist).toBeCloseTo(1.5, 4);
+    expect(overviewBtn).toBeDisabled();
+    expect(window.location.hash).toBe('');
+    expect(window.location.search).toBe('?utm_source=audit');
+  });
+
+  it('passes settled-grade CPU navigation iterations to probeRay64 while keeping interactive iterations on FractalCanvas', async () => {
+    const cpuDe = await import('./utils/cpuFractalDE');
+    const probeSpy = vi.spyOn(cpuDe, 'probeRay64');
+    const orbitSpy = vi.spyOn(cpuDe, 'resolveOrbitSession');
+
+    render(<App />);
+    const bridge = window.__FRACTAL_DIVER_DEBUG__!;
+    await act(async () => {
+      bridge.setFractalType(2); // Julia Set: defaultInteractiveIterations=48, defaultSettledIterations=64
+    });
+
+    const latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(latestProps.fractalType).toBe(2);
+    expect(latestProps.adaptiveIterations).toBe(48);
+    expect(latestProps.adaptiveSettledIterations).toBe(64);
+
+    probeSpy.mockClear();
+    const container = screen.getByTestId('app-container');
+    await act(async () => {
+      fireEvent.wheel(container, { deltaY: -120 });
+    });
+
+    expect(probeSpy).toHaveBeenCalled();
+    for (const call of probeSpy.mock.calls) {
+      if (call[0] === 2) {
+        expect(call[5]).toBeGreaterThanOrEqual(64);
+      }
+    }
+    const postZoomProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(postZoomProps.adaptiveIterations).toBe(48);
+
+    // Switching back from Julia (48 interactive iters) to Mandelbulb (settled baseline 10) must not leak 48 into resolveViewInside
+    orbitSpy.mockClear();
+    await act(async () => {
+      bridge.setFractalType(0);
+    });
+    expect(orbitSpy).toHaveBeenCalled();
+    for (const call of orbitSpy.mock.calls) {
+      if (call[0] === 0) {
+        expect(call[3]).toBe(10);
+      }
+    }
   });
 });

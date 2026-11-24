@@ -39,6 +39,10 @@ async function stripRedirectFlag(response) {
   });
 }
 
+function isCriticalShellUrl(url) {
+  return url === '/' || url === '/index.html' || url.startsWith('/assets/');
+}
+
 self.addEventListener('install', (event) => {
   if (IS_DEV_SERVER) {
     event.waitUntil(self.skipWaiting());
@@ -51,11 +55,18 @@ self.addEventListener('install', (event) => {
         APP_SHELL_URLS.map(async (url) => {
           try {
             const res = await fetch(url, { cache: 'no-cache' });
-            if (res?.ok) {
-              await cache.put(url, await stripRedirectFlag(res));
+            if (!res?.ok) {
+              if (isCriticalShellUrl(url)) {
+                throw new Error(`Critical precache failed (${res?.status ?? 'no-response'}): ${url}`);
+              }
+              return;
             }
-          } catch {
-            // Individual asset failure will resolve lazily on first fetch when back online
+            await cache.put(url, await stripRedirectFlag(res));
+          } catch (err) {
+            if (isCriticalShellUrl(url)) {
+              throw err;
+            }
+            // Optional icon asset failure resolves lazily on first fetch when back online
           }
         }),
       );
@@ -70,7 +81,10 @@ self.addEventListener('activate', (event) => {
       const keys = await caches.keys();
       await Promise.all(
         keys.map((key) => {
-          if (IS_DEV_SERVER || (key !== SHELL_CACHE && key !== RUNTIME_CACHE)) {
+          if (
+            key.startsWith('fractal-diver-') &&
+            (IS_DEV_SERVER || (key !== SHELL_CACHE && key !== RUNTIME_CACHE))
+          ) {
             return caches.delete(key);
           }
           return Promise.resolve(false);

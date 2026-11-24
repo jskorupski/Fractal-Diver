@@ -73,7 +73,8 @@ export interface ScaleReadoutData {
   zoom: number;
   log10Zoom: number;
   zoomLabel: string;
-  scaleLabel: string;
+  mantissa?: string;
+  exponent?: number;
   progress: number;
 }
 
@@ -90,8 +91,8 @@ function clampFinite(val: unknown, min: number, max: number, fallback: number): 
 }
 
 /**
- * Formats camera focusDist into a human-friendly Powers-of-Ten magnification label,
- * cosmic scale analogy, and normalized [0, 1] log-scale ruler progress.
+ * Formats camera focusDist into a Powers-of-Ten magnification label and normalized `[0, 1]`
+ * log-scale ruler progress.
  */
 export function formatScaleReadout(focusDist: number): ScaleReadoutData {
   const safeFocus =
@@ -102,6 +103,8 @@ export function formatScaleReadout(focusDist: number): ScaleReadoutData {
   const log10Zoom = Math.log10(zoom);
 
   let zoomLabel: string;
+  let mantissaStr: string | undefined;
+  let exponent: number | undefined;
   if (zoom >= 0.01 && zoom < 1000) {
     if (zoom < 1) {
       zoomLabel = `${zoom.toFixed(2)}×`;
@@ -117,27 +120,21 @@ export function formatScaleReadout(focusDist: number): ScaleReadoutData {
       exp += 1;
       mantissa = 1.0;
     }
-    zoomLabel = `${mantissa.toFixed(1)} × 10${toSuperscript(exp)}×`;
+    mantissaStr = mantissa.toFixed(1);
+    exponent = exp;
+    zoomLabel = `${mantissaStr} × 10${toSuperscript(exp)}×`;
   }
-
-  let scaleLabel: string;
-  if (log10Zoom < -0.4) scaleLabel = 'Grand Hall';
-  else if (log10Zoom < 0.6) scaleLabel = 'Sculpture';
-  else if (log10Zoom < 1.6) scaleLabel = 'Pebble';
-  else if (log10Zoom < 2.6) scaleLabel = 'Sand Grain';
-  else if (log10Zoom < 3.6) scaleLabel = 'Human Hair';
-  else if (log10Zoom < 4.6) scaleLabel = 'Living Cell';
-  else if (log10Zoom < 5.6) scaleLabel = 'Bacterium';
-  else if (log10Zoom < 6.6) scaleLabel = 'Virus';
-  else if (log10Zoom < 8.6) scaleLabel = 'DNA Helix';
-  else if (log10Zoom < 10.6) scaleLabel = 'Atom';
-  else if (log10Zoom < 12.5) scaleLabel = 'Atomic Orbitals';
-  else scaleLabel = 'Atomic Nucleus';
 
   const minLog = Math.log10(0.15);
   const progress = Math.max(0, Math.min(1, (log10Zoom - minLog) / (13.0 - minLog)));
 
-  return { zoom, log10Zoom, zoomLabel, scaleLabel, progress };
+  return {
+    zoom,
+    log10Zoom,
+    zoomLabel,
+    ...(exponent !== undefined ? { mantissa: mantissaStr, exponent } : {}),
+    progress,
+  };
 }
 
 export function normalizeRotationTuple(
@@ -284,7 +281,7 @@ function base64UrlToBytes(b64url: string): Uint8Array {
 }
 
 /**
- * Serializes full float64 fractal camera, parameters, and slicer state into `#v=<base64url>`.
+ * Serializes float64 fractal camera, parameters, and slicer state into `#v=<base64url>`.
  */
 export function encodeViewHash(
   fractalType: number,
@@ -311,6 +308,10 @@ export function encodeViewHash(
   ];
 
   const safeParams = clampFractalParams(safeType, view.parameters);
+  const rawAxis = view.slicer?.axis;
+  const safeSlicerAxis =
+    rawAxis === 0 || rawAxis === 1 || rawAxis === 2 ? (rawAxis === 0 ? 0 : rawAxis) : cfg.slicer.axis;
+  const safeSlicerOffset = clampFinite(view.slicer?.offset, -2, 2, cfg.slicer.offset);
   const payload = {
     f: safeType,
     p: pos,
@@ -330,7 +331,7 @@ export function encodeViewHash(
         ? view.parameters.accentColor
         : cfg.parameters.accentColor,
     ],
-    s: [view.slicer.enabled ? 1 : 0, view.slicer.axis, view.slicer.offset],
+    s: [view.slicer?.enabled ? 1 : 0, safeSlicerAxis, safeSlicerOffset],
   };
 
   const json = JSON.stringify(payload);
@@ -339,8 +340,9 @@ export function encodeViewHash(
 }
 
 /**
- * Parses and strictly validates `#v=...` view hashes against finite float64 bounds,
- * normalized quaternions, hex colors, and own fractal config keys (immune to NaN/prototype attacks).
+ * Parses `#v=...` view hashes against finite float64 bounds, normalized quaternions,
+ * hex colors, and own fractal config keys, silently dropping malformed payloads (`null`)
+ * and clamping or defaulting bad parameter fields.
  */
 export function decodeViewHash(rawHash: string): DecodedViewHash | null {
   if (typeof rawHash !== 'string' || rawHash.length === 0 || rawHash.length > MAX_VIEW_HASH_LENGTH) {

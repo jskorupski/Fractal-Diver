@@ -48,6 +48,12 @@ describe('AnchorReticle', () => {
     expect(el.style.transform).toContain('translate3d(82px, 182px, 0)');
 
     act(() => {
+      ref.current?.show(320, 240, 'surface');
+    });
+    expect(el.style.borderStyle).toBe('solid');
+    expect(el.style.transform).toContain('scale(1.85)');
+
+    act(() => {
       vi.advanceTimersByTime(360);
     });
     expect(el.style.opacity).toBe('0');

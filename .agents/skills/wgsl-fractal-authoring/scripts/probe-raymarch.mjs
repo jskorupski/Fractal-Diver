@@ -22,11 +22,11 @@ const shaderPath = path.join(repoRoot, 'src/shaders/fractalEngine.ts');
 // Default views matching src/constants/fractals.ts (Euler XYZ radians -> rotation, params, slicer)
 const FRACTALS = [
   { id: 0, name: 'Mandelbulb', zoom: 1.2, rot: [0, 0, 0], params: [0, 8.0, 0, 0], iters: [8, 10], steps: [120, 800], eps: [0.0005, 0.0001], slicer: [0, 0, 2], base: [0.80, 0.63, 0.49], accent: [0.70, 0.45, 0.16], deepAnchor: [0.1, 0.1, -0.9854886466366202] },
-  { id: 1, name: 'Menger Sponge', zoom: 1.0, rot: [0.5, 0.5, 0], params: [0, 3.48, 0, 0], iters: [8, 14], steps: [120, 800], eps: [0.0005, 0.0001], slicer: [0, 0, 2], base: [0.35, 0.56, 0.57], accent: [0.10, 0.49, 0.74], deepAnchor: [-0.7315421429653923, 0.36328085691575723, -0.9434240754588102] },
-  { id: 2, name: 'Julia Set', zoom: 1.2, rot: [0, 0, 0], params: [0, 0, -0.8, 0.156], iters: [32, 64], steps: [80, 600], eps: [0.0005, 0.0001], slicer: [1, 0, 2], base: [0.76, 0.48, 0.88], accent: [0.11, 0.05, 0.13], deepAnchor: [0.25, 0.15, -0.5393705870205715] },
-  { id: 3, name: 'Sierpinski', zoom: 1.0, rot: [0.4, 0.8, 0], params: [0, 1.75, 0, 0], iters: [12, 20], steps: [60, 400], eps: [0.0006, 0.0001], slicer: [0, 0, 2], base: [0.25, 0.82, 0.71], accent: [0.00, 0.14, 0.11], deepAnchor: [1.0, 1.0, 1.0] },
+  { id: 1, name: 'Menger Sponge', zoom: 1.0, rot: [0.5, 0.5, 0], params: [0, 3.48, 1.0, 0], iters: [8, 14], steps: [120, 800], eps: [0.0005, 0.0001], slicer: [0, 0, 2], base: [0.35, 0.56, 0.57], accent: [0.10, 0.49, 0.74], deepAnchor: [-0.7315421429653923, 0.36328085691575723, -0.9434240754588102] },
+  { id: 2, name: 'Julia Set', zoom: 1.2, rot: [0, 0, 0], params: [0, 0.1, -0.8, 0.156], iters: [48, 64], steps: [96, 600], eps: [0.0004, 0.0001], slicer: [1, 0, 2], base: [0.76, 0.48, 0.88], accent: [0.11, 0.05, 0.13], deepAnchor: [0.25, 0.15, -0.5393705870205715] },
+  { id: 3, name: 'Sierpinski', zoom: 1.0, rot: [0.4, 0.8, 0], params: [0, 1.75, 0, 1.0], iters: [12, 20], steps: [80, 400], eps: [0.0006, 0.0001], slicer: [0, 0, 2], base: [0.25, 0.82, 0.71], accent: [0.00, 0.14, 0.11], deepAnchor: [1.0, 1.0, 1.0] },
   { id: 4, name: 'Mandelbox', zoom: 0.15, rot: [0.2, 0.4, 0], params: [0, 2.0, 0.135, 1.0], iters: [24, 36], steps: [100, 600], eps: [0.0005, 0.0001], slicer: [0, 0, 2], base: [0.89, 0.82, 0.90], accent: [0.85, 0.53, 0.78], deepAnchor: [0.5, 0.3, -3.9623925440362546] },
-  { id: 5, name: 'Apollonian', zoom: 1.5, rot: [0.5, 0.5, 0.5], params: [0, 1.0, 0, 0], iters: [8, 14], steps: [60, 300], eps: [0.0008, 0.0003], slicer: [1, 0, 2], base: [0.78, 0.70, 0.64], accent: [0.98, 0.60, 0.35], deepAnchor: [0.1, 0.23, -0.22825424421460339] },
+  { id: 5, name: 'Apollonian', zoom: 1.5, rot: [0.5, 0.5, 0.5], params: [0, 1.0, 0, 0], iters: [8, 14], steps: [96, 300], eps: [0.0005, 0.0003], slicer: [1, 0, 2], base: [0.78, 0.70, 0.64], accent: [0.98, 0.60, 0.35], deepAnchor: [0.1, 0.23, -0.22825424421460339] },
 ];
 
 function extractWGSL(tsSource) {
@@ -192,7 +192,7 @@ function compileWGSLModule(wgslSource, options = {}) {
   );
   const length = (a) => _f(Math.sqrt(dot(a, a)));
   const normalize = (a) => {
-    const l = length(a) || 1;
+    const l = length(a);
     return wrapVec(Vec.from(a.map((v) => _f(v / l))));
   };
   const select = (fVal, tVal, cond) => (cond ? tVal : fVal);
@@ -436,12 +436,12 @@ function main() {
   };
 
   // DE safety invariants on Mandelbulb (f32Mode)
-  const mbOrigin = getMandelbulbF32(vec3(0, 0, 0), 8.0, 12.0, 0.0, 0.0, 256.0);
-  const mbInterior = getMandelbulbF32(vec3(0, 0, -0.5), 8.0, 16.0, 0.0, 0.0, 256.0);
-  const mbFar = getMandelbulbF32(vec3(0, 0, -13.14), 8.0, 12.0, Math.log2(0.35), 0.0, 256.0);
+  const mbOrigin = getMandelbulbF32(vec3(0, 0, 0), 8.0, 0.0, 0.0, 12.0, 0.0, 0.0, 256.0);
+  const mbInterior = getMandelbulbF32(vec3(0, 0, -0.5), 8.0, 0.0, 0.0, 16.0, 0.0, 0.0, 256.0);
+  const mbFar = getMandelbulbF32(vec3(0, 0, -13.14), 8.0, 0.0, 0.0, 12.0, Math.log2(0.35), 0.0, 256.0);
   check(Number.isFinite(mbOrigin.x) && Number.isFinite(mbOrigin.y), `Mandelbulb origin NaN/Inf: ${mbOrigin}`);
   check(mbInterior.x < -0.02, `Mandelbulb interior d >= -0.02 (${mbInterior.x}) risks GPU stall`);
-  check(mbFar.x <= (13.14 - 1.2) * 0.35 + 1e-4, `Mandelbulb far-exterior overshoot (${mbFar.x})`);
+  check(mbFar.x <= (13.14 - 2.05) * 0.35 + 1e-4, `Mandelbulb far-exterior overshoot (${mbFar.x})`);
 
   const targets = typeFilter === null ? FRACTALS : FRACTALS.filter((f) => f.id === typeFilter);
   if (targets.length === 0) {
@@ -519,7 +519,7 @@ function main() {
           vec3(...f.accent)
         );
 
-        const finite = rgba.every((c) => Number.isFinite(c) && c >= 0 && c <= 1.0001);
+        const finite = rgba.every((c, idx) => Number.isFinite(c) && c >= 0 && (idx === 3 ? c <= 1.0001 : c <= 4.0001));
         check(finite, `${f.name} z=${z} uv=(${u},${v}) out-of-range RGBA: ${rgba}`);
         const lum = rgba[0] + rgba[1] + rgba[2];
         if (lum > 0.01) anyHit = true;
@@ -529,7 +529,7 @@ function main() {
       if (z >= 0.35 && z <= 4.5 && f.id === 0) {
         check(anyHit, `Mandelbulb z=${z} returned all-black pixels across sample UVs`);
       }
-      if (z >= 1e6 && (f.id === 0 || f.id === 1)) {
+      if (z >= 1e6 && (f.id === 0 || f.id === 1 || f.id === 3)) {
         check(anyHit, `${f.name} deep zoom z=${z} missed anchored surface target`);
       }
       console.log(

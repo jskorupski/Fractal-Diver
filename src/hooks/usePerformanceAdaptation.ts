@@ -52,6 +52,9 @@ interface ExtraFractalState {
   forceInteractiveF32: boolean;
   f32TripCount: number;
   f32CooldownUntil: number;
+  dprStepUpHoldUntil: number;
+  dprStepUpStreak: number;
+  lastDprStepUpAt: number;
 }
 
 function clampFiniteNum(val: unknown, min: number, max: number, fallback: number): number {
@@ -79,18 +82,23 @@ function createDefaultExtraState(): ExtraFractalState {
     forceInteractiveF32: false,
     f32TripCount: 0,
     f32CooldownUntil: 0,
+    dprStepUpHoldUntil: 0,
+    dprStepUpStreak: 0,
+    lastDprStepUpAt: 0,
   };
 }
 
 /**
  * Selects settled target parameters ONCE on transition into settled-slice mode
  * so multi-pass accumulation never invalidates its history buffer mid-convergence.
+ * Returns `true` when prior interactive Tier 3–4 degradation warrants pre-splitting
+ * horizontal scissor tiles rather than locking settled detail down to coarse floors.
  */
 function selectSettledTargetOnce(
   state: AdaptationState,
   config: FractalConfig,
   tierId: GpuTierId
-): void {
+): boolean {
   state.settledResolutionScale = 1.0;
   state.settledSteps = config.settledSteps;
 
@@ -99,12 +107,9 @@ function selectSettledTargetOnce(
     state.interactiveEpsilon > config.defaultInteractiveEpsilon;
 
   if (hitDeepDegradation) {
-    state.settledEpsilon = Math.min(
-      config.maxSettledEpsilon,
-      Math.max(config.defaultSettledEpsilon, state.interactiveEpsilon)
-    );
-    state.settledIterations = Math.max(config.minSettledIterations, state.interactiveIterations);
-    return;
+    state.settledEpsilon = config.defaultSettledEpsilon;
+    state.settledIterations = config.defaultSettledIterations;
+    return true;
   }
 
   const hadMildPressure =
@@ -115,7 +120,7 @@ function selectSettledTargetOnce(
   if (hadMildPressure) {
     state.settledEpsilon = config.defaultSettledEpsilon;
     state.settledIterations = config.defaultSettledIterations;
-    return;
+    return false;
   }
 
   state.settledEpsilon = config.minSettledEpsilon;
@@ -126,6 +131,7 @@ function selectSettledTargetOnce(
           config.maxSettledIterations,
           Math.round((config.defaultSettledIterations + config.maxSettledIterations) * 0.5)
         );
+  return false;
 }
 
 /**
@@ -146,8 +152,10 @@ function selectSettledTargetOnce(
  *   with sub-pixel epsilon polish only after resolution scale and steps are fully restored).
  * - **Settled Progressive Slice Mode (`tierId` provided) & Legacy Fallback**:
  *   In `'settled-slice'` mode, selects settled targets ONCE on settle entry (zero mid-accumulation
- *   iteration-ramp resets), splits horizontal scissor tiles (`K in {1, 2, 4, 8, 16, 32}`, up to `maxTileCount`)
- *   when `sliceMs > 1.25 * sliceBudgetMs`, and only degrades settled resolution/quality if
+ *   iteration-ramp resets — restoring `defaultSettled*` quality and pre-seeding `min(maxTileCount, 4)`
+ *   tiles if interaction hit Tier 3–4 degradation instead of locking coarse floors), splits
+ *   horizontal scissor tiles (`K in {1, 2, 4, 8, 16, 32}`, up to `maxTileCount`) when
+ *   `sliceMs > 1.25 * sliceBudgetMs`, and only degrades settled resolution/quality if
  *   `atMaxTileCount && multiplier > 2.5` (while protecting `manualSettledOverride` until the next
  *   user interaction). When `tierId` is omitted, preserves the legacy 5 FPS settled ramp.
  */
@@ -241,6 +249,7 @@ export function usePerformanceAdaptation(
   const lastUpdateRef = useRef<number>(0);
   const smoothedDeltaRef = useRef<number>(0);
   const sampleCountRef = useRef<number>(0);
+  const consecutiveSlowCountRef = useRef<number>(0);
   const lastInteractionStateRef = useRef<boolean>(isInteracting);
   const lastTierIdRef = useRef<GpuTierId | undefined>(undefined);
   const lastFractalTypeRef = useRef<number>(fractalType);
@@ -249,13 +258,24 @@ export function usePerformanceAdaptation(
   useEffect(() => {
     const tierId = options?.tierId;
     const tierChanged = tierId !== lastTierIdRef.current;
-    const fractalChanged = fractalType !== lastFractalTypeRef.current;
+    const prevFractalType = lastFractalTypeRef.current;
+    const fractalChanged = fractalType !== prevFractalType;
     lastTierIdRef.current = tierId;
     lastFractalTypeRef.current = fractalType;
 
     if (fractalChanged) {
+      const prevExtra = extraRef.current[prevFractalType];
+      if (prevExtra) {
+        prevExtra.forceInteractiveF32 = false;
+        prevExtra.f32TripCount = 0;
+        prevExtra.f32CooldownUntil = 0;
+        prevExtra.dprStepUpHoldUntil = 0;
+        prevExtra.dprStepUpStreak = 0;
+        prevExtra.lastDprStepUpAt = 0;
+      }
       sampleCountRef.current = 0;
       smoothedDeltaRef.current = 1 / 30;
+      consecutiveSlowCountRef.current = 0;
     }
 
     if (tierId !== undefined && (tierChanged || fractalChanged)) {
@@ -263,8 +283,9 @@ export function usePerformanceAdaptation(
       const extra = extraRef.current[fractalType];
       const config = FRACTAL_CONFIGS[fractalType.toString()];
       if (!isInteracting && state && extra && config && !extra.manualSettledOverride) {
-        selectSettledTargetOnce(state, config, tierId);
-        extra.settledTileCount = 1;
+        const maxTileCount = Math.round(clampFiniteNum(optionsRef.current?.maxTileCount, 1, 32, 16));
+        const shouldPreSplitTiles = selectSettledTargetOnce(state, config, tierId);
+        extra.settledTileCount = shouldPreSplitTiles ? Math.min(maxTileCount, 4) : 1;
         setCurrentValues({ ...state });
         setExtraValues({ ...extra });
       }
@@ -316,15 +337,24 @@ export function usePerformanceAdaptation(
         extra.forceInteractiveF32 = false;
         extra.f32TripCount = 0;
         extra.f32CooldownUntil = 0;
-        extra.settledTileCount = 1;
+        extra.dprStepUpHoldUntil = 0;
+        extra.dprStepUpStreak = 0;
+        extra.lastDprStepUpAt = 0;
         if (!extra.manualSettledOverride) {
           if (tierId !== undefined) {
-            selectSettledTargetOnce(state, config, tierId);
+            const maxTileCount = Math.round(
+              clampFiniteNum(optionsRef.current?.maxTileCount, 1, 32, 16)
+            );
+            const shouldPreSplitTiles = selectSettledTargetOnce(state, config, tierId);
+            extra.settledTileCount = shouldPreSplitTiles ? Math.min(maxTileCount, 4) : 1;
           } else {
+            extra.settledTileCount = 1;
             state.settledEpsilon = state.interactiveEpsilon;
             state.settledIterations = state.interactiveIterations;
             state.settledResolutionScale = 1.0;
           }
+        } else {
+          extra.settledTileCount = 1;
         }
         setCurrentValues({ ...state });
         setExtraValues({ ...extra });
@@ -332,6 +362,7 @@ export function usePerformanceAdaptation(
       lastInteractionStateRef.current = isInteracting;
       sampleCountRef.current = 0;
       smoothedDeltaRef.current = 1 / 30;
+      consecutiveSlowCountRef.current = 0;
     }
   }, [fractalType, isInteracting]);
 
@@ -341,7 +372,7 @@ export function usePerformanceAdaptation(
    */
   const onFrameTime = useCallback(
     (delta: number, now: number, sliceMeta?: FrameTimeSliceMeta) => {
-      if (!Number.isFinite(delta) || delta <= 0) return 'waiting';
+      if (!Number.isFinite(delta) || delta <= 0 || !Number.isFinite(now)) return 'waiting';
       const config = FRACTAL_CONFIGS[fractalType.toString()];
       const state = stateRef.current[fractalType];
       const extra = extraRef.current[fractalType];
@@ -356,15 +387,22 @@ export function usePerformanceAdaptation(
           extra.forceInteractiveF32 = false;
           extra.f32TripCount = 0;
           extra.f32CooldownUntil = 0;
-          extra.settledTileCount = 1;
+          extra.dprStepUpHoldUntil = 0;
+          extra.dprStepUpStreak = 0;
+          extra.lastDprStepUpAt = 0;
           if (!extra.manualSettledOverride) {
             if (tierId !== undefined) {
-              selectSettledTargetOnce(state, config, tierId);
+              const maxTileCount = Math.round(clampFiniteNum(opts?.maxTileCount, 1, 32, 16));
+              const shouldPreSplitTiles = selectSettledTargetOnce(state, config, tierId);
+              extra.settledTileCount = shouldPreSplitTiles ? Math.min(maxTileCount, 4) : 1;
             } else {
+              extra.settledTileCount = 1;
               state.settledEpsilon = state.interactiveEpsilon;
               state.settledIterations = state.interactiveIterations;
               state.settledResolutionScale = 1.0;
             }
+          } else {
+            extra.settledTileCount = 1;
           }
           setCurrentValues({ ...state });
           setExtraValues({ ...extra });
@@ -372,6 +410,7 @@ export function usePerformanceAdaptation(
         lastInteractionStateRef.current = isInteracting;
         sampleCountRef.current = 0;
         smoothedDeltaRef.current = !isInteracting ? Math.min(delta, 1 / 30) : delta;
+        consecutiveSlowCountRef.current = 0;
       }
 
       // When settled in slice mode, ignore transient interactive frames (e.g. screenDirty paint)
@@ -379,10 +418,32 @@ export function usePerformanceAdaptation(
         return 'waiting';
       }
 
+      const interactiveTargetSec =
+        clampFiniteNum(opts?.interactiveTargetMs, 8, 250, 1000 / 30) / 1000;
+      const budgetMs = clampFiniteNum(opts?.sliceBudgetMs, 4, 250, 24);
+      const currentTargetSec = isInteracting
+        ? interactiveTargetSec
+        : isSliceMode
+          ? budgetMs / 1000
+          : 1 / 5;
+
+      // Ignore isolated > 500ms wall-clock stalls (OS occlusion / App Nap / GC pause) in interactive mode
+      // so a single non-GPU hiccup cannot poison the EMA or trip emergency f32 fallback.
+      if (isInteracting && delta > 0.5 && consecutiveSlowCountRef.current === 0) {
+        consecutiveSlowCountRef.current = 1;
+        return 'waiting';
+      }
+
+      if (delta > currentTargetSec * 1.15) {
+        consecutiveSlowCountRef.current += 1;
+      } else {
+        consecutiveSlowCountRef.current = 0;
+      }
+
       sampleCountRef.current++;
 
       if (sampleCountRef.current === 1) {
-        smoothedDeltaRef.current = delta;
+        smoothedDeltaRef.current = !isInteracting ? Math.min(delta, 1 / 30) : delta;
       } else {
         const baseWindowSize = isInteracting ? 30 : 15;
         const isLaggingRelative = delta > smoothedDeltaRef.current;
@@ -391,8 +452,22 @@ export function usePerformanceAdaptation(
           : baseWindowSize;
         let alpha = 1.0 / Math.min(sampleCountRef.current, effectiveWindowSize);
 
-        if (delta > smoothedDeltaRef.current * 1.5 && delta > 0.1) {
+        if (
+          delta > smoothedDeltaRef.current * 1.5 &&
+          delta > 0.1 &&
+          (!isInteracting || consecutiveSlowCountRef.current >= 2)
+        ) {
           alpha = 0.9;
+        } else if (
+          smoothedDeltaRef.current > currentTargetSec * 2.0 &&
+          delta < currentTargetSec
+        ) {
+          alpha = Math.max(alpha, 0.5);
+        } else if (
+          smoothedDeltaRef.current > currentTargetSec * 1.15 &&
+          delta < currentTargetSec * 0.85
+        ) {
+          alpha = Math.max(alpha, 0.25);
         }
 
         smoothedDeltaRef.current = smoothedDeltaRef.current * (1 - alpha) + delta * alpha;
@@ -400,7 +475,6 @@ export function usePerformanceAdaptation(
 
       // In settled-slice mode, subdivide tiles BEFORE degrading quality
       if (!isInteracting && isSliceMode) {
-        const budgetMs = clampFiniteNum(opts?.sliceBudgetMs, 4, 250, 24);
         const sliceTargetSec = budgetMs / 1000;
         const maxTileCount = Math.round(clampFiniteNum(opts?.maxTileCount, 1, 32, 16));
         if (sliceMeta?.tileCount !== undefined && sliceMeta.tileCount > extra.settledTileCount) {
@@ -443,9 +517,14 @@ export function usePerformanceAdaptation(
         const splitMultiplier = Math.sqrt(multiplier);
 
         let updated = false;
+        const isEarlySampleZero =
+          (sliceMeta?.sampleIndex ?? 0) === 0 && (sliceMeta?.tileIndex ?? 0) < 4;
+        const severeSliceFloorSec = Math.max(0.1, sliceTargetSec * 4);
         if (
           extra.settledTileCount >= maxTileCount &&
           multiplier > 2.5 &&
+          (isEarlySampleZero || delta > 0.6) &&
+          smoothedDeltaRef.current > severeSliceFloorSec &&
           !extra.manualSettledOverride
         ) {
           updated = applySettledLagDegradation(
@@ -453,6 +532,10 @@ export function usePerformanceAdaptation(
             splitMultiplier,
             scaleFloorsRef.current.minSettledScale
           );
+          if (updated) {
+            smoothedDeltaRef.current = sliceTargetSec;
+            sampleCountRef.current = 0;
+          }
         }
 
         if (updated) {
@@ -466,13 +549,47 @@ export function usePerformanceAdaptation(
 
       lastUpdateRef.current = now;
 
-      const interactiveTargetSec =
-        clampFiniteNum(opts?.interactiveTargetMs, 8, 250, 1000 / 30) / 1000;
       const targetFrameTime = isInteracting ? interactiveTargetSec : 1 / 5;
       const error = smoothedDeltaRef.current - targetFrameTime;
 
-      if (Math.abs(error) < targetFrameTime * 0.15) {
+      const effectiveDemand = opts?.precisionDemand ?? opts?.zoom;
+      const canUseF32Valve = Boolean(
+        opts?.allowInteractiveF32Fallback &&
+          opts?.isDeepZoom &&
+          !(effectiveDemand !== undefined && effectiveDemand >= MAX_F32_FALLBACK_ZOOM)
+      );
+
+      const maybeReleaseForceF32 = (): boolean => {
+        if (!isInteracting || !extra.forceInteractiveF32) return false;
+        const isFullyRecovered =
+          state.interactiveResolutionScale >= 1.0 - 1e-6 &&
+          state.interactiveSteps >= config.interactiveSteps &&
+          state.interactiveEpsilon <= config.defaultInteractiveEpsilon + 1e-9 &&
+          state.interactiveIterations >= config.defaultInteractiveIterations;
+        const cooldownActive = now < extra.f32CooldownUntil || extra.f32TripCount >= 2;
+        if (!canUseF32Valve || (isFullyRecovered && !cooldownActive)) {
+          extra.forceInteractiveF32 = false;
+          if (!canUseF32Valve) {
+            extra.f32TripCount = 0;
+            extra.f32CooldownUntil = 0;
+          }
+          setExtraValues({ ...extra });
+          return true;
+        }
         return false;
+      };
+
+      if (Math.abs(error) < targetFrameTime * 0.15) {
+        if (
+          isInteracting &&
+          extra.dprStepUpStreak > 0 &&
+          extra.lastDprStepUpAt > 0 &&
+          now - extra.lastDprStepUpAt >= 4000
+        ) {
+          extra.dprStepUpStreak = 0;
+          extra.lastDprStepUpAt = 0;
+        }
+        return maybeReleaseForceF32();
       }
 
       const multiplier = calculateAdjustmentMultiplier(error, targetFrameTime, isInteracting);
@@ -480,15 +597,53 @@ export function usePerformanceAdaptation(
 
       let updated = false;
       if (isInteracting) {
-        updated =
-          multiplier > 1
-            ? applyInteractiveDegradation(
-                state,
-                config,
-                multiplier,
-                scaleFloorsRef.current.minInteractiveScale
-              )
-            : applyInteractiveRecovery(state, config, multiplier);
+        const prevScale = state.interactiveResolutionScale;
+        if (multiplier > 1) {
+          updated = applyInteractiveDegradation(
+            state,
+            config,
+            multiplier,
+            scaleFloorsRef.current.minInteractiveScale
+          );
+          if (state.interactiveResolutionScale < prevScale - 1e-6) {
+            const elapsedSinceStepUp = now - extra.lastDprStepUpAt;
+            if (extra.lastDprStepUpAt > 0 && elapsedSinceStepUp >= 0 && elapsedSinceStepUp < 4000) {
+              extra.dprStepUpStreak = Math.min(2, extra.dprStepUpStreak + 1);
+            } else if (extra.lastDprStepUpAt > 0) {
+              extra.dprStepUpStreak = 0;
+            }
+            extra.lastDprStepUpAt = 0;
+            extra.dprStepUpHoldUntil = now + 2000 * (1 << extra.dprStepUpStreak);
+          }
+        } else {
+          if (
+            extra.dprStepUpStreak > 0 &&
+            extra.lastDprStepUpAt > 0 &&
+            now - extra.lastDprStepUpAt >= 4000
+          ) {
+            extra.dprStepUpStreak = 0;
+            extra.lastDprStepUpAt = 0;
+          }
+          // Cost-matched headroom + 60Hz vsync floor + exponential hold cooldown prevent
+          // both 0.25x DPR limit-cycle thrashing and 60Hz (16.67ms) recovery deadlocks.
+          const recoveryHeadroomRatio = state.interactiveResolutionScale < 0.75 ? 0.5 : 0.6;
+          const dprRecoveryCeiling = Math.max(
+            interactiveTargetSec * recoveryHeadroomRatio,
+            0.0185
+          );
+          const canRecoverResolutionScale =
+            now >= extra.dprStepUpHoldUntil &&
+            smoothedDeltaRef.current < dprRecoveryCeiling;
+          updated = applyInteractiveRecovery(
+            state,
+            config,
+            multiplier,
+            canRecoverResolutionScale
+          );
+          if (state.interactiveResolutionScale > prevScale + 1e-6) {
+            extra.lastDprStepUpAt = now;
+          }
+        }
 
         const tiersExhausted =
           state.interactiveResolutionScale <= scaleFloorsRef.current.minInteractiveScale + 1e-6 &&
@@ -496,16 +651,10 @@ export function usePerformanceAdaptation(
           state.interactiveEpsilon >= config.maxInteractiveEpsilon - 1e-9 &&
           state.interactiveIterations <= config.minInteractiveIterations;
 
-        const effectiveDemand = opts?.precisionDemand ?? opts?.zoom;
-        const canUseF32Valve = Boolean(
-          opts?.allowInteractiveF32Fallback &&
-            opts?.isDeepZoom &&
-            !(effectiveDemand !== undefined && effectiveDemand >= MAX_F32_FALLBACK_ZOOM)
-        );
-
         if (
           canUseF32Valve &&
-          (delta > 0.35 || (tiersExhausted && smoothedDeltaRef.current > 0.045))
+          ((delta > 0.35 && consecutiveSlowCountRef.current >= 2) ||
+            (tiersExhausted && smoothedDeltaRef.current > 0.045))
         ) {
           if (!extra.forceInteractiveF32) {
             extra.forceInteractiveF32 = true;
@@ -516,20 +665,7 @@ export function usePerformanceAdaptation(
           }
         }
 
-        const isFullyRecovered =
-          state.interactiveResolutionScale >= 1.0 - 1e-6 &&
-          state.interactiveSteps >= config.interactiveSteps &&
-          state.interactiveEpsilon <= config.defaultInteractiveEpsilon + 1e-9 &&
-          state.interactiveIterations >= config.defaultInteractiveIterations;
-
-        const cooldownActive = now < extra.f32CooldownUntil || extra.f32TripCount >= 2;
-        if (extra.forceInteractiveF32 && (!canUseF32Valve || (isFullyRecovered && !cooldownActive))) {
-          extra.forceInteractiveF32 = false;
-          if (!canUseF32Valve) {
-            extra.f32TripCount = 0;
-            extra.f32CooldownUntil = 0;
-          }
-          setExtraValues({ ...extra });
+        if (maybeReleaseForceF32()) {
           updated = true;
         }
       } else if (!extra.manualSettledOverride) {
@@ -655,6 +791,27 @@ export function usePerformanceAdaptation(
     [fractalType, syncReactState]
   );
 
+  /**
+   * Restores factory adaptive defaults for the active fractal, clears manual overrides
+   * and backoff/fallback flags, and re-runs one-shot settled selection if currently settled.
+   */
+  const resetKnobs = useCallback(() => {
+    const config = FRACTAL_CONFIGS[fractalType.toString()];
+    if (!config) return;
+    const nextState = createDefaultAdaptationState(config);
+    const nextExtra = createDefaultExtraState();
+    const tierId = optionsRef.current?.tierId;
+    if (!isInteracting && tierId !== undefined) {
+      selectSettledTargetOnce(nextState, config, tierId);
+    }
+    stateRef.current[fractalType] = nextState;
+    extraRef.current[fractalType] = nextExtra;
+    sampleCountRef.current = 0;
+    smoothedDeltaRef.current = 1 / 30;
+    consecutiveSlowCountRef.current = 0;
+    syncReactState();
+  }, [fractalType, isInteracting, syncReactState]);
+
   const defaultSamples =
     options?.defaultSettledSamples ??
     (options?.tierId === 'desktop-high' ? 16 : options?.tierId === 'mobile-low' ? 6 : 10);
@@ -669,6 +826,7 @@ export function usePerformanceAdaptation(
     forceInteractiveF32: liveExtra.forceInteractiveF32,
     onFrameTime,
     overrideKnobs,
+    resetKnobs,
     resetSettledTiles,
     smoothedDelta: smoothedDeltaRef.current,
   };
@@ -779,7 +937,8 @@ function applyInteractiveDegradation(
 function applyInteractiveRecovery(
   state: AdaptationState,
   config: FractalConfig,
-  multiplier: number
+  multiplier: number,
+  canRecoverResolutionScale: boolean = true
 ): boolean {
   let updated = false;
   let budget = 1 / multiplier;
@@ -820,8 +979,8 @@ function applyInteractiveRecovery(
     }
   }
 
-  // Restore Tier 1 -> 1.0
-  if (budget > 1.001 && state.interactiveResolutionScale < 1.0) {
+  // Restore Tier 1 -> 1.0 (gated by directional cooldown & headroom to prevent 0.25x DPR thrashing)
+  if (canRecoverResolutionScale && budget > 1.001 && state.interactiveResolutionScale < 1.0) {
     const prevScale = state.interactiveResolutionScale;
     const nextScale = Math.min(1.0, prevScale * Math.sqrt(budget));
     if (nextScale > prevScale) {
@@ -850,7 +1009,7 @@ function applyInteractiveRecovery(
 
 /**
  * Severe-lag degradation in settled mode: sheds resolution scale first before relaxing
- * epsilon/iterations down toward the interactive baseline.
+ * epsilon, iterations, and raymarch steps down toward the interactive baseline.
  */
 function applySettledLagDegradation(
   state: AdaptationState,
@@ -888,6 +1047,16 @@ function applySettledLagDegradation(
       );
       if (nextIter < state.settledIterations) {
         state.settledIterations = nextIter;
+        updated = true;
+      }
+    }
+    if (state.settledSteps > state.interactiveSteps) {
+      const nextSteps = Math.max(
+        state.interactiveSteps,
+        Math.floor(state.settledSteps / remSplit)
+      );
+      if (nextSteps < state.settledSteps) {
+        state.settledSteps = nextSteps;
         updated = true;
       }
     }
@@ -930,6 +1099,16 @@ function applySettledAdjustment(
       );
       if (nextIter > state.settledIterations) {
         state.settledIterations = nextIter;
+        updated = true;
+      }
+    }
+    if (state.settledSteps < config.settledSteps) {
+      const nextSteps = Math.min(
+        config.settledSteps,
+        Math.ceil(state.settledSteps / splitMultiplier)
+      );
+      if (nextSteps > state.settledSteps) {
+        state.settledSteps = nextSteps;
         updated = true;
       }
     }

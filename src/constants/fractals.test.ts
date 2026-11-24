@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { FRACTAL_CONFIGS, FRACTAL_NAMES } from './fractals';
+import {
+  FRACTAL_CONFIGS,
+  FRACTAL_NAMES,
+  FRACTAL_PARAM_BOUNDS,
+  FRACTAL_PARAM_SPECS,
+  clampFractalParams,
+} from './fractals';
 
 describe('Fractal Constants', () => {
   it('should have names for all defined configurations', () => {
@@ -29,6 +35,7 @@ describe('Fractal Constants', () => {
       expect(config.defaultInteractiveIterations).toBeGreaterThanOrEqual(config.minInteractiveIterations);
       expect(config.maxInteractiveIterations).toBeGreaterThanOrEqual(config.defaultInteractiveIterations);
       expect(config.minSettledIterations).toBeGreaterThan(0);
+      expect(config.minSettledIterations).toBeGreaterThanOrEqual(config.minInteractiveIterations);
       expect(config.defaultSettledIterations).toBeGreaterThanOrEqual(config.minSettledIterations);
       expect(config.maxSettledIterations).toBeGreaterThanOrEqual(config.defaultSettledIterations);
       expect(config.maxSettledIterations).toBeGreaterThanOrEqual(config.maxInteractiveIterations);
@@ -58,5 +65,79 @@ describe('Fractal Constants', () => {
       expect(typeof config.slicer.enabled).toBe('boolean');
       expect([0, 1, 2]).toContain(config.slicer.axis);
     });
+  });
+
+  it('defines 3 valid FRACTAL_PARAM_SPECS per fractal matching bounds and defaults', () => {
+    for (const key of Object.keys(FRACTAL_CONFIGS)) {
+      const cfg = FRACTAL_CONFIGS[key];
+      const specs = FRACTAL_PARAM_SPECS[key];
+      const bounds = FRACTAL_PARAM_BOUNDS[key];
+
+      expect(specs).toBeDefined();
+      expect(specs.length).toBe(3);
+      expect(specs.map((s) => s.key)).toEqual(['param1', 'param2', 'param3']);
+
+      for (const spec of specs) {
+        expect(spec.label.length).toBeGreaterThan(0);
+        expect(spec.min).toBeLessThan(spec.max);
+        expect(spec.step).toBeGreaterThan(0);
+
+        const defVal = cfg.parameters[spec.key];
+        expect(defVal).toBeGreaterThanOrEqual(spec.min);
+        expect(defVal).toBeLessThanOrEqual(spec.max);
+        expect(bounds[spec.key]).toEqual([spec.min, spec.max]);
+        // Every default parameter must sit strictly on its slider step grid
+        const gridSteps = (defVal - spec.min) / spec.step;
+        expect(Math.abs(gridSteps - Math.round(gridSteps))).toBeLessThan(1e-6);
+      }
+
+      const clampedLow = clampFractalParams(Number(key), {
+        param1: -999,
+        param2: -999,
+        param3: -999,
+      });
+      const clampedHigh = clampFractalParams(Number(key), {
+        param1: 999,
+        param2: 999,
+        param3: 999,
+      });
+      expect(clampedLow).toEqual({
+        param1: specs[0].min,
+        param2: specs[1].min,
+        param3: specs[2].min,
+      });
+      // Clamped high/low bounds checks
+      expect(clampedHigh).toEqual({
+        param1: specs[0].max,
+        param2: specs[1].max,
+        param3: specs[2].max,
+      });
+    }
+  });
+
+  it('enforces tightened interactive quality floors across Julia, Apollonian, Menger, and Sierpinski', () => {
+    const menger = FRACTAL_CONFIGS['1'];
+    expect(menger.minInteractiveIterations).toBeGreaterThanOrEqual(6);
+
+    const julia = FRACTAL_CONFIGS['2'];
+    expect(julia.minInteractiveIterations).toBeGreaterThanOrEqual(40);
+    expect(julia.defaultInteractiveIterations).toBeGreaterThanOrEqual(48);
+    expect(julia.minSettledIterations).toBeGreaterThanOrEqual(64);
+    expect(julia.minInteractiveSteps).toBeGreaterThanOrEqual(64);
+    expect(julia.interactiveSteps).toBeGreaterThanOrEqual(96);
+    expect(julia.defaultInteractiveEpsilon).toBeLessThanOrEqual(0.0004);
+    expect(julia.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0009);
+
+    const sierpinski = FRACTAL_CONFIGS['3'];
+    expect(sierpinski.minInteractiveSteps).toBeGreaterThanOrEqual(56);
+    expect(sierpinski.interactiveSteps).toBeGreaterThanOrEqual(80);
+    expect(sierpinski.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0012);
+
+    const apollonian = FRACTAL_CONFIGS['5'];
+    expect(apollonian.minInteractiveIterations).toBeGreaterThanOrEqual(6);
+    expect(apollonian.minInteractiveSteps).toBeGreaterThanOrEqual(64);
+    expect(apollonian.interactiveSteps).toBeGreaterThanOrEqual(96);
+    expect(apollonian.defaultInteractiveEpsilon).toBeLessThanOrEqual(0.0005);
+    expect(apollonian.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0012);
   });
 });

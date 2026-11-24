@@ -161,5 +161,26 @@ describe('SlicerControls', () => {
       fireEvent.click(screen.getByText('Slicer Controls'));
       expect(onExpandToggle).toHaveBeenCalledTimes(1);
     });
+
+    it('matches visible Offset label with Slicer Offset aria-label and groups X/Y/Z axis toggles', () => {
+      render(
+        <SlicerPanel
+          enabled={true}
+          offset={0.25}
+          axis={0}
+          expanded={true}
+          onExpandToggle={vi.fn()}
+          onUpdate={vi.fn()}
+          isDragging={false}
+          draggingParam={null}
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByText('Offset')).toBeInTheDocument();
+      expect(screen.getByRole('slider', { name: 'Slicer Offset' })).toBeInTheDocument();
+      expect(screen.getByRole('group', { name: 'Slicer axis' })).toBeInTheDocument();
+    });
   });
 });

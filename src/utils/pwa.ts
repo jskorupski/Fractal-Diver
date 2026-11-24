@@ -5,12 +5,28 @@
 
 export const IDLE_UPDATE_RELOAD_MS = 5 * 60 * 1000;
 export const UPDATE_CHECK_THROTTLE_MS = 60_000;
+export const PWA_RELOAD_VIEW_STORAGE_KEY = 'fractal-diver:pwa-reload-view';
 
-export interface PwaRegistrationOptions {
+export interface PwaReloadHooks {
+  canReload?: () => boolean;
+  beforeReload?: () => void;
+}
+
+export interface PwaRegistrationOptions extends PwaReloadHooks {
   isDev?: boolean;
   port?: string;
   reloadPage?: () => void;
   now?: () => number;
+}
+
+let activeReloadHooks: PwaReloadHooks | null = null;
+
+/**
+ * Registers runtime reload guards/persistence callbacks (e.g. deferring idle SW reloads
+ * during wallpaper export and saving the active fractal view across silent reloads).
+ */
+export function setPwaReloadHooks(hooks: PwaReloadHooks | null): void {
+  activeReloadHooks = hooks;
 }
 
 /**
@@ -66,6 +82,23 @@ export function registerPwaServiceWorker(options: PwaRegistrationOptions = {}): 
   let disposed = false;
   let loadTimer: ReturnType<typeof setTimeout> | null = null;
 
+  const attemptReload = (): boolean => {
+    const canReloadFn = options.canReload ?? activeReloadHooks?.canReload;
+    if (canReloadFn && !canReloadFn()) {
+      pendingControllerUpdate = true;
+      return false;
+    }
+    const beforeReloadFn = options.beforeReload ?? activeReloadHooks?.beforeReload;
+    try {
+      beforeReloadFn?.();
+    } catch {
+      // Ignore storage/persistence errors before reload
+    }
+    pendingControllerUpdate = false;
+    reloadPage();
+    return true;
+  };
+
   const onControllerChange = () => {
     if (disposed) return;
     if (!hadInitialController) {
@@ -77,7 +110,7 @@ export function registerPwaServiceWorker(options: PwaRegistrationOptions = {}): 
       hiddenSince !== null &&
       now() - hiddenSince >= IDLE_UPDATE_RELOAD_MS
     ) {
-      reloadPage();
+      attemptReload();
       return;
     }
     pendingControllerUpdate = true;
@@ -95,9 +128,9 @@ export function registerPwaServiceWorker(options: PwaRegistrationOptions = {}): 
       hiddenSince !== null &&
       now() - hiddenSince >= IDLE_UPDATE_RELOAD_MS
     ) {
-      pendingControllerUpdate = false;
-      reloadPage();
-      return;
+      if (attemptReload()) {
+        return;
+      }
     }
 
     hiddenSince = null;

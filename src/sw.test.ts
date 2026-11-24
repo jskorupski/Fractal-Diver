@@ -263,4 +263,80 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
     const intercepted = await h.dispatchFetch('http://localhost:3000/', { mode: 'navigate' });
     expect(intercepted).toBeUndefined();
   });
+
+  it('keys navigation under "/" without per-hash cache bloat and resolves #v= URLs offline', async () => {
+    const h = createSwHarness({ port: '443' });
+    h.fetchMock.mockImplementation(async (url: string) => {
+      return new Response(`asset:${url}`, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    });
+
+    await h.dispatchExtendable('install');
+    await h.dispatchExtendable('activate');
+    h.fetchMock.mockClear();
+
+    const sharedA = 'https://fractal.skorupski.org/#v=eyJmIjo0fQ';
+    const sharedB = 'https://fractal.skorupski.org/#v=eyJmIjoyfQ';
+    h.fetchMock.mockResolvedValueOnce(
+      new Response('<html>online-shared-shell</html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    );
+
+    const onlineRes = await h.dispatchFetch(sharedA, {
+      mode: 'navigate',
+      destination: 'document',
+    });
+    expect(await onlineRes!.text()).toBe('<html>online-shared-shell</html>');
+
+    const shellStoreKeys = Array.from(
+      (await h.ensureStore('fractal-diver-dev-shell')).keys?.() ?? [],
+    );
+    expect(shellStoreKeys.some((k) => String(k).includes('#v='))).toBe(false);
+    const runtimeStoreKeys = Array.from(
+      (await h.ensureStore('fractal-diver-dev-runtime')).keys?.() ?? [],
+    );
+    expect(runtimeStoreKeys.some((k) => String(k).includes('#v='))).toBe(false);
+
+    h.fetchMock.mockRejectedValueOnce(new Error('ERR_INTERNET_DISCONNECTED'));
+    const offlineShared = await h.dispatchFetch(sharedB, {
+      mode: 'navigate',
+      destination: 'document',
+    });
+    expect(offlineShared!.status).toBe(200);
+    expect(offlineShared!.redirected).toBe(false);
+    expect(await offlineShared!.text()).toBe('<html>online-shared-shell</html>');
+  });
+
+  it('aborts SW install when critical root or /assets/* bundle fails, tolerates optional icon failures, and preserves non-fractal-diver caches on activate', async () => {
+    // 1. Failing critical root "/" rejects install and never calls skipWaiting()
+    const hCrit = createSwHarness({ port: '443' });
+    hCrit.fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/') return new Response('Server Error', { status: 503 });
+      return new Response(`ok:${url}`, { status: 200 });
+    });
+    await expect(hCrit.dispatchExtendable('install')).rejects.toThrow(/Critical precache failed/);
+    expect(hCrit.skipWaiting).not.toHaveBeenCalled();
+
+    // 2. Failing optional icon still succeeds install, and activate only deletes fractal-diver-* caches
+    const hOpt = createSwHarness({ port: '443' });
+    hOpt.ensureStore('fractal-diver-old-shell').set('/', new Response('stale'));
+    hOpt.ensureStore('other-origin-app-cache').set('/data', new Response('keep'));
+    hOpt.fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/apple-touch-icon.png') {
+        throw new Error('transient icon error');
+      }
+      return new Response(`ok:${url}`, { status: 200 });
+    });
+
+    await hOpt.dispatchExtendable('install');
+    expect(hOpt.skipWaiting).toHaveBeenCalledTimes(1);
+
+    await hOpt.dispatchExtendable('activate');
+    expect(hOpt.stores.has('fractal-diver-old-shell')).toBe(false);
+    expect(hOpt.stores.has('other-origin-app-cache')).toBe(true);
+  });
 });

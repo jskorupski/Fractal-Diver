@@ -183,25 +183,27 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     };
 
     const unitRot = props.rotation.clone().normalize();
-    const cam =
+    const hasValidCameraPos =
       Array.isArray(props.cameraPosition) &&
       props.cameraPosition.length === 3 &&
+      props.cameraPosition.every((v) => typeof v === 'number' && Number.isFinite(v)) &&
       typeof props.focusDist === 'number' &&
-      Number.isFinite(props.focusDist)
-        ? {
-            position: [
-              props.cameraPosition[0],
-              props.cameraPosition[1],
-              props.cameraPosition[2],
-            ] as Vec3Tuple,
-            focusDist: Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, props.focusDist)),
-            rotation: unitRot,
-          }
-        : legacyToCamera({
-            zoom: props.zoom ?? 1.0,
-            offset: props.offset ?? new THREE.Vector3(0, 0, 0),
-            rotation: unitRot,
-          });
+      Number.isFinite(props.focusDist);
+    const cam = hasValidCameraPos
+      ? {
+          position: [
+            props.cameraPosition![0],
+            props.cameraPosition![1],
+            props.cameraPosition![2],
+          ] as Vec3Tuple,
+          focusDist: Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, props.focusDist!)),
+          rotation: unitRot,
+        }
+      : legacyToCamera({
+          zoom: props.zoom ?? 1.0,
+          offset: props.offset ?? new THREE.Vector3(0, 0, 0),
+          rotation: unitRot,
+        });
 
     const zoomVal = 5.0 / cam.focusDist;
     const limbs = splitVec3To3Limbs(cam.position);
@@ -399,7 +401,8 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     }
 
     checkDeviceLost();
-    // Final single-pass blit onto tone-mapped SRGBColorSpace canvas
+    // Final single-pass blit onto tone-mapped SRGBColorSpace canvas, followed immediately by
+    // synchronous 2D canvas readback in the same JS turn before WebGPU expires getCurrentTexture().
     blitTexNode.value = rts[lastWriteIdx].texture;
     mesh.material = blitMat;
     renderer.setScissorTest?.(false);
@@ -407,11 +410,6 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     renderer.autoClear = true;
     rendererAny._nodes?.nodeFrame?.update?.();
     renderer.render(scene, camera);
-
-    if (typeof queue?.onSubmittedWorkDone === 'function') {
-      await queue.onSubmittedWorkDone();
-    }
-    checkDeviceLost();
 
     finalCanvas = document.createElement('canvas');
     finalCanvas.width = finalWidth;

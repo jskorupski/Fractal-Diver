@@ -51,7 +51,10 @@ import {
   getGpuTierConfig,
   type GpuTierConfig,
 } from '../utils/gpuTier';
-import type { FrameTimeSliceMeta } from '../hooks/usePerformanceAdaptation';
+import {
+  MAX_F32_FALLBACK_ZOOM,
+  type FrameTimeSliceMeta,
+} from '../hooks/usePerformanceAdaptation';
 
 export {
   INTERACTIVE_PIXEL_BUDGET,
@@ -97,6 +100,7 @@ interface FractalCanvasProps {
   forceInteractiveF32?: boolean;
   onDprChange?: (dpr: number) => void;
   onTierDetected?: (tier: GpuTierConfig) => void;
+  onPrecisionModeChange?: (isDf64: boolean) => void;
   onAccumulationInvalidated?: () => void;
   isSettledQualityLocked?: boolean;
   onFrameTime?: (delta: number, isMoving: boolean, meta?: FrameTimeSliceMeta) => void;
@@ -112,14 +116,45 @@ interface FractalCanvasProps {
   onMouseDown: (e: React.MouseEvent) => void;
   onMouseMove: (e: React.MouseEvent) => void;
   onMouseUp: () => void;
-  onMouseLeave: () => void;
+  onMouseLeave?: () => void;
   onDoubleClick?: (e: React.MouseEvent) => void;
   cameraJumpId?: number;
+  wallSlideId?: number;
 }
 
 const tempMat4 = new THREE.Matrix4();
 const tempForward = new THREE.Vector3();
+const tempNextRot = new THREE.Quaternion();
+const tempCurRotInv = new THREE.Quaternion();
+const tempDeltaQ = new THREE.Quaternion();
+const tempStepQ = new THREE.Quaternion();
+const tempAxis = new THREE.Vector3();
+const tempDp = new THREE.Vector3();
+const tempDpPar = new THREE.Vector3();
+const tempDpPerp = new THREE.Vector3();
+const tempCross = new THREE.Vector3();
+const tempPivot = new THREE.Vector3();
+const tempRel = new THREE.Vector3();
 const SMOOTH_EPSILON = 1.5e-4;
+const MAX_INIT_RETRIES = 3;
+
+function applyRendererBufferSize(
+  renderer: WebGPURenderer,
+  width: number,
+  height: number,
+  dpr: number,
+  prevDpr?: number,
+) {
+  const rAny = renderer as any;
+  if (typeof rAny.setDrawingBufferSize === 'function') {
+    rAny.setDrawingBufferSize(width, height, dpr);
+    return;
+  }
+  if (prevDpr !== dpr) {
+    renderer.setPixelRatio(dpr);
+  }
+  renderer.setSize(width, height, false);
+}
 
 function normalizeQuat(q: THREE.Quaternion): THREE.Quaternion {
   const len = Math.hypot(q.x, q.y, q.z, q.w);
@@ -129,31 +164,62 @@ function normalizeQuat(q: THREE.Quaternion): THREE.Quaternion {
   return new THREE.Quaternion(q.x / len, q.y / len, q.z / len, q.w / len);
 }
 
-function resolveTargetCamera(p: {
-  cameraPosition?: Vec3Tuple;
-  focusDist?: number;
-  zoom?: number;
-  offset?: THREE.Vector3;
-  rotation: THREE.Quaternion;
-}) {
+function resolveTargetCamera(
+  p: {
+    cameraPosition?: Vec3Tuple;
+    focusDist?: number;
+    zoom?: number;
+    offset?: THREE.Vector3;
+    rotation: THREE.Quaternion;
+  },
+  fallbackPos?: Vec3Tuple,
+) {
   const unitRot = normalizeQuat(p.rotation);
-  if (
+  const hasValidCanonicalPos =
     Array.isArray(p.cameraPosition) &&
     p.cameraPosition.length === 3 &&
-    typeof p.focusDist === 'number' &&
-    Number.isFinite(p.focusDist)
-  ) {
+    Number.isFinite(p.cameraPosition[0]) &&
+    Number.isFinite(p.cameraPosition[1]) &&
+    Number.isFinite(p.cameraPosition[2]);
+  const hasValidFocusDist = typeof p.focusDist === 'number' && Number.isFinite(p.focusDist);
+
+  if (hasValidCanonicalPos && hasValidFocusDist) {
     return {
-      position: [p.cameraPosition[0], p.cameraPosition[1], p.cameraPosition[2]] as Vec3Tuple,
-      focusDist: Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, p.focusDist)),
+      position: [p.cameraPosition![0], p.cameraPosition![1], p.cameraPosition![2]] as Vec3Tuple,
+      focusDist: Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, p.focusDist!)),
       rotation: unitRot,
     };
   }
-  return legacyToCamera({
-    zoom: p.zoom ?? 1.0,
-    offset: p.offset ?? new THREE.Vector3(0, 0, 0),
+  const safeOffset =
+    p.offset &&
+    Number.isFinite(p.offset.x) &&
+    Number.isFinite(p.offset.y) &&
+    Number.isFinite(p.offset.z)
+      ? p.offset
+      : new THREE.Vector3(0, 0, 0);
+  const safeZoom =
+    typeof p.zoom === 'number' && Number.isFinite(p.zoom) && p.zoom > 0 ? p.zoom : 1.0;
+  const legacyCam = legacyToCamera({
+    zoom: safeZoom,
+    offset: safeOffset,
     rotation: unitRot,
   });
+  if (
+    fallbackPos &&
+    Array.isArray(p.cameraPosition) &&
+    Number.isFinite(fallbackPos[0]) &&
+    Number.isFinite(fallbackPos[1]) &&
+    Number.isFinite(fallbackPos[2])
+  ) {
+    return {
+      position: [fallbackPos[0], fallbackPos[1], fallbackPos[2]] as Vec3Tuple,
+      focusDist: hasValidFocusDist
+        ? Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, p.focusDist!))
+        : legacyCam.focusDist,
+      rotation: unitRot,
+    };
+  }
+  return legacyCam;
 }
 
 function halton(index: number, base: number): number {
@@ -193,11 +259,11 @@ export default function FractalCanvas(props: FractalCanvasProps) {
   const isReadyRef = useRef(false);
   const [retryCount, setRetryCount] = useState(0);
   const [statusMessage, setStatusMessage] = useState('INITIALIZING WEBGPU...');
+  const [isErrorStatus, setIsErrorStatus] = useState(false);
   const [isDprSettled, setIsDprSettled] = useState(() => !props.isInteracting);
   const effectiveDprSettled = isDprSettled && !props.isInteracting;
   const isDprSettledRef = useRef(effectiveDprSettled);
   isDprSettledRef.current = effectiveDprSettled;
-  const [appliedDpr, setAppliedDpr] = useState(1);
   const lastConfiguredRef = useRef<{
     width: number;
     height: number;
@@ -226,6 +292,8 @@ export default function FractalCanvas(props: FractalCanvasProps) {
   onDprChangeRef.current = props.onDprChange;
   const onTierDetectedRef = useRef(props.onTierDetected);
   onTierDetectedRef.current = props.onTierDetected;
+  const onPrecisionModeChangeRef = useRef(props.onPrecisionModeChange);
+  onPrecisionModeChangeRef.current = props.onPrecisionModeChange;
   const onAccumulationInvalidatedRef = useRef(props.onAccumulationInvalidated);
   onAccumulationInvalidatedRef.current = props.onAccumulationInvalidated;
 
@@ -249,8 +317,13 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     computePrecisionMode(initialCamera.position, 5.0 / initialCamera.focusDist, 0),
   );
   const lastEffectivePrecisionModeRef = useRef<0 | 1>(precisionModeRef.current);
+  const lastReportedDf64Ref = useRef<boolean>(precisionModeRef.current === 1);
   const lastRenderedFractalTypeRef = useRef<number>(props.fractalType);
   const lastHandledJumpIdRef = useRef<number>(props.cameraJumpId ?? 0);
+  const lastHandledWallSlideIdRef = useRef<number>(props.wallSlideId ?? 0);
+  const disableArcUntilConvergedRef = useRef<boolean>(false);
+  const isStillSmoothingRef = useRef<boolean>(false);
+  const initFailureCountRef = useRef<number>(0);
   const hasWarmedAltRef = useRef<boolean>(false);
   const warmAltPipelinesRef = useRef<(() => void) | null>(null);
   const f32InteractiveReadyRef = useRef<boolean>(false);
@@ -264,6 +337,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
   const pingPongRef = useRef<0 | 1>(0);
   const lastCompletedTargetRef = useRef<0 | 1>(0);
   const sampleIndexRef = useRef<number>(0);
+  const accumStartMsRef = useRef<number>(0);
   const tileIndexRef = useRef<number>(0);
   const activeTileCountRef = useRef<number>(1);
   const accumValidRef = useRef<boolean>(false);
@@ -426,6 +500,19 @@ export default function FractalCanvas(props: FractalCanvasProps) {
   const blitMaterialRef = useRef<MeshBasicNodeMaterial>(materials.blitMat);
   const prevMaterialsRef = useRef(materials);
 
+  const armDprSettleTimer = useCallback(() => {
+    if (dprSettleTimerRef.current !== null) {
+      clearTimeout(dprSettleTimerRef.current);
+      dprSettleTimerRef.current = null;
+    }
+    dprSettleTimerRef.current = setTimeout(() => {
+      dprSettleTimerRef.current = null;
+      if (!propsRef.current.isInteracting && !isStillSmoothingRef.current) {
+        setIsDprSettled(true);
+      }
+    }, 150);
+  }, []);
+
   const flushPendingCanvasResize = useCallback((renderer: WebGPURenderer) => {
     const pend = pendingCanvasResizeRef.current;
     if (!pend) return;
@@ -437,10 +524,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       applied.height !== pend.height ||
       applied.dpr !== pend.dpr
     ) {
-      if (applied?.dpr !== pend.dpr) {
-        renderer.setPixelRatio(pend.dpr);
-      }
-      renderer.setSize(pend.width, pend.height, false);
+      applyRendererBufferSize(renderer, pend.width, pend.height, pend.dpr, applied?.dpr);
       appliedCanvasRef.current = pend;
     }
   }, []);
@@ -461,6 +545,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       const activeBudget = isDeepZoom
         ? getDeepZoomDprBudget(tierRef.current.id, tierRef.current.dprBudget)
         : tierRef.current.dprBudget;
+      const prevDpr = !settled ? lastConfiguredRef.current?.dpr : undefined;
       const nextDpr = calculateTargetDpr(
         width,
         height,
@@ -468,6 +553,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         settled,
         scale,
         activeBudget,
+        prevDpr,
       );
       const physW = Math.max(1, Math.floor(width * nextDpr));
       const physH = Math.max(1, Math.floor(height * nextDpr));
@@ -513,10 +599,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       }
 
       if (applyCanvasImmediately || !hasPresentedFrameRef.current) {
-        if (appliedCanvasRef.current?.dpr !== nextDpr) {
-          renderer.setPixelRatio(nextDpr);
-        }
-        renderer.setSize(safeW, safeH, false);
+        applyRendererBufferSize(renderer, safeW, safeH, nextDpr, appliedCanvasRef.current?.dpr);
         appliedCanvasRef.current = { width: safeW, height: safeH, dpr: nextDpr };
         pendingCanvasResizeRef.current = null;
         screenDirtyRef.current = true;
@@ -527,7 +610,6 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         }
       }
 
-      setAppliedDpr(nextDpr);
       onDprChangeRef.current?.(nextDpr);
       return true;
     },
@@ -555,7 +637,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           : Math.max(0, (now - lastFrameTimeRef.current) / 1000);
       lastFrameTimeRef.current = now;
 
-      const targetCam = resolveTargetCamera(p);
+      const targetCam = resolveTargetCamera(p, smoothedPosition.current);
       if (lastRenderedFractalTypeRef.current !== p.fractalType) {
         lastRenderedFractalTypeRef.current = p.fractalType;
         const curSafeFocus = Math.max(MIN_FOCUS_DIST, smoothedFocusDist.current);
@@ -610,13 +692,15 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       if (isProgrammaticJump) {
         lastHandledJumpIdRef.current = jumpId;
         if (relPosDiff > 50 && curFocusDist < 0.05 && curFocusDist < targetFocusDist * 5) {
-          const approachDist = Math.min(MAX_FOCUS_DIST, targetFocusDist * 10);
+          const approachMult = targetFocusDist >= 0.5 ? 1.35 : 10;
+          const approachDist = Math.min(MAX_FOCUS_DIST, targetFocusDist * approachMult);
           tempForward.set(0, 0, 1).applyQuaternion(targetCam.rotation);
           const backoff = approachDist - targetFocusDist;
           smoothedFocusDist.current = approachDist;
           curPos[0] = targetCam.position[0] - tempForward.x * backoff;
           curPos[1] = targetCam.position[1] - tempForward.y * backoff;
           curPos[2] = targetCam.position[2] - tempForward.z * backoff;
+          precisionModeRef.current = computePrecisionMode(curPos, 5.0 / approachDist, 0);
           curFocusDist = Math.max(MIN_FOCUS_DIST, smoothedFocusDist.current);
           refScale = Math.max(1e-30, Math.min(curFocusDist, targetFocusDist));
           posDist = Math.hypot(
@@ -642,8 +726,12 @@ export default function FractalCanvas(props: FractalCanvasProps) {
 
       const isStillSmoothing =
         !posConverged || logScaleDiff > SMOOTH_EPSILON || rotDiff > SMOOTH_EPSILON;
+      isStillSmoothingRef.current = isStillSmoothing;
 
-      const lerpFactor = 1.0 - Math.exp(-12 * rawDelta);
+      const lerpFactor =
+        p.isInteracting && p.interactionType === 1
+          ? 1.0 - Math.exp(-22 * rawDelta)
+          : 1.0 - Math.exp(-12 * rawDelta);
       const zoomLerpFactor =
         logScaleDiff > 8.0 || relPosDiff > 3000 ? 1.0 - Math.exp(-28 * rawDelta) : lerpFactor;
 
@@ -662,32 +750,120 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         posAlpha = Math.max(0, Math.min(1, (nextFocusDist - curFocusDist) / focusSpan));
       }
 
+      if (rotDiff <= SMOOTH_EPSILON) {
+        tempNextRot.copy(targetCam.rotation);
+      } else {
+        tempNextRot.copy(smoothedRotation.current).slerp(targetCam.rotation, lerpFactor).normalize();
+      }
+
+      const wallSlideId = p.wallSlideId ?? 0;
+      if (wallSlideId !== lastHandledWallSlideIdRef.current) {
+        lastHandledWallSlideIdRef.current = wallSlideId;
+        disableArcUntilConvergedRef.current = true;
+      }
+
+      if (posConverged && rotDiff <= SMOOTH_EPSILON) {
+        disableArcUntilConvergedRef.current = false;
+      }
+
       if (posConverged) {
         curPos[0] = targetCam.position[0];
         curPos[1] = targetCam.position[1];
         curPos[2] = targetCam.position[2];
       } else {
-        const nextX = curPos[0] + (targetCam.position[0] - curPos[0]) * posAlpha;
-        const nextY = curPos[1] + (targetCam.position[1] - curPos[1]) * posAlpha;
-        const nextZ = curPos[2] + (targetCam.position[2] - curPos[2]) * posAlpha;
-        if (nextX === curPos[0] && nextY === curPos[1] && nextZ === curPos[2]) {
-          curPos[0] = targetCam.position[0];
-          curPos[1] = targetCam.position[1];
-          curPos[2] = targetCam.position[2];
-        } else {
-          curPos[0] = nextX;
-          curPos[1] = nextY;
-          curPos[2] = nextZ;
+        let usedArc = false;
+        if (
+          !disableArcUntilConvergedRef.current &&
+          logScaleDiff <= SMOOTH_EPSILON &&
+          rotDiff > 1e-4 &&
+          rotDiff < 3.05
+        ) {
+          tempCurRotInv.copy(smoothedRotation.current).invert();
+          tempDeltaQ.copy(targetCam.rotation).multiply(tempCurRotInv).normalize();
+          if (tempDeltaQ.w < 0) {
+            tempDeltaQ.set(-tempDeltaQ.x, -tempDeltaQ.y, -tempDeltaQ.z, -tempDeltaQ.w);
+          }
+          const sinHalf = Math.hypot(tempDeltaQ.x, tempDeltaQ.y, tempDeltaQ.z);
+          const halfAngle = Math.atan2(sinHalf, tempDeltaQ.w);
+          if (sinHalf > 1e-6 && halfAngle > 5e-5) {
+            tempAxis.set(tempDeltaQ.x / sinHalf, tempDeltaQ.y / sinHalf, tempDeltaQ.z / sinHalf);
+            tempDp.set(
+              targetCam.position[0] - curPos[0],
+              targetCam.position[1] - curPos[1],
+              targetCam.position[2] - curPos[2],
+            );
+            const parScalar = tempDp.dot(tempAxis);
+            tempDpPar.copy(tempAxis).multiplyScalar(parScalar);
+            tempDpPerp.copy(tempDp).sub(tempDpPar);
+            const halfCot = 0.5 / Math.tan(halfAngle);
+            tempCross.crossVectors(tempAxis, tempDpPerp).multiplyScalar(halfCot);
+            tempPivot
+              .set(
+                0.5 * (curPos[0] + targetCam.position[0]),
+                0.5 * (curPos[1] + targetCam.position[1]),
+                0.5 * (curPos[2] + targetCam.position[2]),
+              )
+              .add(tempCross);
+            const pivotDist = Math.hypot(
+              tempPivot.x - curPos[0],
+              tempPivot.y - curPos[1],
+              tempPivot.z - curPos[2],
+            );
+            const isPureOrbital =
+              Math.abs(parScalar) <= 0.02 * Math.max(1e-30, posDist) && rotDiff > 1e-3;
+            const maxPivotDist =
+              (isPureOrbital ? 200.0 : 12.0) * Math.max(curFocusDist, posDist);
+            if (Number.isFinite(pivotDist) && pivotDist <= maxPivotDist) {
+              tempStepQ.copy(tempNextRot).multiply(tempCurRotInv).normalize();
+              tempRel
+                .set(curPos[0] - tempPivot.x, curPos[1] - tempPivot.y, curPos[2] - tempPivot.z)
+                .applyQuaternion(tempStepQ);
+              const nextX = tempPivot.x + tempRel.x + tempDpPar.x * posAlpha;
+              const nextY = tempPivot.y + tempRel.y + tempDpPar.y * posAlpha;
+              const nextZ = tempPivot.z + tempRel.z + tempDpPar.z * posAlpha;
+              if (Number.isFinite(nextX) && Number.isFinite(nextY) && Number.isFinite(nextZ)) {
+                usedArc = true;
+                if (
+                  lerpFactor > 0 &&
+                  nextX === curPos[0] &&
+                  nextY === curPos[1] &&
+                  nextZ === curPos[2]
+                ) {
+                  curPos[0] = targetCam.position[0];
+                  curPos[1] = targetCam.position[1];
+                  curPos[2] = targetCam.position[2];
+                } else {
+                  curPos[0] = nextX;
+                  curPos[1] = nextY;
+                  curPos[2] = nextZ;
+                }
+              }
+            }
+          }
+        }
+        if (!usedArc) {
+          const nextX = curPos[0] + (targetCam.position[0] - curPos[0]) * posAlpha;
+          const nextY = curPos[1] + (targetCam.position[1] - curPos[1]) * posAlpha;
+          const nextZ = curPos[2] + (targetCam.position[2] - curPos[2]) * posAlpha;
+          if (
+            posAlpha > 0 &&
+            nextX === curPos[0] &&
+            nextY === curPos[1] &&
+            nextZ === curPos[2]
+          ) {
+            curPos[0] = targetCam.position[0];
+            curPos[1] = targetCam.position[1];
+            curPos[2] = targetCam.position[2];
+          } else {
+            curPos[0] = nextX;
+            curPos[1] = nextY;
+            curPos[2] = nextZ;
+          }
         }
       }
 
       smoothedFocusDist.current = nextFocusDist;
-
-      if (rotDiff <= SMOOTH_EPSILON) {
-        smoothedRotation.current.copy(targetCam.rotation);
-      } else {
-        smoothedRotation.current.slerp(targetCam.rotation, lerpFactor).normalize();
-      }
+      smoothedRotation.current.copy(tempNextRot);
 
       const isActivelyMoving = p.isInteracting || isStillSmoothing;
       const effectiveFocusDist = Math.max(MIN_FOCUS_DIST, smoothedFocusDist.current);
@@ -696,6 +872,11 @@ export default function FractalCanvas(props: FractalCanvasProps) {
 
       const rawMode = computePrecisionMode(curPos, zoomVal, precisionModeRef.current);
       precisionModeRef.current = rawMode;
+      const isDf64Now = rawMode === 1;
+      if (isDf64Now !== lastReportedDf64Ref.current) {
+        lastReportedDf64Ref.current = isDf64Now;
+        onPrecisionModeChangeRef.current?.(isDf64Now);
+      }
       const maxAbsOrigin = Math.max(
         Math.abs(curPos[0]),
         Math.abs(curPos[1]),
@@ -703,7 +884,9 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       );
       const precisionDemand = zoomVal * Math.max(1.0, maxAbsOrigin);
       const requestedMode: 0 | 1 =
-        isActivelyMoving && p.forceInteractiveF32 ? 0 : rawMode;
+        isActivelyMoving && p.forceInteractiveF32 && precisionDemand < MAX_F32_FALLBACK_ZOOM
+          ? 0
+          : rawMode;
       if (
         !hasWarmedAltRef.current &&
         ((rawMode === 1 && (!df64InteractiveReadyRef.current || !df64AccumReadyRef.current)) ||
@@ -785,6 +968,10 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       const precisionChanged = effectivePrecisionMode !== lastEffectivePrecisionModeRef.current;
       lastEffectivePrecisionModeRef.current = effectivePrecisionMode;
       if ((p.isInteracting || isStillSmoothing) && isDprSettledRef.current) {
+        if (dprSettleTimerRef.current !== null) {
+          clearTimeout(dprSettleTimerRef.current);
+          dprSettleTimerRef.current = null;
+        }
         isDprSettledRef.current = false;
         setIsDprSettled(false);
         const interactiveScale = p.interactiveResolutionScale ?? 1.0;
@@ -803,14 +990,18 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           !settledNow || screenDirtyRef.current,
         );
       }
-      if (!p.isInteracting && isStillSmoothing && dprSettleTimerRef.current !== null) {
-        clearTimeout(dprSettleTimerRef.current);
-        dprSettleTimerRef.current = setTimeout(() => {
+      if (!p.isInteracting && isStillSmoothing) {
+        if (dprSettleTimerRef.current !== null) {
+          clearTimeout(dprSettleTimerRef.current);
           dprSettleTimerRef.current = null;
-          if (!propsRef.current.isInteracting) {
-            setIsDprSettled(true);
-          }
-        }, 150);
+        }
+      } else if (
+        !p.isInteracting &&
+        !isStillSmoothing &&
+        !isDprSettledRef.current &&
+        dprSettleTimerRef.current === null
+      ) {
+        armDprSettleTimer();
       }
 
       const rendererAny = renderer as any;
@@ -918,8 +1109,14 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         const latest = propsRef.current;
         const shouldPauseWaitingForPipeline =
           mustWaitForPrecision && !isStillSmoothing && !latest.isInteracting;
+        const shouldPauseWaitingForDprSettle =
+          !isStillSmoothing &&
+          !latest.isInteracting &&
+          !isDprSettledRef.current &&
+          !screenDirtyRef.current;
         if (
           !shouldPauseWaitingForPipeline &&
+          !shouldPauseWaitingForDprSettle &&
           (isStillSmoothing || latest.isInteracting || !latest.isSettledQualityLocked)
         ) {
           scheduleFrame();
@@ -989,28 +1186,41 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         accumEpochRef.current += 1;
       }
 
+      const rawTileCount =
+        typeof p.settledTileCount === 'number' && Number.isFinite(p.settledTileCount)
+          ? p.settledTileCount
+          : 1;
+      const rawRequestedK = Math.max(1, Math.min(32, Math.floor(rawTileCount)));
+      const minDf64K =
+        effectivePrecisionMode === 1
+          ? zoomVal >= 1e5 || Math.floor(p.fractalType) === 2
+            ? tierRef.current.id === 'desktop-high'
+              ? 16
+              : 32
+            : tierRef.current.id === 'desktop-high'
+              ? 8
+              : 16
+          : 1;
+      const requestedK = Math.min(Math.max(rawRequestedK, minDf64K), Math.max(1, physH));
       if (tileIndexRef.current === 0) {
-        const rawRequestedK = Math.max(1, Math.min(32, Math.floor(p.settledTileCount ?? 1)));
-        const minDf64K =
-          effectivePrecisionMode === 1
-            ? zoomVal >= 1e5
-              ? tierRef.current.id === 'desktop-high'
-                ? 16
-                : 32
-              : tierRef.current.id === 'desktop-high'
-                ? 8
-                : 16
-            : 1;
-        const requestedK = Math.max(rawRequestedK, minDf64K);
-        activeTileCountRef.current = Math.min(requestedK, Math.max(1, physH));
+        activeTileCountRef.current = requestedK;
+      } else if (
+        requestedK > activeTileCountRef.current &&
+        activeTileCountRef.current > 0 &&
+        requestedK % activeTileCountRef.current === 0
+      ) {
+        const ratio = requestedK / activeTileCountRef.current;
+        tileIndexRef.current = tileIndexRef.current * ratio;
+        activeTileCountRef.current = requestedK;
       }
 
       const K = Math.min(activeTileCountRef.current, Math.max(1, physH));
       const df64SampleCap = tierRef.current.id === 'desktop-high' ? 4 : 2;
-      const requestedSamples = Math.max(
-        1,
-        Math.floor(p.targetSettledSamples ?? tierRef.current.defaultSettledSamples),
-      );
+      const rawSampleTarget =
+        typeof p.targetSettledSamples === 'number' && Number.isFinite(p.targetSettledSamples)
+          ? p.targetSettledSamples
+          : tierRef.current.defaultSettledSamples;
+      const requestedSamples = Math.max(1, Math.floor(rawSampleTarget));
       const baseTargetSamples =
         effectivePrecisionMode === 1 ? Math.min(requestedSamples, df64SampleCap) : requestedSamples;
       const kCapSamples =
@@ -1021,13 +1231,36 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           : K >= 8
             ? 4
             : 8;
-      const effectiveTargetSamples = Math.max(
+      const sliceStartMs = performance.now();
+      let effectiveTargetSamples = Math.max(
         sampleIndexRef.current + 1,
         K >= 4 ? Math.min(baseTargetSamples, kCapSamples) : baseTargetSamples,
       );
 
       const sampleIdx = Math.min(sampleIndexRef.current, effectiveTargetSamples - 1);
       const tileIdx = tileIndexRef.current;
+      if (sampleIdx === 0 && tileIdx === 0) {
+        accumStartMsRef.current = sliceStartMs;
+      }
+      const isLastTileOfSample = tileIdx >= K - 1;
+      if (
+        isLastTileOfSample &&
+        K >= 2 &&
+        sampleIdx + 1 < effectiveTargetSamples &&
+        accumStartMsRef.current > 0
+      ) {
+        const completedTilesBefore = sampleIdx * K + tileIdx;
+        const elapsedMs = Math.max(0, sliceStartMs - accumStartMsRef.current);
+        const estTotalMs =
+          completedTilesBefore > 0
+            ? (elapsedMs / completedTilesBefore) * ((sampleIdx + 1) * K)
+            : 0;
+        const estPerSampleMs = estTotalMs / (sampleIdx + 1);
+        const maxSettleBudgetMs = tierRef.current.id === 'desktop-high' ? 4000 : 3000;
+        if (estTotalMs + estPerSampleMs > maxSettleBudgetMs) {
+          effectiveTargetSamples = sampleIdx + 1;
+        }
+      }
 
       const writeIdx = pingPongRef.current;
       const readIdx: 0 | 1 = writeIdx === 0 ? 1 : 0;
@@ -1047,7 +1280,6 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       const y1 = Math.floor(((tileIdx + 1) * physH) / K);
       const tileH = y1 - y0;
 
-      const sliceStartMs = performance.now();
       const prevAutoClear = renderer.autoClear;
       const prevToneMapping = renderer.toneMapping;
       const prevColorSpace = renderer.outputColorSpace;
@@ -1077,7 +1309,6 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         }
       }
 
-      const isLastTileOfSample = tileIdx >= K - 1;
       if (isLastTileOfSample) {
         blitTexNode.value = writeRT.texture;
         mesh.material = blitMaterialRef.current;
@@ -1125,11 +1356,10 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           () => {
             if (rendererSessionRef.current !== sessionToken) return;
             settledSliceInFlightRef.current = false;
-            const hadPendingWake = pendingSettledWakeRef.current;
             pendingSettledWakeRef.current = false;
             if (!isReadyRef.current) return;
             const latest = propsRef.current;
-            if (accumEpochRef.current !== submittedEpoch || hadPendingWake) {
+            if (accumEpochRef.current !== submittedEpoch || screenDirtyRef.current) {
               if (latest.isVisible && !latest.isSettledQualityLocked) {
                 scheduleFrame();
               } else {
@@ -1137,14 +1367,18 @@ export default function FractalCanvas(props: FractalCanvasProps) {
               }
               return;
             }
+            if (!latest.isVisible) {
+              lastFrameTimeRef.current = null;
+              return;
+            }
+            if (latest.isInteracting || !isDprSettledRef.current) {
+              scheduleFrame();
+              return;
+            }
             const gpuDelta = Math.min(
               1.0,
               Math.max(0.001, (performance.now() - sliceStartMs) / 1000),
             );
-            if (latest.isInteracting || !isDprSettledRef.current) {
-              if (latest.isVisible) scheduleFrame();
-              return;
-            }
             latest.onFrameTime?.(gpuDelta, false, sliceMeta);
             if (!completedAccumulation && latest.isVisible && !latest.isSettledQualityLocked) {
               scheduleFrame();
@@ -1184,6 +1418,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       uniforms,
       historyTexNode,
       blitTexNode,
+      armDprSettleTimer,
       configureViewportSize,
       flushPendingCanvasResize,
     ],
@@ -1251,6 +1486,13 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     screenDirtyRef.current = true;
   }, [props.fractalType]);
 
+  // Sync initial deep-zoom precision state with parent if booting directly into df64
+  useEffect(() => {
+    if (precisionModeRef.current === 1) {
+      onPrecisionModeChangeRef.current?.(true);
+    }
+  }, []);
+
   // Drop to interactive DPR immediately on input or programmatic camera glide; step up to
   // settled DPR 150ms after interaction and smoothing end without swapchain thrashing.
   useEffect(() => {
@@ -1262,13 +1504,8 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       setIsDprSettled(false);
       return;
     }
-    if (!isDprSettled) {
-      dprSettleTimerRef.current = setTimeout(() => {
-        dprSettleTimerRef.current = null;
-        if (!propsRef.current.isInteracting) {
-          setIsDprSettled(true);
-        }
-      }, 150);
+    if (!isDprSettled && !isStillSmoothingRef.current) {
+      armDprSettleTimer();
     }
     return () => {
       if (dprSettleTimerRef.current !== null) {
@@ -1276,7 +1513,17 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         dprSettleTimerRef.current = null;
       }
     };
-  }, [props.isInteracting, isDprSettled]);
+  }, [props.isInteracting, isDprSettled, armDprSettleTimer]);
+
+  // Ensure any DPR settle timer armed inside renderFrame is cleared on unmount
+  useEffect(() => {
+    return () => {
+      if (dprSettleTimerRef.current !== null) {
+        clearTimeout(dprSettleTimerRef.current);
+        dprSettleTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Initialize WebGPURenderer, ping-pong RenderTargets, pre-warming, StrictMode serialization & device.lost retry
   useEffect(() => {
@@ -1320,12 +1567,13 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         resolutionScaleRef.current,
         initialDprBudget,
       );
+      const preInitW = Math.max(initialWidth, Math.ceil(1 / Math.max(0.01, initialDpr)));
+      const preInitH = Math.max(initialHeight, Math.ceil(1 / Math.max(0.01, initialDpr)));
 
-      const r = new WebGPURenderer({ canvas, antialias: false });
+      const r = new WebGPURenderer({ canvas, antialias: false, depth: false });
       r.outputColorSpace = THREE.SRGBColorSpace;
       r.toneMapping = THREE.ACESFilmicToneMapping;
-      r.setPixelRatio(initialDpr);
-      r.setSize(initialWidth, initialHeight, false);
+      applyRendererBufferSize(r, preInitW, preInitH, initialDpr);
 
       localRenderer = r;
       rendererRef.current = r;
@@ -1357,12 +1605,16 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           if (rAny.backend?.isWebGLBackend) {
             isReadyRef.current = false;
             setIsReady(false);
+            setIsErrorStatus(true);
             setStatusMessage('WEBGPU IS NOT AVAILABLE IN THIS BROWSER OR CONTEXT.');
             r.dispose?.();
             if (localRenderer === r) localRenderer = null;
             if (rendererRef.current === r) rendererRef.current = null;
             return;
           }
+
+          initFailureCountRef.current = 0;
+          setIsErrorStatus(false);
 
           let deviceLost = false;
           const device = rAny.backend?.device;
@@ -1383,6 +1635,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
               }
               setIsReady(false);
               onAccumulationInvalidatedRef.current?.();
+              setIsErrorStatus(true);
               setStatusMessage('WEBGPU DEVICE LOST. RESTARTING...');
               retryTimer = setTimeout(() => {
                 if (active) setRetryCount((c) => c + 1);
@@ -1431,8 +1684,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
 
           const safeInitW = Math.max(width, Math.ceil(1 / Math.max(0.01, dpr)));
           const safeInitH = Math.max(height, Math.ceil(1 / Math.max(0.01, dpr)));
-          r.setPixelRatio(dpr);
-          r.setSize(safeInitW, safeInitH, false);
+          applyRendererBufferSize(r, safeInitW, safeInitH, dpr);
           uniforms.uniformResolution.value.set(physW, physH);
 
           const useFloat32 =
@@ -1473,7 +1725,6 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           appliedCanvasRef.current = { width: safeInitW, height: safeInitH, dpr };
           pendingCanvasResizeRef.current = null;
           sizeRef.current = { physW, physH };
-          setAppliedDpr(dpr);
           onDprChangeRef.current?.(dpr);
 
           const sessionActive = () =>
@@ -1579,7 +1830,13 @@ export default function FractalCanvas(props: FractalCanvasProps) {
                   tileIndexRef.current = 0;
                   accumValidRef.current = false;
                   accumEpochRef.current += 1;
-                  screenDirtyRef.current = true;
+                  if (
+                    propsRef.current.isInteracting ||
+                    !isDprSettledRef.current ||
+                    !hasPresentedFrameRef.current
+                  ) {
+                    screenDirtyRef.current = true;
+                  }
                   if (propsRef.current.isSettledQualityLocked) {
                     onAccumulationInvalidatedRef.current?.();
                   }
@@ -1685,6 +1942,18 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         .catch((err) => {
           if (!active) return;
           console.error('WebGPU Initialization Failed:', err);
+          setIsErrorStatus(true);
+          const hasWebGpuApi =
+            typeof navigator !== 'undefined' && Boolean((navigator as { gpu?: unknown }).gpu);
+          if (!hasWebGpuApi) {
+            setStatusMessage('WEBGPU IS NOT AVAILABLE IN THIS BROWSER OR CONTEXT.');
+            return;
+          }
+          initFailureCountRef.current += 1;
+          if (initFailureCountRef.current > MAX_INIT_RETRIES) {
+            setStatusMessage('WEBGPU INITIALIZATION FAILED. PLEASE RELOAD OR CHECK BROWSER SETTINGS.');
+            return;
+          }
           setStatusMessage('WEBGPU INITIALIZATION FAILED. RETRYING...');
           retryTimer = setTimeout(() => {
             if (active) setRetryCount((c) => c + 1);
@@ -1757,7 +2026,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     if (!isReady || !canvasRef.current) return;
 
     const container = containerRef.current;
-    const syncSizeAndDpr = () => {
+    const syncSizeAndDpr = (): boolean => {
       const effectiveSettled = isDprSettled && !props.isInteracting;
       isDprSettledRef.current = effectiveSettled;
       if (
@@ -1769,10 +2038,20 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       ) {
         // Pending canvas resize is flushed inside renderFrame right before renderer.render, so scheduling 1 rAF keeps swapchain swaps atomic.
         scheduleFrame();
+        return true;
       }
+      return false;
     };
 
-    syncSizeAndDpr();
+    const resizedOnSync = syncSizeAndDpr();
+    if (
+      !resizedOnSync &&
+      isDprSettled &&
+      !props.isInteracting &&
+      !propsRef.current.isSettledQualityLocked
+    ) {
+      scheduleFrame();
+    }
     window.addEventListener('resize', syncSizeAndDpr);
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && container) {
@@ -1848,7 +2127,6 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     props.slicerOffset,
     props.slicerAxis,
     props.isVisible,
-    appliedDpr,
     props.parameters.qualityOffset,
     props.parameters.param1,
     props.parameters.param2,
@@ -1893,11 +2171,14 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         onMouseDown={props.onMouseDown}
         onMouseMove={props.onMouseMove}
         onMouseUp={props.onMouseUp}
-        onMouseLeave={props.onMouseLeave}
         onDoubleClick={props.onDoubleClick}
       />
       {!isReady && (
-        <div className="absolute inset-0 flex items-center justify-center text-white/50 text-sm font-mono tracking-widest animate-pulse motion-reduce:animate-none text-center px-4">
+        <div
+          role={isErrorStatus ? 'alert' : 'status'}
+          aria-live={isErrorStatus ? 'assertive' : 'polite'}
+          className="absolute inset-0 flex items-center justify-center text-white/50 text-sm font-mono tracking-widest animate-pulse motion-reduce:animate-none text-center px-4"
+        >
           {statusMessage}
         </div>
       )}

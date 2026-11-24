@@ -102,9 +102,13 @@ export function getDprBounds(
   return { minDpr, maxDpr };
 }
 
+const UPWARD_DPR_HYSTERESIS = 0.05;
+
 /**
  * Computes an adaptive device pixel ratio bounded by a total physical-pixel budget and
  * scaled by the controller's continuous `resolutionScale` (`[0, 1]`), quantized to `0.25` increments.
+ * When `prevDpr` is supplied during interactive mode, upward step transitions require extra
+ * headroom (`UPWARD_DPR_HYSTERESIS`) to prevent swapchain oscillation on `0.25x` boundaries.
  */
 export function calculateTargetDpr(
   width: number,
@@ -112,12 +116,32 @@ export function calculateTargetDpr(
   devicePixelRatio: number = 1,
   isSettled: boolean = true,
   resolutionScale: number = 1,
-  tierBudget?: Partial<TierDprBudget>
+  tierBudget?: Partial<TierDprBudget>,
+  prevDpr?: number
 ): number {
   const { minDpr, maxDpr } = getDprBounds(width, height, devicePixelRatio, isSettled, tierBudget);
   const safeScale = Number.isFinite(resolutionScale) ? Math.max(0, Math.min(1, resolutionScale)) : 1;
   const rawDpr = maxDpr * safeScale;
   const quantized = Math.floor(rawDpr * 4 + 1e-6) / 4;
+  let target = Math.max(minDpr, Math.min(maxDpr, quantized));
 
-  return Math.max(minDpr, Math.min(maxDpr, quantized));
+  if (
+    !isSettled &&
+    typeof prevDpr === 'number' &&
+    Number.isFinite(prevDpr) &&
+    prevDpr >= minDpr - 1e-6 &&
+    prevDpr < maxDpr - 1e-6 &&
+    target > prevDpr + 1e-6 &&
+    safeScale < 1 - 1e-6
+  ) {
+    const held = Math.max(
+      minDpr,
+      Math.min(maxDpr, Math.floor((rawDpr - UPWARD_DPR_HYSTERESIS) * 4 + 1e-6) / 4)
+    );
+    if (held < target) {
+      target = Math.max(prevDpr, held);
+    }
+  }
+
+  return target;
 }

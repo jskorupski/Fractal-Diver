@@ -95,8 +95,14 @@ export function wgslCompactPlugin(): Plugin {
             .filter((l) => l && !l.startsWith('//'))
             .join(' ')
             .replace(/  +/g, ' ')
-            .replace(/ *([(){},;]) */g, '$1')
-            .replace(/ ([=+*\-<>]|==|!=|<=|>=|&&|\|\||->) /g, '$1');
+            .replace(/ *([(){},;:]) */g, '$1')
+            .replace(/ *(\*|==|!=|<=|>=|&&|\|\||->|=) */g, '$1')
+            .replace(/(?<![/*]) *\/ *(?![/*])/g, '/')
+            .replace(/(?<![<>\-]) *([<>]) *(?![<>=])/g, '$1')
+            .replace(/(?<=[0-9)\]]) *([+\-]) *(?=[a-zA-Z0-9_(])/g, '$1')
+            .replace(/ ([+\-]) /g, '$1')
+            .replace(/\bvec([234])<f32>/g, 'vec$1f')
+            .replace(/\bmat3x3<f32>/g, 'mat3x3f');
           if (!cleaned) return hadLead || hadTrail ? ' ' : '';
           return `${hadLead ? ' ' : ''}${cleaned}${hadTrail ? ' ' : ''}`;
         });

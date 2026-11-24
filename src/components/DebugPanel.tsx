@@ -4,7 +4,12 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { Bug, X } from 'lucide-react';
+import { Bug, RotateCcw, X } from 'lucide-react';
+import { FRACTAL_CONFIGS } from '../constants/fractals';
+
+type FloatKnobKey = 'interactiveEpsilon' | 'settledEpsilon';
+type IntKnobKey = 'interactiveIterations' | 'settledIterations' | 'interactiveSteps' | 'settledSteps';
+type IntValueKey = 'interactive' | 'settled' | 'interactiveSteps' | 'settledSteps';
 
 /**
  * Props for the DebugPanel component.
@@ -36,6 +41,7 @@ interface DebugPanelProps {
     interactiveEpsilon?: number;
     settledEpsilon?: number;
   }) => void;
+  onResetKnobs?: () => void;
 }
 
 /**
@@ -59,6 +65,7 @@ export default function DebugPanel({
   isInteracting = false,
   performanceKnobs,
   onUpdateKnobs,
+  onResetKnobs,
 }: DebugPanelProps) {
   const [values, setValues] = useState({
     interactive: 0,
@@ -76,6 +83,9 @@ export default function DebugPanel({
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [focusedField, setFocusedField] = useState<string | null>(null);
+  const focusedFieldRef = useRef<string | null>(null);
+  const skipNextBlurCommitRef = useRef<string | null>(null);
+  const resetPendingSyncRef = useRef<boolean>(false);
 
   // Use a ref to hold the latest props so the polling interval never reads a stale closure
   const propsRef = useRef({
@@ -85,18 +95,10 @@ export default function DebugPanel({
     fractalType,
   });
 
-  useEffect(() => {
-    propsRef.current = {
-      currentInteractiveIterations,
-      currentSettledIterations,
-      performanceKnobs,
-      fractalType,
-    };
-  }, [currentInteractiveIterations, currentSettledIterations, performanceKnobs, fractalType]);
-
   const isReadOnly = Boolean(isInteracting);
 
   const updateValues = () => {
+    resetPendingSyncRef.current = false;
     const currentProps = propsRef.current;
     setValues({
       interactive: currentProps.currentInteractiveIterations,
@@ -114,79 +116,261 @@ export default function DebugPanel({
   };
 
   useEffect(() => {
+    propsRef.current = {
+      currentInteractiveIterations,
+      currentSettledIterations,
+      performanceKnobs,
+      fractalType,
+    };
+    if (resetPendingSyncRef.current && expanded) {
+      updateValues();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentInteractiveIterations, currentSettledIterations, performanceKnobs, fractalType, expanded]);
+
+  useEffect(() => {
     if (!expanded) return;
     updateValues();
     const interval = setInterval(updateValues, 500);
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expanded]);
+  }, [expanded, fractalType]);
+
+  // Clear focused drafts immediately on fractal switch or when entering read-only interaction
+  useEffect(() => {
+    focusedFieldRef.current = null;
+    skipNextBlurCommitRef.current = null;
+    setFocusedField(null);
+    setDrafts({});
+    if (expanded) {
+      updateValues();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fractalType]);
+
+  useEffect(() => {
+    if (isReadOnly) {
+      focusedFieldRef.current = null;
+      skipNextBlurCommitRef.current = null;
+      setFocusedField(null);
+      setDrafts({});
+      if (expanded) {
+        updateValues();
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isReadOnly]);
 
   if (!expanded) return null;
 
   const getFieldValue = (id: string, formatted: string) =>
-    focusedField === id ? (drafts[id] ?? formatted) : formatted;
+    !isReadOnly && focusedField === id ? (drafts[id] ?? formatted) : formatted;
 
   const handleFieldFocus = (id: string, formatted: string) => {
+    if (isReadOnly) return;
+    if (skipNextBlurCommitRef.current === id) {
+      skipNextBlurCommitRef.current = null;
+    }
+    focusedFieldRef.current = id;
     setFocusedField(id);
     setDrafts((prev) => ({ ...prev, [id]: formatted }));
   };
 
-  const handleFieldBlur = (id: string) => {
+  const clearFieldDraft = (id: string) => {
+    if (focusedFieldRef.current === id) {
+      focusedFieldRef.current = null;
+    }
     setFocusedField((cur) => (cur === id ? null : cur));
+    setDrafts((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
   };
 
-  const handleFloatKnobChange = (
-    id: string,
-    key: 'interactiveEpsilon' | 'settledEpsilon',
-    raw: string,
-  ) => {
+  const commitFloatKnob = (id: string, key: FloatKnobKey, raw: string) => {
     if (isReadOnly) return;
-    setDrafts((prev) => ({ ...prev, [id]: raw }));
-    const parsed = parseFloat(raw);
+    const trimmed = raw.trim();
+    if (trimmed === '') return;
+    const parsed = Number(trimmed);
     if (!Number.isFinite(parsed)) return;
     const clamped = Math.max(1e-6, Math.min(0.1, parsed));
     setValues((prev) => ({ ...prev, [key]: clamped }));
     onUpdateKnobs({ [key]: clamped });
+    setDrafts((prev) => ({
+      ...prev,
+      [id]: clamped.toFixed(key === 'settledEpsilon' ? 6 : 5),
+    }));
+  };
+
+  const commitIntKnob = (
+    id: string,
+    knobKey: IntKnobKey,
+    valueKey: IntValueKey,
+    raw: string,
+    max: number,
+  ) => {
+    if (isReadOnly) return;
+    const trimmed = raw.trim();
+    if (trimmed === '') return;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return;
+    const clamped = Math.max(1, Math.min(max, Math.round(parsed)));
+    setValues((prev) => ({ ...prev, [valueKey]: clamped }));
+    onUpdateKnobs({ [knobKey]: clamped });
+    setDrafts((prev) => ({ ...prev, [id]: String(clamped) }));
+  };
+
+  const handleFloatKnobChange = (id: string, key: FloatKnobKey, raw: string) => {
+    if (isReadOnly) return;
+    setDrafts((prev) => ({ ...prev, [id]: raw }));
+    if (focusedField !== id && focusedFieldRef.current !== id) {
+      commitFloatKnob(id, key, raw);
+    }
   };
 
   const handleIntKnobChange = (
     id: string,
-    knobKey: 'interactiveIterations' | 'settledIterations' | 'interactiveSteps' | 'settledSteps',
-    valueKey: 'interactive' | 'settled' | 'interactiveSteps' | 'settledSteps',
+    knobKey: IntKnobKey,
+    valueKey: IntValueKey,
     raw: string,
     max: number,
   ) => {
     if (isReadOnly) return;
     setDrafts((prev) => ({ ...prev, [id]: raw }));
-    const parsed = parseInt(raw, 10);
-    if (!Number.isFinite(parsed)) return;
-    const clamped = Math.max(1, Math.min(max, parsed));
-    setValues((prev) => ({ ...prev, [valueKey]: clamped }));
-    onUpdateKnobs({ [knobKey]: clamped });
+    if (focusedField !== id && focusedFieldRef.current !== id) {
+      commitIntKnob(id, knobKey, valueKey, raw, max);
+    }
   };
+
+  const handleFloatBlur = (id: string, key: FloatKnobKey, raw: string) => {
+    if (skipNextBlurCommitRef.current === id) {
+      skipNextBlurCommitRef.current = null;
+      clearFieldDraft(id);
+      return;
+    }
+    commitFloatKnob(id, key, drafts[id] ?? raw);
+    clearFieldDraft(id);
+  };
+
+  const handleIntBlur = (
+    id: string,
+    knobKey: IntKnobKey,
+    valueKey: IntValueKey,
+    raw: string,
+    max: number,
+  ) => {
+    if (skipNextBlurCommitRef.current === id) {
+      skipNextBlurCommitRef.current = null;
+      clearFieldDraft(id);
+      return;
+    }
+    commitIntKnob(id, knobKey, valueKey, drafts[id] ?? raw, max);
+    clearFieldDraft(id);
+  };
+
+  const handleKeyCommit = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    id: string,
+    onCommit: () => void,
+  ) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      onCommit();
+      clearFieldDraft(id);
+      skipNextBlurCommitRef.current = id;
+      e.currentTarget.blur();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      clearFieldDraft(id);
+      skipNextBlurCommitRef.current = id;
+      e.currentTarget.blur();
+    }
+  };
+
+  const handleResetOverrides = () => {
+    if (isReadOnly) return;
+    focusedFieldRef.current = null;
+    skipNextBlurCommitRef.current = null;
+    setFocusedField(null);
+    setDrafts({});
+    const cfg = FRACTAL_CONFIGS[String(fractalType)];
+    const defaults = cfg
+      ? {
+          interactiveIterations: cfg.defaultInteractiveIterations,
+          settledIterations: cfg.defaultSettledIterations,
+          interactiveSteps: cfg.interactiveSteps,
+          settledSteps: cfg.settledSteps,
+          interactiveEpsilon: cfg.defaultInteractiveEpsilon,
+          settledEpsilon: cfg.defaultSettledEpsilon,
+        }
+      : null;
+    if (defaults) {
+      setValues((prev) => ({
+        ...prev,
+        interactive: defaults.interactiveIterations,
+        settled: defaults.settledIterations,
+        interactiveSteps: defaults.interactiveSteps,
+        settledSteps: defaults.settledSteps,
+        interactiveEpsilon: defaults.interactiveEpsilon,
+        settledEpsilon: defaults.settledEpsilon,
+      }));
+    }
+    if (onResetKnobs) {
+      resetPendingSyncRef.current = true;
+      onResetKnobs();
+      return;
+    }
+    if (defaults) {
+      onUpdateKnobs(defaults);
+    }
+  };
+
+  const inputCls = (widthCls: string) =>
+    `${widthCls} bg-white/10 border border-white/20 rounded px-1 text-right text-white focus:border-cyan-400 focus-visible:outline-1 focus-visible:outline-cyan-400 ${
+      isReadOnly ? 'opacity-50 cursor-not-allowed' : ''
+    }`;
 
   // Spinner characters for the frame counter
   const spinnerChars = ['|', '/', '-', '\\'];
   const spinner = spinnerChars[values.renderCount % spinnerChars.length];
 
   return (
-    <div className="fixed top-16 right-4 sm:top-20 sm:right-6 w-64 max-h-[calc(100dvh-5rem)] overflow-y-auto bg-black/80 text-white p-4 rounded-xl backdrop-blur-2xl z-50 shadow-[0_0_50px_rgba(0,0,0,0.5)] border border-cyan-500/20">
+    <div
+      data-testid="debug-panel"
+      role="region"
+      aria-label="Debug telemetry"
+      className="fd-debug-panel fd-panel-scroll fixed top-[136px] right-4 sm:top-36 sm:left-8 sm:right-auto w-64 max-h-[calc(100dvh-14.5rem)] sm:max-h-[calc(100dvh-10.5rem)] overflow-y-auto bg-black/85 text-white p-3.5 rounded-xl backdrop-blur-2xl z-50 shadow-[0_0_50px_rgba(0,0,0,0.5)] border border-cyan-500/30"
+    >
       <div className="flex justify-between items-center mb-2">
-        <h2 className="text-sm font-bold flex items-center gap-2">
+        <h2 className="text-sm font-bold flex items-center gap-2 text-cyan-300">
           <Bug size={14} aria-hidden="true" /> Debug
         </h2>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close Debug Panel"
-          className="min-w-6 min-h-6 flex items-center justify-center hover:text-gray-300 cursor-pointer"
-        >
-          <X size={16} aria-hidden="true" />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={handleResetOverrides}
+            disabled={isReadOnly}
+            aria-label="Reset performance overrides"
+            title="Reset performance overrides"
+            className="min-w-6 min-h-6 w-8 h-8 flex items-center justify-center rounded hover:bg-white/10 hover:text-cyan-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Debug Panel"
+            className="min-w-6 min-h-6 w-8 h-8 flex items-center justify-center rounded hover:bg-white/10 hover:text-cyan-300 cursor-pointer focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
       </div>
-      <div className="text-xs font-mono space-y-2">
-        <p className="text-cyan-400/80 border-b border-white/10 pb-1 mb-2">CORE METRICS</p>
-        <div className="grid grid-cols-2 gap-x-2 gap-y-1">
+      <div className="text-xs font-mono space-y-1.5">
+        <p className="text-cyan-300 border-b border-white/15 pb-1 mb-1.5">CORE METRICS</p>
+        <div className="grid grid-cols-2 gap-x-2 gap-y-0.5">
           <span>Fractal:</span> <span className="text-right">{fractalType}</span>
           <span>FPS:</span> <span className="text-right">{values.fps} {spinner}</span>
           <span>DPR:</span> <span className="text-right">{values.dpr.toFixed(2)}x</span>
@@ -199,7 +383,7 @@ export default function DebugPanel({
           <span>Settle:</span> <span className="text-right">{(values.settleProgress * 100).toFixed(0)}%</span>
         </div>
 
-        <p className="text-cyan-400/80 border-b border-white/10 pb-1 mt-3 mb-2">EPSILON (PRECISION)</p>
+        <p className="text-cyan-300 border-b border-white/15 pb-1 mt-2.5 mb-1.5">EPSILON (PRECISION)</p>
         <div className="space-y-1">
           <div className="flex justify-between items-center">
             <label htmlFor="dbg-int-eps">Interactive:</label>
@@ -214,13 +398,16 @@ export default function DebugPanel({
               onFocus={() =>
                 handleFieldFocus('dbg-int-eps', values.interactiveEpsilon.toFixed(5))
               }
-              onBlur={() => handleFieldBlur('dbg-int-eps')}
+              onBlur={(e) => handleFloatBlur('dbg-int-eps', 'interactiveEpsilon', e.target.value)}
+              onKeyDown={(e) =>
+                handleKeyCommit(e, 'dbg-int-eps', () =>
+                  commitFloatKnob('dbg-int-eps', 'interactiveEpsilon', e.currentTarget.value),
+                )
+              }
               onChange={(e) =>
                 handleFloatKnobChange('dbg-int-eps', 'interactiveEpsilon', e.target.value)
               }
-              className={`w-20 bg-white/5 border border-white/10 rounded px-1 text-right outline-none focus:border-cyan-500/50 ${
-                isReadOnly ? 'opacity-50 cursor-not-allowed' : ''
-              }`}
+              className={inputCls('w-20')}
             />
           </div>
           <div className="flex justify-between items-center">
@@ -236,18 +423,21 @@ export default function DebugPanel({
               onFocus={() =>
                 handleFieldFocus('dbg-set-eps', values.settledEpsilon.toFixed(6))
               }
-              onBlur={() => handleFieldBlur('dbg-set-eps')}
+              onBlur={(e) => handleFloatBlur('dbg-set-eps', 'settledEpsilon', e.target.value)}
+              onKeyDown={(e) =>
+                handleKeyCommit(e, 'dbg-set-eps', () =>
+                  commitFloatKnob('dbg-set-eps', 'settledEpsilon', e.currentTarget.value),
+                )
+              }
               onChange={(e) =>
                 handleFloatKnobChange('dbg-set-eps', 'settledEpsilon', e.target.value)
               }
-              className={`w-20 bg-white/5 border border-white/10 rounded px-1 text-right outline-none focus:border-cyan-500/50 ${
-                isReadOnly ? 'opacity-50 cursor-not-allowed' : ''
-              }`}
+              className={inputCls('w-20')}
             />
           </div>
         </div>
 
-        <p className="text-cyan-400/80 border-b border-white/10 pb-1 mt-3 mb-2">ITERATIONS</p>
+        <p className="text-cyan-300 border-b border-white/15 pb-1 mt-2.5 mb-1.5">ITERATIONS</p>
         <div className="space-y-1">
           <div className="flex justify-between items-center">
             <label htmlFor="dbg-int-iter">Interactive:</label>
@@ -261,7 +451,26 @@ export default function DebugPanel({
               onFocus={() =>
                 handleFieldFocus('dbg-int-iter', values.interactive.toFixed(0))
               }
-              onBlur={() => handleFieldBlur('dbg-int-iter')}
+              onBlur={(e) =>
+                handleIntBlur(
+                  'dbg-int-iter',
+                  'interactiveIterations',
+                  'interactive',
+                  e.target.value,
+                  250,
+                )
+              }
+              onKeyDown={(e) =>
+                handleKeyCommit(e, 'dbg-int-iter', () =>
+                  commitIntKnob(
+                    'dbg-int-iter',
+                    'interactiveIterations',
+                    'interactive',
+                    e.currentTarget.value,
+                    250,
+                  ),
+                )
+              }
               onChange={(e) =>
                 handleIntKnobChange(
                   'dbg-int-iter',
@@ -271,9 +480,7 @@ export default function DebugPanel({
                   250,
                 )
               }
-              className={`w-16 bg-white/5 border border-white/10 rounded px-1 text-right outline-none focus:border-cyan-500/50 ${
-                isReadOnly ? 'opacity-50 cursor-not-allowed' : ''
-              }`}
+              className={inputCls('w-16')}
             />
           </div>
           <div className="flex justify-between items-center">
@@ -288,7 +495,26 @@ export default function DebugPanel({
               onFocus={() =>
                 handleFieldFocus('dbg-set-iter', values.settled.toFixed(0))
               }
-              onBlur={() => handleFieldBlur('dbg-set-iter')}
+              onBlur={(e) =>
+                handleIntBlur(
+                  'dbg-set-iter',
+                  'settledIterations',
+                  'settled',
+                  e.target.value,
+                  250,
+                )
+              }
+              onKeyDown={(e) =>
+                handleKeyCommit(e, 'dbg-set-iter', () =>
+                  commitIntKnob(
+                    'dbg-set-iter',
+                    'settledIterations',
+                    'settled',
+                    e.currentTarget.value,
+                    250,
+                  ),
+                )
+              }
               onChange={(e) =>
                 handleIntKnobChange(
                   'dbg-set-iter',
@@ -298,14 +524,12 @@ export default function DebugPanel({
                   250,
                 )
               }
-              className={`w-16 bg-white/5 border border-white/10 rounded px-1 text-right outline-none focus:border-cyan-500/50 ${
-                isReadOnly ? 'opacity-50 cursor-not-allowed' : ''
-              }`}
+              className={inputCls('w-16')}
             />
           </div>
         </div>
 
-        <p className="text-cyan-400/80 border-b border-white/10 pb-1 mt-3 mb-2">RAYMARCHING</p>
+        <p className="text-cyan-300 border-b border-white/15 pb-1 mt-2.5 mb-1.5">RAYMARCHING</p>
         <div className="space-y-1">
           <div className="flex justify-between items-center">
             <label htmlFor="dbg-int-steps">Int. Steps:</label>
@@ -319,7 +543,26 @@ export default function DebugPanel({
               onFocus={() =>
                 handleFieldFocus('dbg-int-steps', String(values.interactiveSteps))
               }
-              onBlur={() => handleFieldBlur('dbg-int-steps')}
+              onBlur={(e) =>
+                handleIntBlur(
+                  'dbg-int-steps',
+                  'interactiveSteps',
+                  'interactiveSteps',
+                  e.target.value,
+                  800,
+                )
+              }
+              onKeyDown={(e) =>
+                handleKeyCommit(e, 'dbg-int-steps', () =>
+                  commitIntKnob(
+                    'dbg-int-steps',
+                    'interactiveSteps',
+                    'interactiveSteps',
+                    e.currentTarget.value,
+                    800,
+                  ),
+                )
+              }
               onChange={(e) =>
                 handleIntKnobChange(
                   'dbg-int-steps',
@@ -329,9 +572,7 @@ export default function DebugPanel({
                   800,
                 )
               }
-              className={`w-16 bg-white/5 border border-white/10 rounded px-1 text-right outline-none focus:border-cyan-500/50 ${
-                isReadOnly ? 'opacity-50 cursor-not-allowed' : ''
-              }`}
+              className={inputCls('w-16')}
             />
           </div>
           <div className="flex justify-between items-center">
@@ -346,7 +587,26 @@ export default function DebugPanel({
               onFocus={() =>
                 handleFieldFocus('dbg-set-steps', String(values.settledSteps))
               }
-              onBlur={() => handleFieldBlur('dbg-set-steps')}
+              onBlur={(e) =>
+                handleIntBlur(
+                  'dbg-set-steps',
+                  'settledSteps',
+                  'settledSteps',
+                  e.target.value,
+                  800,
+                )
+              }
+              onKeyDown={(e) =>
+                handleKeyCommit(e, 'dbg-set-steps', () =>
+                  commitIntKnob(
+                    'dbg-set-steps',
+                    'settledSteps',
+                    'settledSteps',
+                    e.currentTarget.value,
+                    800,
+                  ),
+                )
+              }
               onChange={(e) =>
                 handleIntKnobChange(
                   'dbg-set-steps',
@@ -356,9 +616,7 @@ export default function DebugPanel({
                   800,
                 )
               }
-              className={`w-16 bg-white/5 border border-white/10 rounded px-1 text-right outline-none focus:border-cyan-500/50 ${
-                isReadOnly ? 'opacity-50 cursor-not-allowed' : ''
-              }`}
+              className={inputCls('w-16')}
             />
           </div>
         </div>

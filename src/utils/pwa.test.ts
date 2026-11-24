@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   registerPwaServiceWorker,
+  setPwaReloadHooks,
   IDLE_UPDATE_RELOAD_MS,
   UPDATE_CHECK_THROTTLE_MS,
 } from './pwa';
@@ -234,5 +235,54 @@ describe('PWA silent Service Worker lifecycle (src/utils/pwa.ts)', () => {
     delete (navigator as unknown as Record<string, unknown>).serviceWorker;
     const noopCleanup = registerPwaServiceWorker({ isDev: false, port: '443' });
     expect(() => noopCleanup()).not.toThrow();
+  });
+
+  it('defers idle-wake reload when canReload returns false and invokes beforeReload before reloading', async () => {
+    let clock = 3_000_000;
+    let busy = true;
+    const reloadPage = vi.fn();
+    const beforeReload = vi.fn();
+    const { swMock } = setupMockSw({
+      controller: {},
+      readyState: 'complete',
+    });
+
+    setPwaReloadHooks({
+      canReload: () => !busy,
+      beforeReload,
+    });
+
+    const cleanup = registerPwaServiceWorker({
+      isDev: false,
+      port: '443',
+      reloadPage,
+      now: () => clock,
+    });
+    await vi.runAllTicks();
+
+    // Update arrives while visible
+    swMock.dispatchEvent('controllerchange');
+
+    // Hide for >= 5m while busy (e.g. wallpaper capture) -> waking must NOT reload
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    clock += IDLE_UPDATE_RELOAD_MS + 500;
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(reloadPage).not.toHaveBeenCalled();
+    expect(beforeReload).not.toHaveBeenCalled();
+
+    // Once no longer busy, next >= 5m idle-wake runs beforeReload then reloads
+    busy = false;
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    clock += IDLE_UPDATE_RELOAD_MS;
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(beforeReload).toHaveBeenCalledTimes(1);
+    expect(reloadPage).toHaveBeenCalledTimes(1);
+
+    setPwaReloadHooks(null);
+    cleanup();
   });
 });

@@ -633,6 +633,90 @@ export async function verifyPwaOfflineReadiness(
       { timeout: 15000 },
     );
     await waitForFractalSettled(page);
+
+    // Navigate offline to a shared #v= URL carrying non-default params, custom colors, & flipped slicer
+    const nonDefaultPayload = {
+      f: 4,
+      p: [0.1, -0.05, -0.5],
+      d: 0.5,
+      q: [0, 0, 0, 1],
+      m: [1.85, 0.25, 1.2, 0],
+      c: ['#11ccaa', '#ff4488'],
+      s: [1, 1, -0.35],
+    };
+    const encodedHash = `#v=${Buffer.from(JSON.stringify(nonDefaultPayload), 'utf8').toString('base64url')}`;
+    const baseOriginUrl = new URL('/', url).toString();
+    await page.goto(`${baseOriginUrl}${encodedHash}`, {
+      waitUntil: 'domcontentloaded',
+      timeout: 15000,
+    });
+    await page.waitForFunction(
+      () => {
+        const w = window as unknown as {
+          __FRACTAL_DIVER_DEBUG__?: { getState?: () => { fractalType?: number } };
+        };
+        return w.__FRACTAL_DIVER_DEBUG__?.getState?.()?.fractalType === 4;
+      },
+      undefined,
+      { timeout: 15000 },
+    );
+    await waitForFractalSettled(page);
+
+    const restoredCheck = await page.evaluate(async () => {
+      const w = window as unknown as {
+        __FRACTAL_DIVER_DEBUG__?: {
+          getState?: () => {
+            fractalType: number;
+            view: {
+              parameters: {
+                param1: number;
+                param2: number;
+                param3: number;
+                baseColor?: string;
+                accentColor?: string;
+              };
+              slicer: { enabled: boolean; axis: number; offset: number };
+            } | null;
+          };
+        };
+      };
+      const state = w.__FRACTAL_DIVER_DEBUG__?.getState?.() ?? null;
+      const cacheEntryUrls: string[] = [];
+      if (typeof caches !== 'undefined') {
+        for (const name of await caches.keys()) {
+          const cache = await caches.open(name);
+          const reqs = await cache.keys();
+          for (const req of reqs) {
+            cacheEntryUrls.push(req.url);
+          }
+        }
+      }
+      return { state, cacheEntryUrls };
+    });
+
+    const restoredView = restoredCheck.state?.view;
+    if (
+      restoredCheck.state?.fractalType !== 4 ||
+      !restoredView ||
+      Math.abs(restoredView.parameters.param1 - 1.85) > 1e-6 ||
+      Math.abs(restoredView.parameters.param2 - 0.25) > 1e-6 ||
+      Math.abs(restoredView.parameters.param3 - 1.2) > 1e-6 ||
+      restoredView.parameters.baseColor !== '#11ccaa' ||
+      restoredView.parameters.accentColor !== '#ff4488' ||
+      restoredView.slicer.enabled !== true ||
+      restoredView.slicer.axis !== 1 ||
+      Math.abs(restoredView.slicer.offset - -0.35) > 1e-6
+    ) {
+      issues.push(
+        `Offline #v= non-default restoration mismatch: ${JSON.stringify(restoredCheck.state)}`,
+      );
+    }
+
+    const pollutedCacheEntries = restoredCheck.cacheEntryUrls.filter((u) => u.includes('#v='));
+    if (pollutedCacheEntries.length > 0) {
+      issues.push(`Service Worker caches polluted with #v=: ${pollutedCacheEntries.join(', ')}`);
+    }
+
     offlineSettled = true;
 
     if (errors.pageErrors.length > 0) {

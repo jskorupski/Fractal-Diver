@@ -5,6 +5,13 @@
 
 import React from 'react';
 import { Settings2 } from 'lucide-react';
+import { FRACTAL_PARAM_SPECS } from '../constants/fractals';
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function safeHexColor(val: string | undefined, fallback: string): string {
+  return typeof val === 'string' && HEX_COLOR_RE.test(val) ? val : fallback;
+}
 
 interface ParameterToggleProps {
   enabled: boolean;
@@ -22,10 +29,10 @@ export const ParameterToggle: React.FC<ParameterToggleProps> = ({ enabled, onTog
       onClick={onToggle}
       aria-label="Settings"
       aria-expanded={enabled}
-      className={`w-9 sm:w-11 h-11 p-0 flex items-center justify-center border-l border-cyan-500/20 rounded-none transition-colors shrink-0 cursor-pointer ${
+      className={`w-9 min-[380px]:w-10 sm:w-11 h-11 p-0 flex items-center justify-center border-l border-cyan-500/20 rounded-none transition-colors shrink-0 cursor-pointer focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400 ${
         enabled
-          ? 'text-cyan-300 bg-cyan-500/20'
-          : 'text-cyan-400 hover:text-cyan-300 hover:bg-cyan-500/10'
+          ? 'text-cyan-200 bg-cyan-500/25'
+          : 'text-cyan-300 hover:text-cyan-200 hover:bg-cyan-500/15'
       }`}
     >
       <Settings2 className="w-4 h-4" aria-hidden="true" />
@@ -58,7 +65,7 @@ interface ParameterPanelProps {
 
 /**
  * ParameterPanel Component.
- * The detailed sliders for fractal-specific parameters.
+ * Data-driven sliders driven by `FRACTAL_PARAM_SPECS` plus primary/accent color pickers.
  */
 export const ParameterPanel: React.FC<ParameterPanelProps> = ({
   fractalType,
@@ -77,181 +84,119 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
     setDraggingParam(null);
   };
 
+  const specs = FRACTAL_PARAM_SPECS[String(fractalType)] ?? FRACTAL_PARAM_SPECS['0'];
+  const isParamSliderDragging = draggingParam !== null && draggingParam !== 'slicer';
+  const safeBaseColor = safeHexColor(parameters.baseColor, '#6699ff');
+  const safeAccentColor = safeHexColor(parameters.accentColor, '#3366cc');
+  const dragShadowCls = isParamSliderDragging ? '[text-shadow:0_1px_5px_rgba(0,0,0,0.95)]' : '';
+
   return (
     <div
       data-testid="parameters-panel"
-      className={`w-full p-4 sm:p-5 bg-black/70 backdrop-blur-3xl border border-cyan-500/40 rounded-xl shadow-[0_0_40px_rgba(6,182,212,0.25)] animate-in fade-in slide-in-from-bottom-4 duration-500 transition-opacity max-h-[32dvh] sm:max-h-[38dvh] overflow-y-auto ${
-        isDragging && !draggingParam ? 'opacity-20' : 'opacity-100'
-      }`}
+      className={`fd-params-panel fd-panel-scroll w-full p-3.5 sm:p-4 border rounded-xl animate-in fade-in slide-in-from-bottom-4 duration-500 transition-opacity max-h-[45dvh] sm:max-h-[42dvh] overflow-y-auto ${
+        isParamSliderDragging
+          ? 'bg-transparent border-transparent'
+          : 'bg-black/80 backdrop-blur-3xl border-cyan-500/40 shadow-[0_0_40px_rgba(6,182,212,0.25)]'
+      } ${isDragging && !isParamSliderDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
     >
-      <div className="flex flex-col gap-4 sm:gap-5">
-        <div className="flex items-center gap-2 border-b border-cyan-500/20 pb-3">
-          <Settings2 className="w-3 h-3 text-cyan-500" aria-hidden="true" />
-          <span className="text-[10px] font-mono uppercase text-cyan-400 tracking-[0.2em]">
+      <div className="fd-params-body flex flex-col gap-3 sm:gap-3.5">
+        <div
+          className={`fd-params-header flex items-center gap-2 border-b border-cyan-500/20 pb-2.5 transition-opacity duration-300 ${
+            isParamSliderDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'
+          }`}
+        >
+          <Settings2 className="w-3 h-3 text-cyan-400" aria-hidden="true" />
+          <span className="text-[10px] font-mono uppercase text-cyan-300 tracking-[0.2em]">
             Fractal Parameters
           </span>
         </div>
 
-        {/* Dynamic Parameter 1 */}
-        {fractalType !== 2 && ( // Julia uses p2, p3
-          <div
-            className={`flex flex-col gap-1 transition-opacity duration-300 ${
-              draggingParam && draggingParam !== 'param1' ? 'opacity-20' : 'opacity-100'
-            }`}
-          >
-            <div className="flex justify-between items-center">
-              <span className="text-[9px] font-mono uppercase text-cyan-400/80">
-                {fractalType === 0 ? 'Power' : 'Scale'}
-              </span>
-              <span className="text-[10px] font-mono text-cyan-400 tabular-nums">
-                {parameters.param1.toFixed(2)}
-              </span>
-            </div>
-            <div className="relative h-7 flex items-center">
-              <div className="absolute w-full h-[2px] bg-cyan-500/20" />
-              <input
-                type="range"
-                aria-label={fractalType === 0 ? 'Power' : 'Scale'}
-                min={fractalType === 0 ? '2' : '1'}
-                max={fractalType === 0 ? '20' : fractalType === 1 ? '12' : '5'}
-                step="0.01"
-                value={parameters.param1}
-                onMouseDown={(e) => {
-                  if (e.button !== 0) return;
-                  setIsDragging(true);
-                  setDraggingParam('param1');
-                }}
-                onMouseUp={stopSliderDrag}
-                onTouchStart={() => {
-                  setIsDragging(true);
-                  setDraggingParam('param1');
-                }}
-                onTouchEnd={stopSliderDrag}
-                onTouchCancel={stopSliderDrag}
-                onChange={(e) => onUpdate({ param1: parseFloat(e.target.value) })}
-                className="w-full h-6 bg-transparent appearance-none cursor-pointer accent-cyan-400 relative z-10"
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Dynamic Parameter 2 & 3 (Julia C or Mandelbox Radius) */}
-        {(fractalType === 2 || fractalType === 4) && (
-          <>
+        {specs.map((spec) => {
+          const val = parameters[spec.key];
+          const decimals = spec.step < 0.01 ? 3 : 2;
+          return (
             <div
-              className={`flex flex-col gap-1 transition-opacity duration-300 ${
-                draggingParam && draggingParam !== 'param2' ? 'opacity-20' : 'opacity-100'
+              key={spec.key}
+              className={`flex flex-col gap-0.5 transition-opacity duration-300 ${
+                draggingParam && draggingParam !== spec.key
+                  ? 'opacity-0 pointer-events-none'
+                  : 'opacity-100'
               }`}
             >
-              <div className="flex justify-between items-center">
-                <span className="text-[9px] font-mono uppercase text-cyan-400/80">
-                  {fractalType === 2 ? 'C Real' : 'Min Radius'}
+              <div className={`flex justify-between items-center ${dragShadowCls}`}>
+                <span className="text-[10px] font-mono uppercase text-cyan-300">
+                  {spec.label}
                 </span>
-                <span className="text-[10px] font-mono text-cyan-400 tabular-nums">
-                  {parameters.param2.toFixed(3)}
+                <span className="text-[10px] font-mono text-cyan-200 tabular-nums">
+                  {val.toFixed(decimals)}
                 </span>
               </div>
               <div className="relative h-7 flex items-center">
-                <div className="absolute w-full h-[2px] bg-cyan-500/20" />
+                <div className="absolute w-full h-[2px] bg-cyan-500/30" />
                 <input
                   type="range"
-                  aria-label={fractalType === 2 ? 'C Real' : 'Min Radius'}
-                  min={fractalType === 2 ? '-2' : '0.01'}
-                  max="2"
-                  step="0.001"
-                  value={parameters.param2}
+                  aria-label={spec.label}
+                  min={spec.min}
+                  max={spec.max}
+                  step={spec.step}
+                  value={val}
                   onMouseDown={(e) => {
                     if (e.button !== 0) return;
                     setIsDragging(true);
-                    setDraggingParam('param2');
+                    setDraggingParam(spec.key);
                   }}
                   onMouseUp={stopSliderDrag}
                   onTouchStart={() => {
                     setIsDragging(true);
-                    setDraggingParam('param2');
+                    setDraggingParam(spec.key);
                   }}
                   onTouchEnd={stopSliderDrag}
                   onTouchCancel={stopSliderDrag}
-                  onChange={(e) => onUpdate({ param2: parseFloat(e.target.value) })}
-                  className="w-full h-6 bg-transparent appearance-none cursor-pointer accent-cyan-400 relative z-10"
+                  onChange={(e) => onUpdate({ [spec.key]: parseFloat(e.target.value) })}
+                  className="fd-range w-full h-7 bg-transparent appearance-none cursor-pointer accent-cyan-400 relative z-10 focus-visible:outline-none"
                 />
               </div>
             </div>
-            <div
-              className={`flex flex-col gap-1 transition-opacity duration-300 ${
-                draggingParam && draggingParam !== 'param3' ? 'opacity-20' : 'opacity-100'
-              }`}
-            >
-              <div className="flex justify-between items-center">
-                <span className="text-[9px] font-mono uppercase text-cyan-400/80">
-                  {fractalType === 2 ? 'C Imag' : 'Fixed Radius'}
-                </span>
-                <span className="text-[10px] font-mono text-cyan-400 tabular-nums">
-                  {parameters.param3.toFixed(3)}
-                </span>
-              </div>
-              <div className="relative h-7 flex items-center">
-                <div className="absolute w-full h-[2px] bg-cyan-500/20" />
-                <input
-                  type="range"
-                  aria-label={fractalType === 2 ? 'C Imag' : 'Fixed Radius'}
-                  min={fractalType === 2 ? '-2' : '0.1'}
-                  max={fractalType === 2 ? '2' : '3'}
-                  step="0.001"
-                  value={parameters.param3}
-                  onMouseDown={(e) => {
-                    if (e.button !== 0) return;
-                    setIsDragging(true);
-                    setDraggingParam('param3');
-                  }}
-                  onMouseUp={stopSliderDrag}
-                  onTouchStart={() => {
-                    setIsDragging(true);
-                    setDraggingParam('param3');
-                  }}
-                  onTouchEnd={stopSliderDrag}
-                  onTouchCancel={stopSliderDrag}
-                  onChange={(e) => onUpdate({ param3: parseFloat(e.target.value) })}
-                  className="w-full h-6 bg-transparent appearance-none cursor-pointer accent-cyan-400 relative z-10"
-                />
-              </div>
-            </div>
-          </>
-        )}
+          );
+        })}
 
-        <div className="flex flex-row gap-4 sm:gap-6 mt-1">
-          <div className="flex flex-col gap-2 flex-1">
+        <div
+          className={`fd-params-colors flex flex-row gap-4 sm:gap-6 mt-0.5 transition-opacity duration-300 ${
+            isParamSliderDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'
+          }`}
+        >
+          <div className="flex flex-col gap-1.5 flex-1">
             <div className="flex justify-between items-center">
-              <span className="text-[9px] font-mono uppercase text-cyan-400/80">Primary Tone</span>
+              <span className="text-[10px] font-mono uppercase text-cyan-300">Primary Tone</span>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
               <input
                 type="color"
                 aria-label="Primary Tone"
-                value={parameters.baseColor || '#6699ff'}
+                value={safeBaseColor}
                 onChange={(e) => onUpdate({ baseColor: e.target.value })}
-                className="w-8 h-8 rounded cursor-pointer bg-transparent border-0 p-0"
+                className="w-8 h-8 rounded cursor-pointer bg-transparent border border-cyan-500/30 p-0 focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
               />
-              <span className="text-[10px] font-mono text-cyan-400">
-                {parameters.baseColor || '#6699ff'}
+              <span className="text-[10px] font-mono text-cyan-200">
+                {safeBaseColor}
               </span>
             </div>
           </div>
 
-          <div className="flex flex-col gap-2 flex-1">
+          <div className="flex flex-col gap-1.5 flex-1">
             <div className="flex justify-between items-center">
-              <span className="text-[9px] font-mono uppercase text-cyan-400/80">Accent Tone</span>
+              <span className="text-[10px] font-mono uppercase text-cyan-300">Accent Tone</span>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
               <input
                 type="color"
                 aria-label="Accent Tone"
-                value={parameters.accentColor || '#3366cc'}
+                value={safeAccentColor}
                 onChange={(e) => onUpdate({ accentColor: e.target.value })}
-                className="w-8 h-8 rounded cursor-pointer bg-transparent border-0 p-0"
+                className="w-8 h-8 rounded cursor-pointer bg-transparent border border-cyan-500/30 p-0 focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
               />
-              <span className="text-[10px] font-mono text-cyan-400">
-                {parameters.accentColor || '#3366cc'}
+              <span className="text-[10px] font-mono text-cyan-200">
+                {safeAccentColor}
               </span>
             </div>
           </div>

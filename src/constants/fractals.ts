@@ -92,7 +92,7 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
     zoom: 1.0, 
     offset: [0, 0, 0], 
     rotation: new THREE.Euler(0.5, 0.5, 0),
-    minInteractiveIterations: 4,
+    minInteractiveIterations: 6,
     defaultInteractiveIterations: 8,
     maxInteractiveIterations: 24,
     minSettledIterations: 8,
@@ -109,31 +109,31 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
     maxSettledEpsilon: 0.0015,
     panSensitivityMultiplier: 1.0,
     rotSensitivityMultiplier: 1.0,
-    parameters: { param1: 3.48, param2: 0, param3: 0, baseColor: "#598e91", accentColor: "#1a7bbc" },
+    parameters: { param1: 3.48, param2: 1.0, param3: 0, baseColor: "#598e91", accentColor: "#1a7bbc" },
     slicer: { enabled: false, offset: 0, axis: 2 }
   },
   "2": { // Julia Set
     zoom: 1.2, 
     offset: [0, 0, 0], 
     rotation: new THREE.Euler(0, 0, 0),
-    minInteractiveIterations: 24,
-    defaultInteractiveIterations: 32,
+    minInteractiveIterations: 40,
+    defaultInteractiveIterations: 48,
     maxInteractiveIterations: 96,
-    minSettledIterations: 24,
+    minSettledIterations: 64,
     defaultSettledIterations: 64,
     maxSettledIterations: 128,
-    minInteractiveSteps: 48,
-    interactiveSteps: 80,
-    settledSteps: 600,
+    minInteractiveSteps: 64,
+    interactiveSteps: 96,
+    settledSteps: 320,
     minInteractiveEpsilon: 0.0001,
-    defaultInteractiveEpsilon: 0.0005,
-    maxInteractiveEpsilon: 0.0015,
+    defaultInteractiveEpsilon: 0.0004,
+    maxInteractiveEpsilon: 0.0009,
     minSettledEpsilon: 0.00005,
     defaultSettledEpsilon: 0.0001,
     maxSettledEpsilon: 0.0015,
     panSensitivityMultiplier: 1.0,
     rotSensitivityMultiplier: 1.0,
-    parameters: { param1: 0, param2: -0.8, param3: 0.156, baseColor: "#c27ae1", accentColor: "#1c0c22" },
+    parameters: { param1: 0.1, param2: -0.8, param3: 0.156, baseColor: "#c27ae1", accentColor: "#1c0c22" },
     slicer: { enabled: true, offset: 0, axis: 2 }
   },
   "3": { // Sierpinski Tetrahedron
@@ -146,18 +146,18 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
     minSettledIterations: 12,
     defaultSettledIterations: 20,
     maxSettledIterations: 48,
-    minInteractiveSteps: 40,
-    interactiveSteps: 60,
+    minInteractiveSteps: 56,
+    interactiveSteps: 80,
     settledSteps: 400,
     minInteractiveEpsilon: 0.0001,
     defaultInteractiveEpsilon: 0.0006,
-    maxInteractiveEpsilon: 0.0018,
+    maxInteractiveEpsilon: 0.0012,
     minSettledEpsilon: 0.00005,
     defaultSettledEpsilon: 0.0001,
     maxSettledEpsilon: 0.0018,
     panSensitivityMultiplier: 1.0,
     rotSensitivityMultiplier: 1.0,
-    parameters: { param1: 1.75, param2: 0, param3: 0, baseColor: "#41d2b5", accentColor: "#01231c" },
+    parameters: { param1: 1.75, param2: 0, param3: 1.0, baseColor: "#41d2b5", accentColor: "#01231c" },
     slicer: { enabled: false, offset: 0, axis: 2 }
   },
   "4": { // Mandelbox
@@ -188,18 +188,18 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
     zoom: 1.5, 
     offset: [0, 0, 0], 
     rotation: new THREE.Euler(0.5, 0.5, 0.5),
-    minInteractiveIterations: 4,
+    minInteractiveIterations: 6,
     defaultInteractiveIterations: 8,
     maxInteractiveIterations: 32,
     minSettledIterations: 8,
     defaultSettledIterations: 14,
     maxSettledIterations: 48,
-    minInteractiveSteps: 40,
-    interactiveSteps: 60,
+    minInteractiveSteps: 64,
+    interactiveSteps: 96,
     settledSteps: 300,
     minInteractiveEpsilon: 0.0003,
-    defaultInteractiveEpsilon: 0.0008,
-    maxInteractiveEpsilon: 0.002,
+    defaultInteractiveEpsilon: 0.0005,
+    maxInteractiveEpsilon: 0.0012,
     minSettledEpsilon: 0.00005,
     defaultSettledEpsilon: 0.0003,
     maxSettledEpsilon: 0.002,
@@ -210,6 +210,57 @@ export const FRACTAL_CONFIGS: Record<string, FractalConfig> = {
   }
 };
 
+export type FractalParamKey = 'param1' | 'param2' | 'param3';
+
+/**
+ * UI slider & shader validation metadata for one curated fractal parameter knob.
+ */
+export interface FractalParamSpec {
+  key: FractalParamKey;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+}
+
+/**
+ * Single source of truth for per-fractal curated UI parameter sliders and safe domain bounds.
+ * Ranges are chosen so all slider corners stay bounded, finite, and visually rich without
+ * explosion or blank-screen collapse.
+ */
+export const FRACTAL_PARAM_SPECS: Record<string, readonly FractalParamSpec[]> = {
+  "0": [
+    { key: 'param1', label: 'Power', min: 1.5, max: 24.0, step: 0.05 },
+    { key: 'param2', label: '3D Tilt', min: -3.14, max: 3.14, step: 0.01 },
+    { key: 'param3', label: 'Julia Morph', min: -1.0, max: 1.0, step: 0.01 },
+  ],
+  "1": [
+    { key: 'param1', label: 'Scale', min: 3.0, max: 8.0, step: 0.01 },
+    { key: 'param2', label: 'Carve', min: 0.0, max: 1.45, step: 0.01 },
+    { key: 'param3', label: 'Phase Shift', min: -0.5, max: 0.5, step: 0.01 },
+  ],
+  "2": [
+    { key: 'param1', label: 'C Depth', min: -0.45, max: 0.45, step: 0.005 },
+    { key: 'param2', label: 'C Real', min: -0.9, max: 0.55, step: 0.005 },
+    { key: 'param3', label: 'C Imag', min: -0.5, max: 0.5, step: 0.001 },
+  ],
+  "3": [
+    { key: 'param1', label: 'Scale', min: 1.25, max: 2.15, step: 0.01 },
+    { key: 'param2', label: 'Spiral Twist', min: -3.14, max: 3.14, step: 0.01 },
+    { key: 'param3', label: 'Apex Stretch', min: 0.5, max: 1.35, step: 0.01 },
+  ],
+  "4": [
+    { key: 'param1', label: 'Scale', min: 1.65, max: 3.8, step: 0.01 },
+    { key: 'param2', label: 'Min Radius', min: 0.01, max: 1.1, step: 0.005 },
+    { key: 'param3', label: 'Fixed Radius', min: 0.5, max: 1.65, step: 0.01 },
+  ],
+  "5": [
+    { key: 'param1', label: 'Scale', min: 0.75, max: 1.85, step: 0.01 },
+    { key: 'param2', label: 'Lattice Twist', min: -1.0, max: 1.0, step: 0.01 },
+    { key: 'param3', label: 'Cell Shift', min: -1.0, max: 1.0, step: 0.01 },
+  ],
+};
+
 export interface FractalParamBounds {
   param1: readonly [number, number];
   param2: readonly [number, number];
@@ -217,17 +268,15 @@ export interface FractalParamBounds {
 }
 
 /**
- * Valid per-fractal parameter domains matching `ParameterControls.tsx` UI sliders
- * to prevent degenerate zero/negative divisors or discontinuity glitches in shaders.
+ * Valid per-fractal parameter domains derived directly from `FRACTAL_PARAM_SPECS`
+ * so slider constraints and URL/shader clamping cannot diverge.
  */
-export const FRACTAL_PARAM_BOUNDS: Record<string, FractalParamBounds> = {
-  "0": { param1: [2, 20], param2: [-10, 25], param3: [-10, 25] },
-  "1": { param1: [1, 12], param2: [-10, 25], param3: [-10, 25] },
-  "2": { param1: [-10, 25], param2: [-2, 2], param3: [-2, 2] },
-  "3": { param1: [1, 5], param2: [-10, 25], param3: [-10, 25] },
-  "4": { param1: [1, 5], param2: [0.01, 2], param3: [0.1, 3] },
-  "5": { param1: [1, 5], param2: [-10, 25], param3: [-10, 25] },
-};
+export const FRACTAL_PARAM_BOUNDS: Record<string, FractalParamBounds> = Object.fromEntries(
+  Object.entries(FRACTAL_PARAM_SPECS).map(([id, specs]) => {
+    const byKey = Object.fromEntries(specs.map((s) => [s.key, [s.min, s.max] as const]));
+    return [id, byKey as unknown as FractalParamBounds];
+  })
+);
 
 function clampParamValue(val: unknown, bounds: readonly [number, number], fallback: number): number {
   if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;

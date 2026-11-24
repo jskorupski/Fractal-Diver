@@ -5,7 +5,7 @@
 
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { FRACTAL_CONFIGS } from '../constants/fractals';
+import { FRACTAL_CONFIGS, FRACTAL_PARAM_SPECS } from '../constants/fractals';
 import {
   MIN_FOCUS_DIST,
   MAX_FOCUS_DIST,
@@ -24,7 +24,22 @@ import {
   evalClearance64,
   applyClearanceCushion,
   resolveOrbitSession,
+  rotateCameraHorizonStabilized,
+  slideOrbitStepWithinClearance,
   computeDiveTarget,
+  computeStepInsideTarget,
+  computeFlyStep,
+  computeRollStep,
+  isFiniteFractal,
+  getHomeFocusDist,
+  getMaxFocusDist,
+  getPrecisionMinFocusDist,
+  getItersPerOctave,
+  applyPrecisionZoomCushion,
+  PRECISION_CUSHION_RATIO,
+  computeRecenteredPullback,
+  computeSurfaceTarget,
+  computeOverviewTarget,
   type CameraState64,
 } from './cpuFractalDE';
 
@@ -203,14 +218,14 @@ describe('cpuFractalDE', () => {
       const mengerClassicFace = evalFractalDE64(
         1,
         [0.0, 1.0, -1.0],
-        { param1: 3.0, param2: 0, param3: 0 },
+        { param1: 3.0, param2: 1.0, param3: 0 },
         14
       );
       expect(mengerClassicFace).toBeLessThanOrEqual(0);
       const mengerHigh = evalFractalDE64(
         1,
         [0.333333333333, 0.333333333333, 0.333333333333],
-        { param1: 12.0, param2: 0, param3: 0 },
+        { param1: 12.0, param2: 1.0, param3: 0 },
         60
       );
       expect(Number.isFinite(mengerHigh)).toBe(true);
@@ -230,13 +245,13 @@ describe('cpuFractalDE', () => {
       const sierExtInt = evalFractalDE64(
         3,
         [12, -9.5, -14],
-        { param1: 5.0, param2: 0, param3: 0 },
+        { param1: 5.0, param2: 0, param3: 1.0 },
         48
       );
       const sierExtFrac = evalFractalDE64(
         3,
         [12, -9.5, -14],
-        { param1: 5.0, param2: 0, param3: 0 },
+        { param1: 5.0, param2: 0, param3: 1.0 },
         48.5
       );
       expect(Number.isFinite(sierExtInt)).toBe(true);
@@ -533,7 +548,7 @@ describe('cpuFractalDE', () => {
       );
       expect(apolUnsliced.mode).not.toBe('turntable');
 
-      // 4. Hollow Mandelbulb interior switches to eye-centered look-around
+      // 4. Hollow Mandelbulb interior & enclosed Menger tunnel resolve cavity-bounded interior orbit
       const bulbCfg = FRACTAL_CONFIGS['0'];
       const interiorOrb = resolveOrbitSession(
         0,
@@ -542,11 +557,10 @@ describe('cpuFractalDE', () => {
         bulbCfg.defaultInteractiveIterations,
         bulbCfg.slicer
       );
-      expect(interiorOrb.mode).toBe('look');
       expect(interiorOrb.isInside).toBe(true);
-      expect(interiorOrb.anchor).toEqual([0, 0, -0.5]);
+      expect(['cavity', 'look']).toContain(interiorOrb.mode);
 
-      // 5. Enclosed Menger interior tunnel switches to look-around even when open behind camera
+      // 5. Enclosed Menger interior tunnel switches to clearance-bounded cavity orbit even when open behind camera
       const mengerCfg = FRACTAL_CONFIGS['1'];
       const mengerTunnelOrb = resolveOrbitSession(
         1,
@@ -555,8 +569,10 @@ describe('cpuFractalDE', () => {
         mengerCfg.defaultInteractiveIterations,
         mengerCfg.slicer
       );
-      expect(mengerTunnelOrb.mode).toBe('look');
+      expect(mengerTunnelOrb.mode).toBe('cavity');
       expect(mengerTunnelOrb.isInside).toBe(true);
+      expect(mengerTunnelOrb.pivotDist).toBeGreaterThan(0.1);
+      expect(mengerTunnelOrb.pivotDist).toBeLessThan(2.0);
     });
 
     it('applies Lipschitz-damped clearance cushion inside/outside walls and bypasses at ULP ceiling', () => {
@@ -731,6 +747,936 @@ describe('cpuFractalDE', () => {
       const farHit = probeRay64(0, [0, 0, -20], [0, 0, 1], 1e-6, FRACTAL_CONFIGS['0'].parameters, 8);
       expect(farHit.hit).toBe(true);
       expect(farHit.dist).toBeGreaterThan(15);
+    });
+
+    it('computes step-size-independent recentered pullbacks, Surface steps, and Overview resets', () => {
+      expect(isFiniteFractal(0)).toBe(true);
+      expect(isFiniteFractal(5)).toBe(false);
+
+      const bulbCfg = FRACTAL_CONFIGS['0'];
+      const homeD = getHomeFocusDist(0);
+      expect(homeD).toBeCloseTo(5.0 / bulbCfg.zoom, 12);
+
+      // 1. Step-size independence: 1 big pullback == 5 small pullbacks over [0.1*homeD -> homeD]
+      const q = new THREE.Quaternion();
+      const dStart = 0.08 * homeD;
+      const dEnd = homeD;
+      const single = computeRecenteredPullback(
+        0,
+        [2.0, -1.5, -dEnd],
+        dStart,
+        dEnd,
+        q,
+        bulbCfg.parameters,
+        bulbCfg.defaultInteractiveIterations,
+        bulbCfg.slicer
+      );
+      let curPos: [number, number, number] = [2.0, -1.5, -dStart];
+      let prevD = dStart;
+      for (let i = 1; i <= 5; i++) {
+        const nextD = dStart * Math.pow(dEnd / dStart, i / 5);
+        const rawStep: [number, number, number] = [curPos[0], curPos[1], curPos[2] - (nextD - prevD)];
+        curPos = computeRecenteredPullback(
+          0,
+          rawStep,
+          prevD,
+          nextD,
+          q,
+          bulbCfg.parameters,
+          bulbCfg.defaultInteractiveIterations,
+          bulbCfg.slicer
+        );
+        prevD = nextD;
+      }
+      expect(Math.hypot(curPos[0] - single[0], curPos[1] - single[1])).toBeLessThan(1e-6);
+      expect(Math.hypot(single[0], single[1])).toBeLessThan(0.1);
+
+      // Apollonian (type 5) & deep zoom (<= 0.10*homeD) remain un-recentered
+      expect(
+        computeRecenteredPullback(5, [3, 4, -5], 1.0, 5.0, q, FRACTAL_CONFIGS['5'].parameters, 14)
+      ).toEqual([3, 4, -5]);
+      expect(
+        computeRecenteredPullback(0, [0.5, 0.5, -0.05], 0.01, 0.05, q, bulbCfg.parameters, 10)
+      ).toEqual([0.5, 0.5, -0.05]);
+
+      // 2. computeSurfaceTarget steps outward ~3.2x and snaps cleanly to home center near overview
+      const deepSurf = computeSurfaceTarget(
+        0,
+        { position: [0.3, -0.2, -1.2], rotation: q, focusDist: 0.1 },
+        bulbCfg.parameters,
+        bulbCfg.defaultInteractiveIterations,
+        bulbCfg.slicer
+      )!;
+      expect(deepSurf).not.toBeNull();
+      expect(deepSurf.focusDist).toBeCloseTo(0.32, 6);
+
+      const nearHomeSurf = computeSurfaceTarget(
+        0,
+        { position: [1.0, 0, -2.0], rotation: q, focusDist: 2.0 },
+        bulbCfg.parameters,
+        bulbCfg.defaultInteractiveIterations,
+        bulbCfg.slicer
+      )!;
+      expect(nearHomeSurf.focusDist).toBeCloseTo(homeD, 6);
+      expect(nearHomeSurf.position[0]).toBeCloseTo(0, 6);
+      const maxOutD = getMaxFocusDist(0);
+      expect(maxOutD).toBeCloseTo(homeD * 4.5, 6);
+      expect(
+        computeSurfaceTarget(0, { position: [0, 0, -maxOutD], rotation: q, focusDist: maxOutD }, bulbCfg.parameters, 10)
+      ).toBeNull();
+      expect(
+        computeSurfaceTarget(0, { position: [0, 0, -MAX_FOCUS_DIST], rotation: q, focusDist: MAX_FOCUS_DIST }, bulbCfg.parameters, 10)
+      ).toBeNull();
+
+      // Macro orbit stays locked cleanly on [0,0,0] across angles at D = 0.6 * homeD on bumpy Mandelbulb & Mandelbox
+      for (const macroType of [0, 4] as const) {
+        const cfg = FRACTAL_CONFIGS[String(macroType)];
+        const dMacro = 0.6 * getHomeFocusDist(macroType);
+        const yaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.7);
+        const rot = new THREE.Quaternion().setFromEuler(cfg.rotation).premultiply(yaw).normalize();
+        const camMacro = legacyToCamera({ zoom: 5.0 / dMacro, offset: [0, 0, 0], rotation: rot });
+        const orbMacro = resolveOrbitSession(
+          macroType,
+          camMacro,
+          cfg.parameters,
+          cfg.defaultInteractiveIterations,
+          cfg.slicer
+        );
+        expect(orbMacro.mode).toBe('turntable');
+        expect(Math.hypot(orbMacro.anchor[0], orbMacro.anchor[1], orbMacro.anchor[2])).toBeLessThan(1e-6);
+      }
+
+      // 3. computeOverviewTarget returns null at home, centers finite fractals preserving rotation, and preserves Apollonian look-center
+      expect(
+        computeOverviewTarget(0, { position: [0, 0, -homeD], rotation: q, focusDist: homeD })
+      ).toBeNull();
+      const rot90 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
+      const ovRotated = computeOverviewTarget(0, {
+        position: [1.5, 0.2, -0.5],
+        rotation: rot90,
+        focusDist: 0.5,
+      })!;
+      expect(ovRotated.focusDist).toBeCloseTo(homeD, 6);
+      expect(ovRotated.position[0]).toBeCloseTo(-homeD, 5);
+      expect(ovRotated.position[2]).toBeCloseTo(0, 5);
+
+      const apolHomeD = getHomeFocusDist(5);
+      const ovApol = computeOverviewTarget(5, {
+        position: [2.0, 1.0, -0.5],
+        rotation: q,
+        focusDist: 0.5,
+      })!;
+      expect(ovApol.focusDist).toBeCloseTo(apolHomeD, 6);
+      expect(ovApol.position[0]).toBeCloseTo(2.0, 6);
+      expect(ovApol.position[1]).toBeCloseTo(1.0, 6);
+    });
+
+    it('renders finite non-blank ray hits across all 8 extreme FRACTAL_PARAM_SPECS corners on all 6 fractals', () => {
+      for (let type = 0; type <= 5; type++) {
+        const key = String(type);
+        const cfg = FRACTAL_CONFIGS[key]!;
+        const specs = FRACTAL_PARAM_SPECS[key]!;
+        const cam = legacyToCamera({
+          zoom: cfg.zoom,
+          offset: new THREE.Vector3(...cfg.offset),
+          rotation: new THREE.Quaternion().setFromEuler(cfg.rotation),
+        });
+        const { right, up, forward } = getCameraBasis(cam.rotation);
+
+        for (let mask = 0; mask < 8; mask++) {
+          const p = {
+            param1: mask & 1 ? specs[0]!.max : specs[0]!.min,
+            param2: mask & 2 ? specs[1]!.max : specs[1]!.min,
+            param3: mask & 4 ? specs[2]!.max : specs[2]!.min,
+          };
+          const deSample = evalFractalDE64(
+            type,
+            [0.2, -0.15, -0.6],
+            p,
+            cfg.defaultInteractiveIterations,
+            cfg.slicer,
+          );
+          expect(Number.isFinite(deSample)).toBe(true);
+
+          let hits = 0;
+          for (let iy = -2; iy <= 2; iy++) {
+            for (let ix = -2; ix <= 2; ix++) {
+              const rayDir = forward
+                .clone()
+                .multiplyScalar(1.5)
+                .addScaledVector(right, ix * 0.22)
+                .addScaledVector(up, iy * 0.22)
+                .normalize();
+              const res = probeRay64(
+                type,
+                cam.position,
+                rayDir,
+                cam.focusDist,
+                p,
+                cfg.defaultInteractiveIterations,
+                cfg.slicer,
+              );
+              if (res.hit) hits++;
+            }
+          }
+          expect(hits, `Fractal ${type} corner mask ${mask} returned blank view`).toBeGreaterThan(0);
+        }
+      }
+    });
+
+    it('steps inside open enclosed cavities across all 6 fractals, supports Slicer-as-Doorway, hops room-to-room, and ignores empty sky', () => {
+      for (let type = 0; type <= 5; type++) {
+        const cfg = FRACTAL_CONFIGS[type.toString()];
+        const cam = legacyToCamera({
+          zoom: cfg.zoom,
+          offset: new THREE.Vector3(...cfg.offset),
+          rotation: new THREE.Quaternion().setFromEuler(cfg.rotation),
+        });
+        const { up, forward } = getCameraBasis(cam.rotation);
+        const step1 = computeStepInsideTarget(
+          type,
+          cam,
+          forward,
+          cfg.parameters,
+          cfg.defaultInteractiveIterations,
+          cfg.slicer,
+          { allowOriginFallback: true },
+        );
+        expect(step1, `Fractal ${type} Step 1 returned null`).not.toBeNull();
+        expect(step1!.kind).toBe('phase');
+        expect(step1!.disableSlicer).toBe(cfg.slicer.enabled);
+
+        const unsliced = { ...cfg.slicer, enabled: false };
+        const clear1 = evalClearance64(
+          type,
+          step1!.cam.position,
+          step1!.cam.focusDist,
+          cfg.parameters,
+          cfg.defaultInteractiveIterations,
+          unsliced,
+        );
+        expect(clear1).toBeGreaterThan(0.076 * step1!.cam.focusDist);
+        const sess1 = resolveOrbitSession(
+          type,
+          step1!.cam,
+          cfg.parameters,
+          cfg.defaultInteractiveIterations,
+          unsliced,
+        );
+        expect(sess1.isInside).toBe(true);
+
+        if (type === 1 || type === 3 || type === 4 || type === 5) {
+          const step2Dir =
+            type === 3
+              ? forward.clone().addScaledVector(up, 0.5).normalize()
+              : forward;
+          const step2 = computeStepInsideTarget(
+            type,
+            step1!.cam,
+            step2Dir,
+            cfg.parameters,
+            cfg.defaultInteractiveIterations,
+            unsliced,
+            { allowOriginFallback: false },
+          );
+          expect(step2, `Fractal ${type} Step 2 room hop returned null`).not.toBeNull();
+          const hopDist = Math.hypot(
+            step2!.cam.position[0] - step1!.cam.position[0],
+            step2!.cam.position[1] - step1!.cam.position[1],
+            step2!.cam.position[2] - step1!.cam.position[2],
+          );
+          expect(hopDist).toBeGreaterThan(0.25 * step1!.cam.focusDist);
+          const sess2 = resolveOrbitSession(
+            type,
+            step2!.cam,
+            cfg.parameters,
+            cfg.defaultInteractiveIterations,
+            unsliced,
+          );
+          expect(sess2.isInside).toBe(true);
+        }
+      }
+
+      // Slicer-as-Doorway on manually sliced Mandelbox (z = 0) enters interior cleanly and flags disableSlicer
+      const mboxCfg = FRACTAL_CONFIGS['4'];
+      const mboxCam = legacyToCamera({
+        zoom: mboxCfg.zoom,
+        offset: new THREE.Vector3(...mboxCfg.offset),
+        rotation: new THREE.Quaternion().setFromEuler(mboxCfg.rotation),
+      });
+      const { forward: mboxFwd } = getCameraBasis(mboxCam.rotation);
+      const slicedMboxStep = computeStepInsideTarget(
+        4,
+        mboxCam,
+        mboxFwd,
+        mboxCfg.parameters,
+        mboxCfg.defaultInteractiveIterations,
+        { enabled: true, axis: 2, offset: 0 },
+        { allowOriginFallback: true },
+      );
+      expect(slicedMboxStep).not.toBeNull();
+      expect(slicedMboxStep!.disableSlicer).toBe(true);
+      expect(Math.hypot(...slicedMboxStep!.cam.position)).toBeLessThan(8.0);
+      expect(
+        evalClearance64(
+          4,
+          slicedMboxStep!.cam.position,
+          slicedMboxStep!.cam.focusDist,
+          mboxCfg.parameters,
+          mboxCfg.defaultInteractiveIterations,
+          { enabled: false, axis: 2, offset: 0 },
+        ),
+      ).toBeGreaterThan(0.076 * slicedMboxStep!.cam.focusDist);
+
+      // allowOriginFallback: false aimed at empty exterior sky must remain a no-op
+      const bulbCfg = FRACTAL_CONFIGS['0'];
+      const bulbCam = legacyToCamera({
+        zoom: bulbCfg.zoom,
+        offset: new THREE.Vector3(...bulbCfg.offset),
+        rotation: new THREE.Quaternion().setFromEuler(bulbCfg.rotation),
+      });
+      const skyResult = computeStepInsideTarget(
+        0,
+        bulbCam,
+        [0, 1, 0],
+        bulbCfg.parameters,
+        bulbCfg.defaultInteractiveIterations,
+        bulbCfg.slicer,
+        { allowOriginFallback: false },
+      );
+      expect(skyResult).toBeNull();
+    });
+
+    it('flies freely through Mandelbox walls with adaptive focusDist and halts beyond max backward ceiling', () => {
+      const mboxCfg = FRACTAL_CONFIGS['4'];
+      const q = new THREE.Quaternion();
+      const preWallPos: [number, number, number] = [0.0, 0.0, -6.25];
+      const largeD = 1.5;
+
+      // Flying forward crosses straight past Mandelbox outer crust at z=-6.10 into the interior
+      let cam: CameraState64 = { position: preWallPos, rotation: q, focusDist: largeD };
+      const fly1 = computeFlyStep(
+        4,
+        cam,
+        1,
+        0.25,
+        mboxCfg.parameters,
+        mboxCfg.defaultInteractiveIterations,
+        mboxCfg.slicer,
+      );
+      expect(fly1).not.toBeNull();
+      expect(fly1!.cam.position[2]).toBeGreaterThan(-6.05);
+      expect(fly1!.cam.position[2] - preWallPos[2]).toBeCloseTo(largeD * 0.25, 6);
+
+      // Continue flying forward across a wall gap and verify focusDist adapts downward in tight spaces
+      cam = fly1!.cam;
+      for (let i = 0; i < 12; i++) {
+        const next = computeFlyStep(
+          4,
+          cam,
+          1,
+          0.35,
+          mboxCfg.parameters,
+          mboxCfg.defaultInteractiveIterations,
+          mboxCfg.slicer,
+        );
+        expect(next).not.toBeNull();
+        cam = next!.cam;
+      }
+      expect(cam.focusDist).toBeLessThan(largeD);
+      expect(cam.position[2]).toBeGreaterThan(-5.0);
+
+      // Backward flight stops cleanly beyond 1.15 * getMaxFocusDist on finite fractals
+      const farDist = getMaxFocusDist(4) * 1.25;
+      const farStop = computeFlyStep(
+        4,
+        { position: [0, 0, -farDist], rotation: q, focusDist: getMaxFocusDist(4) },
+        -1,
+        0.22,
+        mboxCfg.parameters,
+        mboxCfg.defaultInteractiveIterations,
+        mboxCfg.slicer,
+      );
+      expect(farStop).toBeNull();
+
+      // Flying in from Mandelbox macro overview caps approach steps cleanly and adapts focusDist inside walls
+      const mboxCam = legacyToCamera({
+        zoom: mboxCfg.zoom,
+        offset: new THREE.Vector3(...mboxCfg.offset),
+        rotation: new THREE.Quaternion().setFromEuler(mboxCfg.rotation),
+      });
+      const entryFly1 = computeFlyStep(
+        4,
+        mboxCam,
+        1,
+        0.22,
+        mboxCfg.parameters,
+        mboxCfg.defaultInteractiveIterations,
+        mboxCfg.slicer,
+      )!;
+      expect(entryFly1).not.toBeNull();
+      expect(entryFly1.cam.focusDist).toBe(mboxCam.focusDist);
+      let walkCam = mboxCam;
+      let prevStepLen = Infinity;
+      let sawRoomAdaptation = false;
+      for (let i = 0; i < 16; i++) {
+        const next = computeFlyStep(
+          4,
+          walkCam,
+          1,
+          0.22,
+          mboxCfg.parameters,
+          mboxCfg.defaultInteractiveIterations,
+          mboxCfg.slicer,
+        );
+        if (!next) break;
+        const dist = Math.hypot(
+          next.cam.position[0] - walkCam.position[0],
+          next.cam.position[1] - walkCam.position[1],
+          next.cam.position[2] - walkCam.position[2],
+        );
+        if (next.isInside) {
+          expect(dist).toBeLessThan(mboxCam.focusDist * 0.25);
+          if (next.cam.focusDist < mboxCam.focusDist * 0.6) sawRoomAdaptation = true;
+        }
+        prevStepLen = dist;
+        walkCam = next.cam;
+      }
+      expect(prevStepLen).toBeGreaterThan(0);
+      expect(sawRoomAdaptation).toBe(true);
+    });
+
+    it('keeps interior cavity mode persistent when zooming inside cavities, slides cleanly 360 deg without clipping, and stabilizes roll', () => {
+      for (let type = 0; type <= 5; type++) {
+        const cfg = FRACTAL_CONFIGS[type.toString()];
+        const cam = legacyToCamera({
+          zoom: cfg.zoom,
+          offset: new THREE.Vector3(...cfg.offset),
+          rotation: new THREE.Quaternion().setFromEuler(cfg.rotation),
+        });
+        const { up, forward } = getCameraBasis(cam.rotation);
+        const step1 = computeStepInsideTarget(
+          type,
+          cam,
+          forward,
+          cfg.parameters,
+          cfg.defaultInteractiveIterations,
+          cfg.slicer,
+          { allowOriginFallback: true },
+        )!;
+        expect(step1).not.toBeNull();
+        const unsliced = { ...cfg.slicer, enabled: false };
+
+        for (const factor of [1, 3, 10]) {
+          if (type === 5 && factor === 10) continue; // Infinite lattice scales continuously out of macro cap
+          const zoomed = { ...step1.cam, focusDist: step1.cam.focusDist / factor };
+          const sess = resolveOrbitSession(
+            type,
+            zoomed,
+            cfg.parameters,
+            cfg.defaultInteractiveIterations,
+            unsliced,
+          );
+          expect(sess.mode, `Fractal ${type} zoom ${factor}x inside lost cavity orbit`).toBe('cavity');
+          expect(sess.isInside).toBe(true);
+          expect(sess.pivotDist).toBeGreaterThan(0);
+        }
+      }
+
+      // Tight hairline crevice / large-D tight spot smoothly collapses to stationary 'look' (pivotDist === 0)
+      const mengerCfg = FRACTAL_CONFIGS['1'];
+      const tightMenger = resolveOrbitSession(
+        1,
+        { position: [0, 0, 0], rotation: new THREE.Quaternion(), focusDist: 10.0 },
+        mengerCfg.parameters,
+        mengerCfg.defaultInteractiveIterations,
+        mengerCfg.slicer
+      );
+      expect(tightMenger.isInside).toBe(true);
+      expect(tightMenger.mode).toBe('look');
+      expect(tightMenger.pivotDist).toBe(0);
+
+      // Continuous 360-degree telescopic cavity orbit + wall glide stays strictly outside near-clip inside Mandelbox & Menger
+      const mboxCfg = FRACTAL_CONFIGS['4'];
+      const mboxHome = legacyToCamera({
+        zoom: mboxCfg.zoom,
+        offset: new THREE.Vector3(...mboxCfg.offset),
+        rotation: new THREE.Quaternion().setFromEuler(mboxCfg.rotation),
+      });
+      const mboxIn = computeStepInsideTarget(
+        4,
+        mboxHome,
+        getCameraBasis(mboxHome.rotation).forward,
+        mboxCfg.parameters,
+        mboxCfg.defaultInteractiveIterations,
+        mboxCfg.slicer,
+        { allowOriginFallback: true }
+      )!;
+      const orbitSess = resolveOrbitSession(
+        4,
+        mboxIn.cam,
+        mboxCfg.parameters,
+        mboxCfg.defaultInteractiveIterations,
+        mboxCfg.slicer
+      );
+      expect(orbitSess.mode).toBe('cavity');
+      let loopCam: CameraState64 = {
+        position: [...mboxIn.cam.position],
+        rotation: mboxIn.cam.rotation.clone(),
+        focusDist: mboxIn.cam.focusDist,
+      };
+      const nearClip = 0.076 * loopCam.focusDist;
+      const stepRad = (2 * Math.PI) / 48;
+      for (let i = 0; i < 48; i++) {
+        const nextRot = rotateCameraHorizonStabilized(loopCam.rotation, 1, 0, stepRad, 1);
+        const prevFwd = getCameraBasis(loopCam.rotation).forward;
+        const nextFwd = getCameraBasis(nextRot).forward;
+        const rawNextPos: [number, number, number] = [
+          loopCam.position[0] + orbitSess.pivotDist * (prevFwd.x - nextFwd.x),
+          loopCam.position[1] + orbitSess.pivotDist * (prevFwd.y - nextFwd.y),
+          loopCam.position[2] + orbitSess.pivotDist * (prevFwd.z - nextFwd.z),
+        ];
+        const nextPos = slideOrbitStepWithinClearance(
+          4,
+          loopCam.position,
+          rawNextPos,
+          loopCam.focusDist,
+          orbitSess.eyeClearance,
+          mboxCfg.parameters,
+          mboxCfg.defaultInteractiveIterations,
+          mboxCfg.slicer
+        );
+        const clr = evalClearance64(
+          4,
+          nextPos,
+          loopCam.focusDist,
+          mboxCfg.parameters,
+          mboxCfg.defaultInteractiveIterations,
+          mboxCfg.slicer
+        );
+        expect(clr).toBeGreaterThanOrEqual(Math.min(0.105 * loopCam.focusDist, orbitSess.eyeClearance) - 1e-6);
+        expect(clr).toBeGreaterThan(nearClip * 0.9);
+        loopCam = { position: nextPos, rotation: nextRot, focusDist: loopCam.focusDist };
+      }
+
+      // Hole-safe exterior surface orbit clamps crater/hole mouth leverage rather than blowing up to distant back wall
+      const sierCfg = FRACTAL_CONFIGS['3'];
+      const sierRot = new THREE.Quaternion().setFromEuler(sierCfg.rotation);
+      const sierFwd = getCameraBasis(sierRot).forward;
+      const sierHoleCam: CameraState64 = {
+        position: [-sierFwd.x * 1.2, -sierFwd.y * 1.2, -sierFwd.z * 1.2],
+        rotation: sierRot,
+        focusDist: 1.2,
+      };
+      const sierOrb = resolveOrbitSession(
+        3,
+        sierHoleCam,
+        sierCfg.parameters,
+        sierCfg.defaultInteractiveIterations,
+        sierCfg.slicer
+      );
+      expect(sierOrb.mode).toBe('surface');
+      expect(sierOrb.pivotDist).toBeLessThanOrEqual(2.2 * 1.2 + 1e-9);
+
+      // Grazing cliff above Mandelbulb crown in open sky never triggers false Inside enclosure
+      const bulbCfg = FRACTAL_CONFIGS['0'];
+      const grazeSky = resolveOrbitSession(
+        0,
+        { position: [0, 1.32, 0], rotation: new THREE.Quaternion(), focusDist: 1.0 },
+        bulbCfg.parameters,
+        bulbCfg.defaultInteractiveIterations,
+        bulbCfg.slicer
+      );
+      expect(grazeSky.isInside).toBe(false);
+
+      // Fast-flick tunneling guard across Mandelbulb thin shell & concave wall glide
+      const noTunnel = slideOrbitStepWithinClearance(
+        0,
+        [0, 0, -0.5],
+        [0, 0, -1.6],
+        0.5,
+        0.052,
+        bulbCfg.parameters,
+        bulbCfg.defaultInteractiveIterations,
+        bulbCfg.slicer
+      );
+      expect(noTunnel[2]).toBeGreaterThan(-1.05);
+
+      const concaveSlide = slideOrbitStepWithinClearance(
+        0,
+        [0, 0.08, -0.58],
+        [0.08, 0.14, -0.68],
+        1.0,
+        0.05,
+        bulbCfg.parameters,
+        bulbCfg.defaultInteractiveIterations,
+        bulbCfg.slicer
+      );
+      expect(Math.hypot(concaveSlide[0] - 0, concaveSlide[1] - 0.08, concaveSlide[2] + 0.58)).toBeGreaterThan(1e-4);
+
+      // Deep-zoom computeDiveTarget (5e-10) stays bounded at deep zoom and never teleports to macro
+      const deepDiveCam: CameraState64 = {
+        position: [0.35, 0.25, -0.95 - 5e-10],
+        rotation: new THREE.Quaternion(),
+        focusDist: 5e-10,
+      };
+      const deepDiveRes = computeDiveTarget(
+        0,
+        deepDiveCam,
+        [0, 0, 1],
+        bulbCfg.parameters,
+        bulbCfg.defaultInteractiveIterations,
+        bulbCfg.slicer
+      );
+      if (deepDiveRes) {
+        expect(deepDiveRes.cam.focusDist).toBeLessThan(1e-6);
+      }
+
+      // Horizon-stabilized rotation produces zero holonomy roll across a closed yaw/pitch loop
+      let qLoop = new THREE.Quaternion();
+      qLoop = rotateCameraHorizonStabilized(qLoop, 120, 0, 0.003, 1);
+      qLoop = rotateCameraHorizonStabilized(qLoop, 0, 120, 0.003, 1);
+      qLoop = rotateCameraHorizonStabilized(qLoop, -120, 0, 0.003, 1);
+      qLoop = rotateCameraHorizonStabilized(qLoop, 0, -120, 0.003, 1);
+      expect(Math.abs(getCameraBasis(qLoop).right.y)).toBeLessThan(1e-12);
+      expect(qLoop.angleTo(new THREE.Quaternion())).toBeLessThan(1e-12);
+
+      // computeRollStep rolls purely around local +Z without moving eye or changing focusDist
+      const baseCam: CameraState64 = {
+        position: [-1.2, 0.4, -2.5],
+        rotation: new THREE.Quaternion(),
+        focusDist: 0.75,
+      };
+      const rolled = computeRollStep(baseCam, 1, Math.PI / 4);
+      expect(rolled.position).toEqual(baseCam.position);
+      expect(rolled.focusDist).toBe(baseCam.focusDist);
+      const { right, up, forward } = getCameraBasis(rolled.rotation);
+      expect(forward.z).toBeCloseTo(1, 6);
+      expect(Math.abs(right.y)).toBeCloseTo(Math.SQRT1_2, 6);
+      expect(Math.abs(up.x)).toBeCloseTo(Math.SQRT1_2, 6);
+    });
+
+    it('quantizes DE params/slicerOffset to f32, widens Mandelbulb exterior bound, and sanitizes extreme non-finite inputs', () => {
+      // 1. f32 uniform quantization matches GPU uniform packing for non-dyadic params and slicer offsets
+      const pt: [number, number, number] = [0.21, -0.17, 0.33];
+      const mengerRaw = evalFractalDE64(
+        1,
+        pt,
+        { param1: 3.48, param2: 1.0, param3: 0.1 },
+        18,
+        { enabled: true, axis: 2, offset: 0.1 }
+      );
+      const mengerF32 = evalFractalDE64(
+        1,
+        pt,
+        { param1: Math.fround(3.48), param2: Math.fround(1.0), param3: Math.fround(0.1) },
+        18,
+        { enabled: true, axis: 2, offset: Math.fround(0.1) }
+      );
+      expect(mengerRaw).toBe(mengerF32);
+
+      // 2. Widened Mandelbulb exterior bound (pLen > 2.2 -> pLen - 2.05) prevents low-power front-lobe tunneling
+      const farBulb = evalFractalDE64(0, [0, 0, -10], FRACTAL_CONFIGS['0'].parameters, 8);
+      expect(farBulb).toBeLessThanOrEqual(10 - 2.05 + 1e-12);
+      const lowPowerHit = probeRay64(
+        0,
+        [0, 0, -8.333],
+        [0, 0, 1],
+        8.333,
+        { param1: 1.5, param2: 0, param3: 1.0 },
+        8,
+        { enabled: false, axis: 2, offset: 0 }
+      );
+      expect(lowPowerHit.hit).toBe(true);
+      expect(lowPowerHit.dist).toBeLessThan(7.2);
+
+      // 3. splitFloat64To3Limbs never emits NaN above FLT_MAX
+      for (const big of [3.4028235677973366e38, 1e39, -1e39, Number.MAX_VALUE]) {
+        const limbs = splitFloat64To3Limbs(big);
+        expect(limbs.some(Number.isNaN)).toBe(false);
+        expect(limbs[1]).toBe(0);
+        expect(limbs[2]).toBe(0);
+      }
+
+      // 4. applyCameraUpdate sanitizes non-finite position/offset and preserves deep-zoom rotation precision
+      const base: CameraState64 = {
+        position: [0, 0, -4],
+        rotation: new THREE.Quaternion(),
+        focusDist: 4,
+      };
+      const sanitizedPos = applyCameraUpdate(base, { position: [NaN, Infinity, -Infinity] });
+      expect(sanitizedPos.position).toEqual([0, 0, -4]);
+      const sanitizedOff = applyCameraUpdate(base, { offset: [NaN, Infinity, 0] });
+      expect(sanitizedOff.position.every(Number.isFinite)).toBe(true);
+
+      const farDeepCam: CameraState64 = {
+        position: [0, 0, 200],
+        rotation: new THREE.Quaternion(),
+        focusDist: MIN_FOCUS_DIST,
+      };
+      const tinyYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.01);
+      const rotUpdated = applyCameraUpdate(farDeepCam, { rotation: tinyYaw });
+      expect(Math.abs(rotUpdated.position[2] - 200)).toBeLessThan(1e-15);
+      expect(Math.abs(rotUpdated.position[0] + Math.sin(0.01) * MIN_FOCUS_DIST)).toBeLessThan(1e-18);
+
+      // 5. rotateCameraHorizonStabilized rejects NaN/Infinity deltas cleanly
+      const qInit = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.4);
+      const qBad = rotateCameraHorizonStabilized(qInit, Number.NaN, 10, 0.003, 1);
+      expect(qBad.angleTo(qInit)).toBeLessThan(1e-12);
+    });
+
+    it('fixes deep-zoom computeFlyStep adaptation, forward far-escape, computeSurfaceTarget zoom-in, slicer recentering, and Menger Step Inside framing', () => {
+      const mboxCfg = FRACTAL_CONFIGS['4'];
+      const hitMbox = probeRay64(4, [0, 0, -10], [0, 0, 1], 1.0, mboxCfg.parameters, 24, mboxCfg.slicer);
+      expect(hitMbox.hit).toBe(true);
+      const wallZ = -10 + hitMbox.dist;
+
+      // 1. computeFlyStep shrinks focusDist cleanly even below 0.004 * homeD (Mandelbox 0.004 * 33.33 = 0.133)
+      const deepFlyD = 0.05;
+      const deepFly = computeFlyStep(
+        4,
+        { position: [0, 0, wallZ - 0.012], rotation: new THREE.Quaternion(), focusDist: deepFlyD },
+        1,
+        0.22,
+        mboxCfg.parameters,
+        24,
+        mboxCfg.slicer
+      );
+      expect(deepFly).not.toBeNull();
+      expect(deepFly!.cam.focusDist).toBeLessThan(deepFlyD);
+      expect(
+        computeFlyStep(4, { position: [0, 0, -5], rotation: new THREE.Quaternion(), focusDist: 1 }, 1, Number.NaN, mboxCfg.parameters, 24)
+      ).toBeNull();
+
+      // 2. computeFlyStep blocks forward far-escape beyond 1.15 * maxOut on finite fractals (while allowing flying back inward)
+      const bulbCfg = FRACTAL_CONFIGS['0'];
+      const farR = getMaxFocusDist(0) * 1.25;
+      const facingAway = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+      expect(
+        computeFlyStep(
+          0,
+          { position: [0, 0, -farR], rotation: facingAway, focusDist: getMaxFocusDist(0) },
+          1,
+          0.22,
+          bulbCfg.parameters,
+          8
+        )
+      ).toBeNull();
+      expect(
+        computeFlyStep(
+          0,
+          { position: [0, 0, -farR], rotation: new THREE.Quaternion(), focusDist: getMaxFocusDist(0) },
+          1,
+          0.22,
+          bulbCfg.parameters,
+          8
+        )
+      ).not.toBeNull();
+
+      // 3. computeSurfaceTarget never zooms IN when focusDist > homeD and panned off-center
+      const homeD0 = getHomeFocusDist(0);
+      const zoomedOutOffCenter: CameraState64 = {
+        position: [3.0, 0, -2.5 * homeD0],
+        rotation: new THREE.Quaternion(),
+        focusDist: 2.5 * homeD0,
+      };
+      const surfOut = computeSurfaceTarget(0, zoomedOutOffCenter, bulbCfg.parameters, 8, bulbCfg.slicer);
+      expect(surfOut).not.toBeNull();
+      expect(surfOut!.focusDist).toBeGreaterThan(zoomedOutOffCenter.focusDist);
+
+      // 4. Slicer-aligned recentering targets active slicer.offset for pullback, surface, and overview
+      const sliced = { enabled: true, axis: 2, offset: -1.25 };
+      const ovSliced = computeOverviewTarget(
+        0,
+        { position: [1.5, 0.5, -2.0], rotation: new THREE.Quaternion(), focusDist: 1.0 },
+        sliced
+      )!;
+      expect(ovSliced.position[2]).toBeCloseTo(-1.25 - homeD0, 6);
+      const pullSliced = computeRecenteredPullback(
+        0,
+        [2.0, 0, -1.25 - homeD0],
+        0.1 * homeD0,
+        homeD0,
+        new THREE.Quaternion(),
+        bulbCfg.parameters,
+        8,
+        sliced
+      );
+      expect(Math.abs(pullSliced[2] + homeD0 - -1.25)).toBeLessThan(0.15);
+      const surfSliced = computeSurfaceTarget(
+        0,
+        { position: [2.0, 0, -1.25 - homeD0], rotation: new THREE.Quaternion(), focusDist: homeD0 },
+        bulbCfg.parameters,
+        8,
+        sliced
+      )!;
+      expect(surfSliced).not.toBeNull();
+      expect(Math.abs(surfSliced.position[2] + surfSliced.focusDist - -1.25)).toBeLessThan(0.05);
+
+      // 5. Menger Sponge dblclick -> Step Inside lands inside a framed interior chamber (not facing black sky)
+      const mCfg = FRACTAL_CONFIGS['1'];
+      const mHome = legacyToCamera({
+        zoom: mCfg.zoom,
+        offset: new THREE.Vector3(...mCfg.offset),
+        rotation: new THREE.Quaternion().setFromEuler(mCfg.rotation),
+      });
+      const basis0 = getCameraBasis(mHome.rotation);
+      const u = 620 / 1440;
+      const v = 1 - 390 / 900;
+      const diveRay = basis0.forward
+        .clone()
+        .multiplyScalar(1.5)
+        .addScaledVector(basis0.right, (u - 0.5) * (1440 / 900))
+        .addScaledVector(basis0.up, v - 0.5)
+        .normalize();
+      const dive = computeDiveTarget(1, mHome, diveRay, mCfg.parameters, mCfg.defaultInteractiveIterations, mCfg.slicer)!;
+      expect(dive).not.toBeNull();
+      const stepIn = computeStepInsideTarget(
+        1,
+        dive.cam,
+        getCameraBasis(dive.cam.rotation).forward,
+        mCfg.parameters,
+        mCfg.defaultInteractiveIterations,
+        mCfg.slicer,
+        { allowOriginFallback: true }
+      )!;
+      expect(stepIn).not.toBeNull();
+      const unslicedM = { ...mCfg.slicer, enabled: false };
+      const bIn = getCameraBasis(stepIn.cam.rotation);
+      let fwdHits = 0;
+      for (const [ox, oy] of [[0, 0], [0.24, 0], [-0.24, 0], [0, 0.24], [0, -0.24]] as const) {
+        const dir = bIn.forward.clone().multiplyScalar(1.5).addScaledVector(bIn.right, ox).addScaledVector(bIn.up, oy).normalize();
+        if (probeRay64(1, stepIn.cam.position, dir, stepIn.cam.focusDist, mCfg.parameters, mCfg.defaultInteractiveIterations, unslicedM).hit) {
+          fwdHits++;
+        }
+      }
+      expect(fwdHits).toBeGreaterThanOrEqual(3);
+      const sessIn = resolveOrbitSession(1, stepIn.cam, mCfg.parameters, mCfg.defaultInteractiveIterations, unslicedM);
+      expect(sessIn.isInside).toBe(true);
+      // Verify a cavity orbit step stays inside the chamber without getting ejected outside
+      const nextRot = rotateCameraHorizonStabilized(stepIn.cam.rotation, 140, -30, 0.0025, 1);
+      const nextFwd = getCameraBasis(nextRot).forward;
+      const rawNext: [number, number, number] = [
+        stepIn.cam.position[0] + sessIn.pivotDist * (bIn.forward.x - nextFwd.x),
+        stepIn.cam.position[1] + sessIn.pivotDist * (bIn.forward.y - nextFwd.y),
+        stepIn.cam.position[2] + sessIn.pivotDist * (bIn.forward.z - nextFwd.z),
+      ];
+      const slidPos = slideOrbitStepWithinClearance(
+        1,
+        stepIn.cam.position,
+        rawNext,
+        stepIn.cam.focusDist,
+        sessIn.eyeClearance,
+        mCfg.parameters,
+        mCfg.defaultInteractiveIterations,
+        unslicedM
+      );
+      const sessAfterOrbit = resolveOrbitSession(
+        1,
+        { position: slidPos, rotation: nextRot, focusDist: stepIn.cam.focusDist },
+        mCfg.parameters,
+        mCfg.defaultInteractiveIterations,
+        unslicedM
+      );
+      expect(sessAfterOrbit.isInside).toBe(true);
+      // Orientation-invariant octant fallback keeps Menger central atrium enclosed at oblique rotations
+      const obliqueAtrium = resolveOrbitSession(
+        1,
+        {
+          position: [0, 0, 0],
+          rotation: new THREE.Quaternion().setFromEuler(new THREE.Euler(0.6, 0.7, 0, 'YXZ')),
+          focusDist: 1.5,
+        },
+        mCfg.parameters,
+        mCfg.defaultInteractiveIterations,
+        unslicedM
+      );
+      expect(obliqueAtrium.isInside).toBe(true);
+    });
+
+    it('computes coordinate-aware precision floors and smoothly cushions inward zoom without slowing zoom-out', () => {
+      // 72-bit tf Menger stays crisp to MIN_FOCUS_DIST inside [-2, 2]^3
+      expect(getPrecisionMinFocusDist(1, [0, 0, -1.5])).toBe(MIN_FOCUS_DIST);
+      // 47-bit df64 fractals scale floor with max(1, |pos|) before normal stencils soften
+      expect(getPrecisionMinFocusDist(0, [0, 0, -1.0])).toBeCloseTo(2e-12, 16);
+      expect(getPrecisionMinFocusDist(4, [4.0, 0, 0])).toBeCloseTo(8e-12, 16);
+
+      const minD = getPrecisionMinFocusDist(0, [0, 0, -1.0]);
+      // Outside the 5x cushion band: full zoom speed
+      expect(applyPrecisionZoomCushion(minD * (PRECISION_CUSHION_RATIO + 1), 0.3, minD)).toBeCloseTo(0.3, 12);
+      // Inside the 5x cushion band: smoothly damped and strictly monotonic with remaining headroom
+      const midDamp = applyPrecisionZoomCushion(minD * 2.5, 0.3, minD);
+      const nearDamp = applyPrecisionZoomCushion(minD * 1.2, 0.3, minD);
+      expect(midDamp).toBeGreaterThan(nearDamp);
+      expect(nearDamp).toBeGreaterThan(0);
+      expect(midDamp).toBeLessThan(0.3);
+      // At the precision floor: inward zoom stops cleanly; outward zoom stays unattenuated
+      expect(applyPrecisionZoomCushion(minD, 0.3, minD)).toBe(0);
+      expect(applyPrecisionZoomCushion(minD, -0.3, minD)).toBe(-0.3);
+    });
+
+    it('fixes Mandelbox 0.04x far bailout, increases Julia iteration slope, and matches Apollonian period-2 shortcut exactly', () => {
+      expect(getItersPerOctave(2, 0.1)).toBe(5.5);
+
+      const mboxParams = FRACTAL_CONFIGS['4'].parameters;
+      for (const r of [125, 150]) {
+        const d = evalFractalDE64(4, [0, 0, -r], mboxParams, 36);
+        expect(d).toBeLessThan(r - 6);
+        expect(d).toBeGreaterThan(20);
+      }
+      expect(evalFractalDE64(4, [0, 0, -20000], mboxParams, 36)).toBeCloseTo(19980, 4);
+
+      const evalApolUnshortcutted = (
+        px: number,
+        py: number,
+        pz: number,
+        scale: number,
+        twist: number,
+        cellShift: number,
+        iterFloat: number
+      ) => {
+        const safeScale = Math.max(0.05, Math.abs(Math.fround(scale)));
+        const qTwist = Math.fround(twist);
+        const qShift = Math.fround(cellShift);
+        const hasTwist = Math.abs(qTwist) > 1e-12;
+        const cT = Math.cos(qTwist);
+        const sT = Math.sin(qTwist);
+        const hSh = 0.5 + 0.5 * qShift;
+        const n = Math.floor(iterFloat);
+        const f = iterFloat - n;
+        const sf = f <= 0 ? 0 : f >= 1 ? 1 : f * f * (3 - 2 * f);
+        const hasBlend = sf > 1e-6;
+        const total = hasBlend ? n + 1 : n;
+        let zx = px, zy = py, zz = pz, scaleFactor = 1.0, dPrev = 0.0;
+        for (let i = 0; i < total; i++) {
+          if (hasBlend && i === n) dPrev = (0.25 * Math.abs(zy)) / scaleFactor;
+          const ux = 0.5 * zx + hSh, uy = 0.5 * zy + 0.5, uz = 0.5 * zz + hSh;
+          zx = -1 + 2 * (ux - Math.floor(ux));
+          zy = -1 + 2 * (uy - Math.floor(uy));
+          zz = -1 + 2 * (uz - Math.floor(uz));
+          const r2 = Math.max(1e-30, zx * zx + zy * zy + zz * zz);
+          const k = safeScale / r2;
+          zx *= k; zy *= k; zz *= k;
+          if (hasTwist) {
+            const ny = zy * cT - zz * sT, nz = zy * sT + zz * cT;
+            zy = ny; zz = nz;
+          }
+          scaleFactor *= k;
+        }
+        const dNext = (0.25 * Math.abs(zy)) / scaleFactor;
+        return hasBlend ? dPrev + (dNext - dPrev) * sf : dNext;
+      };
+
+      for (const [pt, sc, tw, sh, it] of [
+        [[0.123, 0.234, 0.0], 1.0, 0.0, 0.0, 26.0],
+        [[0.123, 0.234, 0.0], 1.35, 0.0, 0.0, 26.4],
+        [[0.716, -1.021, 0.523], 1.35, 0.0, 0.0, 8.4],
+        [[0.123, 0.234, 0.05], 1.0, 0.4, 0.3, 18.0],
+      ] as Array<[[number, number, number], number, number, number, number]>) {
+        const fast = evalFractalDE64(5, pt, { param1: sc, param2: tw, param3: sh }, it);
+        const ref = evalApolUnshortcutted(pt[0], pt[1], pt[2], sc, tw, sh, it);
+        expect(Math.abs(fast - ref)).toBeLessThan(1e-12);
+      }
     });
   });
 });

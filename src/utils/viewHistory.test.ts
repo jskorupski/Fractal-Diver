@@ -19,29 +19,37 @@ import {
 } from './viewHistory';
 
 describe('viewHistory', () => {
-  it('formats Powers-of-Ten scale labels and cosmic analogies across 1e-1x to 1e13x', () => {
+  it('formats Powers-of-Ten magnification labels without cosmic scale analogies across 1e-4x to 1e13x', () => {
     const deepOut = formatScaleReadout(MAX_FOCUS_DIST);
     expect(deepOut.zoomLabel).toBe('1.0 × 10⁻⁴×');
-    expect(deepOut.scaleLabel).toBe('Grand Hall');
+    expect(deepOut.mantissa).toBe('1.0');
+    expect(deepOut.exponent).toBe(-4);
+    expect('scaleLabel' in deepOut).toBe(false);
 
     const hall = formatScaleReadout(5.0 / 0.15);
     expect(hall.zoomLabel).toBe('0.15×');
-    expect(hall.scaleLabel).toBe('Grand Hall');
+    expect(hall.mantissa).toBeUndefined();
+    expect(hall.exponent).toBeUndefined();
 
     const bulb = formatScaleReadout(5.0 / 1.2);
     expect(bulb.zoomLabel).toBe('1.2×');
-    expect(bulb.scaleLabel).toBe('Sculpture');
+    expect(bulb.mantissa).toBeUndefined();
+    expect(bulb.exponent).toBeUndefined();
 
     const cell = formatScaleReadout(5.0 / 15000);
     expect(cell.zoomLabel).toBe('1.5 × 10⁴×');
-    expect(cell.scaleLabel).toBe('Living Cell');
+    expect(cell.mantissa).toBe('1.5');
+    expect(cell.exponent).toBe(4);
 
     const boundaryMantissa = formatScaleReadout(5.0 / 999500);
     expect(boundaryMantissa.zoomLabel).toBe('1.0 × 10⁶×');
+    expect(boundaryMantissa.mantissa).toBe('1.0');
+    expect(boundaryMantissa.exponent).toBe(6);
 
     const nucleus = formatScaleReadout(MIN_FOCUS_DIST);
     expect(nucleus.zoomLabel).toBe('1.0 × 10¹³×');
-    expect(nucleus.scaleLabel).toBe('Atomic Nucleus');
+    expect(nucleus.mantissa).toBe('1.0');
+    expect(nucleus.exponent).toBe(13);
     expect(nucleus.progress).toBeCloseTo(1.0, 6);
   });
 
@@ -139,13 +147,16 @@ describe('viewHistory', () => {
     expect(decodeViewHash(makeHash('{"f":0,"p":[1e300,0,0],"d":4}'))).toBeNull();
     expect(decodeViewHash(makeHash('{"f":0,"p":[0,0,-4],"d":-5}'))).toBeNull();
 
-    // Bad hex colors, zero quaternion, out-of-bounds slicer offset -> safely sanitized to defaults/bounds
+    // Bad hex colors, zero quaternion, bad params, out-of-bounds slicer offset -> silently clamped or defaulted
     const partialBad = decodeViewHash(
-      makeHash('{"f":0,"p":[0,0,-4],"d":1e-20,"q":[0,0,0,0],"c":["red",123],"s":[1,9,99]}')
+      makeHash('{"f":0,"p":[0,0,-4],"d":1e-20,"q":[0,0,0,0],"m":["bad",null,99,0],"c":["red",123],"s":[1,9,99]}')
     );
     expect(partialBad).not.toBeNull();
     expect(partialBad!.view.focusDist).toBe(MIN_FOCUS_DIST);
     expect(partialBad!.view.rotation.length()).toBeCloseTo(1.0, 12);
+    expect(partialBad!.view.parameters.param1).toBe(FRACTAL_CONFIGS['0'].parameters.param1);
+    expect(partialBad!.view.parameters.param2).toBe(FRACTAL_CONFIGS['0'].parameters.param2);
+    expect(partialBad!.view.parameters.param3).toBe(1.0);
     expect(partialBad!.view.parameters.baseColor).toBe(FRACTAL_CONFIGS['0'].parameters.baseColor);
     expect(partialBad!.view.slicer.axis).toBe(FRACTAL_CONFIGS['0'].slicer.axis);
     expect(partialBad!.view.slicer.offset).toBe(2);
@@ -209,8 +220,176 @@ describe('viewHistory', () => {
     const clampedDecoded = decodeViewHash(clampedHash)!;
     expect(clampedDecoded).not.toBeNull();
     expect(Object.is(clampedDecoded.fractalType, -0)).toBe(false);
-    expect(clampedDecoded.view.parameters.param1).toBe(20);
+    expect(clampedDecoded.view.parameters.param1).toBe(24);
+    expect(clampedDecoded.view.parameters.param2).toBe(-3.14);
+    expect(clampedDecoded.view.parameters.param3).toBe(1);
     expect(clampedDecoded.view.slicer.offset).toBe(-2);
     expect(Object.is(clampedDecoded.view.slicer.axis, -0)).toBe(false);
+  });
+
+  it('round-trips non-default parameters, qualityOffset, custom colors, rotation, and flipped slicer across all 6 fractals', () => {
+    const cases: Array<{
+      fractalType: number;
+      position: [number, number, number];
+      focusDist: number;
+      rotation: [number, number, number, number];
+      parameters: {
+        qualityOffset: number;
+        param1: number;
+        param2: number;
+        param3: number;
+        baseColor: string;
+        accentColor: string;
+      };
+      slicer: { enabled: boolean; axis: number; offset: number };
+    }> = [
+      {
+        fractalType: 0,
+        position: [0.18, -0.22, -2.4],
+        focusDist: 1.25,
+        rotation: [0.15, -0.35, 0.25, 0.8899438],
+        parameters: {
+          qualityOffset: 2,
+          param1: 11.5,
+          param2: 0.75,
+          param3: -0.45,
+          baseColor: '#112233',
+          accentColor: '#ffaa00',
+        },
+        slicer: { enabled: true, axis: 0, offset: -0.65 },
+      },
+      {
+        fractalType: 1,
+        position: [-0.85, 0.42, -1.75],
+        focusDist: 0.75,
+        rotation: [-0.2, 0.4, 0.1, 0.8888194],
+        parameters: {
+          qualityOffset: -2,
+          param1: 4.25,
+          param2: 0.65,
+          param3: -0.2,
+          baseColor: '#224466',
+          accentColor: '#88ccff',
+        },
+        slicer: { enabled: true, axis: 1, offset: 0.85 },
+      },
+      {
+        fractalType: 2,
+        position: [0.35, -0.15, -1.9],
+        focusDist: 1.1,
+        rotation: [0.3, 0.2, -0.1, 0.9273618],
+        parameters: {
+          qualityOffset: 3,
+          param1: -0.15,
+          param2: -0.35,
+          param3: 0.25,
+          baseColor: '#aa55ff',
+          accentColor: '#0f172a',
+        },
+        // Julia defaults slicer.enabled = true -> explicitly flip to non-default false
+        slicer: { enabled: false, axis: 0, offset: 1.15 },
+      },
+      {
+        fractalType: 3,
+        position: [-0.45, 0.65, -2.15],
+        focusDist: 0.9,
+        rotation: [-0.25, -0.15, 0.35, 0.8902247],
+        parameters: {
+          qualityOffset: -1,
+          param1: 1.9,
+          param2: 0.45,
+          param3: 1.15,
+          baseColor: '#14b8a6',
+          accentColor: '#042f2e',
+        },
+        slicer: { enabled: true, axis: 2, offset: -1.25 },
+      },
+      {
+        fractalType: 4,
+        position: [0.62, -0.48, -3.1],
+        focusDist: 0.25,
+        rotation: [0.1, 0.5, -0.2, 0.83666],
+        parameters: {
+          qualityOffset: 4,
+          param1: 2.45,
+          param2: 0.25,
+          param3: 1.2,
+          baseColor: '#11ccaa',
+          accentColor: '#ff4488',
+        },
+        slicer: { enabled: true, axis: 1, offset: -0.35 },
+      },
+      {
+        fractalType: 5,
+        position: [0.22, 0.33, -1.44],
+        focusDist: 0.6,
+        rotation: [-0.15, 0.35, -0.25, 0.8899438],
+        parameters: {
+          qualityOffset: -3,
+          param1: 1.45,
+          param2: 0.15,
+          param3: -0.25,
+          baseColor: '#f59e0b',
+          accentColor: '#451a03',
+        },
+        // Apollonian defaults slicer.enabled = true -> explicitly flip to non-default false
+        slicer: { enabled: false, axis: 1, offset: 0.55 },
+      },
+    ];
+
+    for (const c of cases) {
+      const hash = encodeViewHash(c.fractalType, {
+        position: c.position,
+        focusDist: c.focusDist,
+        rotation: c.rotation,
+        parameters: c.parameters,
+        slicer: c.slicer,
+      });
+      const decoded = decodeViewHash(hash);
+      expect(decoded).not.toBeNull();
+      expect(decoded!.fractalType).toBe(c.fractalType);
+      expect(decoded!.view.position[0]).toBeCloseTo(c.position[0], 12);
+      expect(decoded!.view.position[1]).toBeCloseTo(c.position[1], 12);
+      expect(decoded!.view.position[2]).toBeCloseTo(c.position[2], 12);
+      expect(decoded!.view.focusDist).toBeCloseTo(c.focusDist, 12);
+
+      const qLen = Math.hypot(...c.rotation);
+      const dot = Math.abs(
+        decoded!.view.rotation.x * (c.rotation[0] / qLen) +
+          decoded!.view.rotation.y * (c.rotation[1] / qLen) +
+          decoded!.view.rotation.z * (c.rotation[2] / qLen) +
+          decoded!.view.rotation.w * (c.rotation[3] / qLen),
+      );
+      expect(dot).toBeGreaterThan(0.9999999);
+      expect(decoded!.view.parameters).toEqual(c.parameters);
+      expect(decoded!.view.slicer).toEqual(c.slicer);
+    }
+  });
+
+  it('sanitizes invalid slicer axis and out-of-range/NaN slicer offset inside encodeViewHash', () => {
+    const cfg = FRACTAL_CONFIGS['0'];
+    const hash = encodeViewHash(0, {
+      position: [0, 0, -4.16],
+      focusDist: 4.16,
+      rotation: [0, 0, 0, 1],
+      parameters: { qualityOffset: 0, ...cfg.parameters },
+      slicer: { enabled: true, axis: 99, offset: Number.NaN },
+    });
+    const b64 = hash.slice(3).replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64 + '==='.slice((b64.length + 3) % 4);
+    const raw = JSON.parse(atob(padded));
+    expect(raw.s).toEqual([1, cfg.slicer.axis, cfg.slicer.offset]);
+
+    const clamped = encodeViewHash(0, {
+      position: [0, 0, -4.16],
+      focusDist: 4.16,
+      rotation: [0, 0, 0, 1],
+      parameters: { qualityOffset: 0, ...cfg.parameters },
+      slicer: { enabled: true, axis: -0, offset: 42 },
+    });
+    const decoded = decodeViewHash(clamped)!;
+    expect(Object.is(decoded.view.slicer.axis, -0)).toBe(false);
+    expect(decoded.view.slicer.axis).toBe(0);
+    expect(decoded.view.slicer.offset).toBe(2);
   });
 });
