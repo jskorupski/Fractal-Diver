@@ -128,6 +128,23 @@ describe('SlicerControls', () => {
       expect(setIsDragging).toHaveBeenCalledWith(false);
       expect(setDraggingParam).toHaveBeenCalledWith(null);
 
+      // Right-click ignored; touch drag and double-click reset work cleanly
+      setIsDragging.mockClear();
+      setDraggingParam.mockClear();
+      fireEvent.mouseDown(slider, { button: 2 });
+      expect(setIsDragging).not.toHaveBeenCalled();
+
+      fireEvent.touchStart(slider);
+      expect(setIsDragging).toHaveBeenCalledWith(true);
+      expect(setDraggingParam).toHaveBeenCalledWith('slicer');
+
+      fireEvent.touchCancel(slider);
+      expect(setIsDragging).toHaveBeenCalledWith(false);
+      expect(setDraggingParam).toHaveBeenCalledWith(null);
+
+      fireEvent.doubleClick(slider);
+      expect(onUpdate).toHaveBeenCalledWith({ offset: 0 });
+
       rerender(
         <SlicerPanel
           open={true}

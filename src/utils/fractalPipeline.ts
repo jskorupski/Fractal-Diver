@@ -8,6 +8,13 @@ import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { uniform, uv, int, float, vec4, select, equal, mix, max } from 'three/tsl';
 import type { renderFractalDf64 } from '../shaders/fractalEngine';
 
+/**
+ * Shared Three.js TSL uniform bindings, node materials, ping-pong render-target
+ * options, and Halton sub-pixel sampling helpers shared by both live rendering
+ * (`FractalCanvas.tsx`) and offscreen 4K wallpaper capture (`screenshot.ts`).
+ */
+
+/** Full 28-uniform contract consumed by `renderFractal*` WGSL entrypoints. */
 export interface FractalUniformMap {
   uniformResolution: any;
   uniformType: any;
@@ -38,6 +45,10 @@ export interface FractalUniformMap {
   uniformAccentColor: any;
 }
 
+/**
+ * Computes the `index`-th term of the 1D radical-inverse Halton low-discrepancy
+ * sequence in `[0, 1)` for base `base` (typically `2` for X and `3` for Y jitter).
+ */
 export function halton(index: number, base: number): number {
   let f = 1;
   let r = 0;
@@ -50,6 +61,7 @@ export function halton(index: number, base: number): number {
   return r;
 }
 
+/** Creates an integer-typed TSL uniform (`i32` in WGSL). */
 export function intUniform(value: number) {
   return uniform(value, 'int' as any) as any;
 }
@@ -85,6 +97,10 @@ export interface FractalUniformInit {
   accentColor?: string;
 }
 
+/**
+ * Allocates the complete 28-uniform TSL map matching `fractalEngine.ts`'s WGSL
+ * parameter contract, including 3-limb `float64` eye origin and `uniformZeroGuard = 0.0`.
+ */
 export function createFractalUniforms(init: FractalUniformInit): FractalUniformMap {
   return {
     uniformResolution: uniform(new THREE.Vector2(init.width, init.height)),
@@ -123,6 +139,10 @@ export function createFractalUniforms(init: FractalUniformInit): FractalUniformM
   };
 }
 
+/**
+ * Creates a 1×1 black linear-space `DataTexture` used to initialize and safely
+ * detach `historyTexNode`/`blitTexNode` before disposing ping-pong `RenderTarget`s.
+ */
 export function createPlaceholderTex(): THREE.DataTexture {
   const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
   tex.minFilter = THREE.NearestFilter;
@@ -132,6 +152,11 @@ export function createPlaceholderTex(): THREE.DataTexture {
   return tex;
 }
 
+/**
+ * Returns offscreen ping-pong `RenderTarget` options (`FloatType` on capable
+ * desktop GPUs with `float32-filterable`, otherwise `HalfFloatType`) with nearest
+ * filtering, linear HDR color space, and no depth/stencil attachments.
+ */
 export function createAccumRtOptions(useFloat32: boolean) {
   return {
     type: useFloat32 ? THREE.FloatType : THREE.HalfFloatType,
@@ -148,6 +173,7 @@ export function createAccumRtOptions(useFloat32: boolean) {
   };
 }
 
+/** Binds all 28 shared TSL uniforms onto a `wgslFn` raymarching entrypoint. */
 export function buildFractalColorNode(
   shaderFn: typeof renderFractalDf64,
   u: FractalUniformMap,
@@ -184,6 +210,11 @@ export function buildFractalColorNode(
   });
 }
 
+/**
+ * Builds the ping-pong progressive accumulation material. Uses `select()` around
+ * `historyTexNode` and the running mean weight `1 / (sampleIndex + 1)` so Three.js
+ * TSL never duplicates the raymarching shader body across branches.
+ */
 export function createAccumMaterial(
   shaderFn: typeof renderFractalDf64,
   u: FractalUniformMap,
@@ -205,6 +236,10 @@ export function createAccumMaterial(
   return mat;
 }
 
+/**
+ * Builds the single-pass screen blit material that reads linear HDR pixels via
+ * `textureLoad(blitTexNode, ivec2(screenCoordinate))` for Three.js ACES/sRGB output.
+ */
 export function createBlitMaterial(blitTexNode: unknown): MeshBasicNodeMaterial {
   const mat = new MeshBasicNodeMaterial();
   mat.colorNode = blitTexNode as any;

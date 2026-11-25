@@ -2546,4 +2546,99 @@ describe('FractalCanvas Component', () => {
       else delete (window as any).devicePixelRatio;
     }
   });
+
+  it('probes hardware FMA on compute-capable WebGPU devices, activates FMA df64 materials, and disposes cleanly', async () => {
+    const { WebGPURenderer, MeshBasicNodeMaterial } = await import('three/webgpu');
+
+    const makeFmaDevice = (passFma: boolean) => {
+      let written: Float32Array | null = null;
+      return {
+        lost: new Promise(() => {}),
+        pushErrorScope: vi.fn(),
+        popErrorScope: vi.fn().mockResolvedValue(null),
+        createShaderModule: vi.fn(() => ({})),
+        createComputePipeline: vi.fn(() => ({ getBindGroupLayout: vi.fn(() => ({})) })),
+        createBuffer: vi.fn(() => ({
+          destroy: vi.fn(),
+          unmap: vi.fn(),
+          mapAsync: vi.fn().mockResolvedValue(undefined),
+          getMappedRange: vi.fn(() => {
+            const out = new Float32Array(12);
+            if (written) {
+              for (let i = 0; i < 4; i++) {
+                const a = written[i];
+                const b = written[4 + i];
+                const exact = a * b;
+                const p = Math.fround(exact);
+                const r = Math.fround(exact - p);
+                out[i] = p;
+                out[4 + i] = passFma ? r : 0;
+                out[8 + i] = r;
+              }
+            }
+            return out.buffer;
+          }),
+        })),
+        createBindGroup: vi.fn(() => ({})),
+        createCommandEncoder: vi.fn(() => ({
+          beginComputePass: vi.fn(() => ({
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            dispatchWorkgroups: vi.fn(),
+            end: vi.fn(),
+          })),
+          copyBufferToBuffer: vi.fn(),
+          finish: vi.fn(() => ({})),
+        })),
+        queue: {
+          writeBuffer: vi.fn((_buf: unknown, _off: number, data: Float32Array) => {
+            written = new Float32Array(data);
+          }),
+          submit: vi.fn(),
+          onSubmittedWorkDone: vi.fn().mockResolvedValue(undefined),
+        },
+      };
+    };
+
+    const matCountBefore = (MeshBasicNodeMaterial as any).mock.results.length;
+    const fmaRenderer = createMockRenderer({ backend: { device: makeFmaDevice(true) } });
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      return fmaRenderer;
+    });
+
+    const onDf64KernelChange = vi.fn();
+    const { unmount } = render(
+      <FractalCanvas {...defaultProps} onDf64KernelChange={onDf64KernelChange} />,
+    );
+    await act(async () => {
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    });
+
+    expect(onDf64KernelChange).toHaveBeenCalledWith('fma');
+    const createdMats = (MeshBasicNodeMaterial as any).mock.results
+      .slice(matCountBefore)
+      .map((r: any) => r.value);
+    // Base 5 materials + 2 lazy hardware-FMA df64 materials
+    expect(createdMats.length).toBeGreaterThanOrEqual(7);
+
+    unmount();
+    for (const m of createdMats) {
+      expect(m.dispose).toHaveBeenCalled();
+    }
+
+    // Double-rounding GPU stays on lean SPLIT and skips lazy FMA material allocation
+    const splitRenderer = createMockRenderer({ backend: { device: makeFmaDevice(false) } });
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      return splitRenderer;
+    });
+    const onSplitKernel = vi.fn();
+    const splitView = render(
+      <FractalCanvas {...defaultProps} onDf64KernelChange={onSplitKernel} />,
+    );
+    await act(async () => {
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    });
+    expect(onSplitKernel).toHaveBeenCalledWith('split');
+    splitView.unmount();
+  });
 });

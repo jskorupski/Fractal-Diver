@@ -1,7 +1,7 @@
 {
   "name": "Fractal Diver — 3D WebGPU Fractal Explorer",
   "short_name": "Fractal Diver",
-  "description": "Real-time 3D WebGPU fractal explorer with 64-bit WGSL raymarching up to 10^13x depth, interior cavity flight, CSG slicing, and 4K wallpaper export.",
+  "description": "Real-time 3D WebGPU fractal explorer with 64-bit WGSL raymarching up to 10^13x depth, Inspect & wide-angle Fly modes, CSG slicing & View Peel, and 4K wallpaper export.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

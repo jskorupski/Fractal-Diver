@@ -12,11 +12,14 @@ import { wgslFn } from 'three/tsl';
  * 1. Dual-Regime Precision (`uniformPrecisionMode`):
  *    - Mode `0` (Fast `f32` Camera-Relative): Evaluates `pt = uniformOriginHi + (uniformOriginLo + deltaFrac)`
  *      with zero `uniformOffset` cancellation and minimal register pressure.
- *    - Mode `1` (Deep-Zoom `df64` + 72-bit `tf`): Uses Dekker/Knuth `dfTwoSum` and portable bitwise-split
- *      (`& 0xfffff000u`) `dfTwoProd` / `dfTwoSqr` (zero reliance on WGSL `fma` single-rounding, which mobile
- *      Vulkan drivers may double-round, plus `bitcast` `dfBarrier` guards against `-ffast-math` reassociation)
- *      and 72-bit triple-float modular folding for Menger Sponge (`type 1`) across `1x` to `10^13x`
- *      magnifications, while keeping the primary raymarch loop in single-precision `f32`.
+ *    - Mode `1` (Deep-Zoom `df64` + 72-bit `tf`): Uses hoisted `zeroMask: u32` XOR `dfBarrier` guards
+ *      against `-ffast-math` reassociation, 4-barrier `dfTwoSum`, Hida/Li/Bailey QD `sloppyAdd`, and
+ *      runtime-verified `dfTwoProd`/`dfTwoSqr` — defaulting to lean 4/3-barrier bitwise-split
+ *      (`& 0xfffff000u`, safe on double-rounding mobile Vulkan drivers like Adreno 750 and fusible into
+ *      single-cycle `mad.f32` partial products), or upgrading lazily to 2-op hardware `fma(a, b, -p)` via
+ *      `getRenderFractalDf64(true)` once `probeHardwareFmaKernel(device)` confirms exact `p + r == a * b`
+ *      reconstruction — plus 72-bit triple-float modular folding for Menger Sponge (`type 1`) across `1x`
+ *      to `10^13x` magnifications while keeping the primary raymarch loop in single-precision `f32`.
  * 2. Continuous Pixel-Cone Detail & Over-Relaxed Sphere Tracing:
  *    - Computes continuous `iterFloat` from `uniformLog2Zoom` and `totalDist`, smoothly blending
  *      adjacent iterations via `smoothstep` (`0` LOD popping) and applying $C^1$-smooth pixel-cone
@@ -545,6 +548,8 @@ const WGSL_DF64_TYPES_HEAD = `
   const LN2_LO: f32 = -1.9046542121259336e-9;
 
   // --- Fast-Math Barrier & Double-Float (df64) / Triple-Float (tf) Primitives ---
+  // g = bitcast<u32>(abs(uniformZeroGuard)) is hoisted once per evaluation so dfBarrier
+  // compiles to a single integer XOR (zero per-op abs) that blocks -ffast-math folding.
 
   fn dfBarrier(x: f32, g: u32) -> f32 {
     return bitcast<f32>(bitcast<u32>(x) ^ g);
@@ -569,6 +574,9 @@ const WGSL_DF64_TYPES_HEAD = `
   }
 `;
 
+// Lean 4/3-barrier bitwise-split dfTwoProd/dfTwoSqr (default safe path for all GPUs,
+// including mobile Vulkan drivers where WGSL fma() double-rounds). Each 12x12-bit partial
+// product is exact in IEEE-754 f32, allowing the GPU compiler to fuse into mad.f32.
 const WGSL_DF64_TWO_PROD_SPLIT = `
   fn dfTwoProd(a: f32, b: f32, g: u32) -> vec2<f32> {
     let p = dfBarrier(a * b, g);
@@ -592,6 +600,8 @@ const WGSL_DF64_TWO_PROD_SPLIT = `
   }
 `;
 
+// Hardware single-rounded FMA fast path, enabled lazily via getRenderFractalDf64(true)
+// only after probeHardwareFmaKernel(device) verifies exact p + r == a * b on the active GPU.
 const WGSL_DF64_TWO_PROD_FMA = `
   fn dfTwoProd(a: f32, b: f32, g: u32) -> vec2<f32> {
     let p = dfBarrier(a * b, g);
@@ -605,7 +615,7 @@ const WGSL_DF64_TWO_PROD_FMA = `
 `;
 
 const WGSL_DF64_TYPES_TAIL = `
-
+  // Hida/Li/Bailey (QD) sloppyAdd: 1x dfTwoSum + 1x dfQuickTwoSum (7 barriers vs 16).
   fn dfAdd(a: vec2<f32>, b: vec2<f32>, g: u32) -> vec2<f32> {
     let s = dfTwoSum(a.x, b.x, g);
     return dfQuickTwoSum(s.x, dfBarrier(s.y + (a.y + b.y), g), g);
@@ -1551,6 +1561,8 @@ const WGSL_DF64_KERNELS = `
         var nx = vec2<f32>(0.0, 0.0);
         var ny = vec2<f32>(0.0, 0.0);
         var nz = vec2<f32>(0.0, 0.0);
+        // Fast dfSqrt-free power-8 path: uses precomputed zz2/rho2/zx2/zy2 and
+        // exact double-angle identities (cos 2a = 2 cos^2 a - 1) to cut df64 ops.
         if (isIntPow && intPow == 8) {
           let r1 = dfSub(zz2, rho2, g);
           let i1 = dfMul(zz, rho, g) * 2.0;

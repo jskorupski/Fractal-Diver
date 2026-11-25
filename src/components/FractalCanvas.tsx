@@ -1631,6 +1631,8 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           const sessionActive = () =>
             active && !deviceLost && rendererSessionRef.current === sessionToken;
 
+          // Build scene & ping-pong targets after the runtime FMA compute probe completes,
+          // swapping in the 2-op hardware-fma df64 materials only when the GPU passed exact verification.
           const setupPipelineAndCompile = (kernelMode: Df64KernelMode) => {
             if (!sessionActive()) return;
             const hasFma = kernelMode === 'fma';

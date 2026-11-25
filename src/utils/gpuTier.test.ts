@@ -336,5 +336,60 @@ describe('gpuTier detection', () => {
       expect(canProbeHardwareFma({ lost: new Promise(() => {}) })).toBe(false);
       expect(await probeHardwareFmaKernel({ lost: new Promise(() => {}) })).toBe('split');
     });
+
+    it('returns split·to and cleans up buffers when mapAsync exceeds timeout, and tolerates popErrorScope cleanup throw', async () => {
+      vi.useFakeTimers();
+      try {
+        const buffers: Array<{ destroy: ReturnType<typeof vi.fn>; unmap: ReturnType<typeof vi.fn> }> = [];
+        const stalledDevice = {
+          pushErrorScope: vi.fn(),
+          popErrorScope: vi.fn().mockResolvedValue(null),
+          createShaderModule: vi.fn(() => ({})),
+          createComputePipeline: vi.fn(() => ({ getBindGroupLayout: vi.fn(() => ({})) })),
+          createBuffer: vi.fn(() => {
+            const buf = {
+              destroy: vi.fn(),
+              unmap: vi.fn(),
+              mapAsync: vi.fn(() => new Promise(() => {})),
+              getMappedRange: vi.fn(() => new ArrayBuffer(48)),
+            };
+            buffers.push(buf);
+            return buf;
+          }),
+          createBindGroup: vi.fn(() => ({})),
+          createCommandEncoder: vi.fn(() => ({
+            beginComputePass: vi.fn(() => ({
+              setPipeline: vi.fn(),
+              setBindGroup: vi.fn(),
+              dispatchWorkgroups: vi.fn(),
+              end: vi.fn(),
+            })),
+            copyBufferToBuffer: vi.fn(),
+            finish: vi.fn(() => ({})),
+          })),
+          queue: { writeBuffer: vi.fn(), submit: vi.fn() },
+        };
+
+        const pending = probeHardwareFmaKernel(stalledDevice);
+        await vi.advanceTimersByTimeAsync(2600);
+        expect(await pending).toBe('split·to');
+        for (const b of buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
+        expect(buffers[2].unmap).not.toHaveBeenCalled();
+
+        // Also verifies catch-block error-scope cleanup when popErrorScope itself rejects on a lost device
+        const brokenScopeDevice = {
+          ...stalledDevice,
+          pushErrorScope: vi.fn(),
+          popErrorScope: vi.fn().mockRejectedValue(new Error('device lost')),
+          createComputePipeline: vi.fn(() => {
+            throw new Error('pipeline lost');
+          }),
+        };
+        expect(await probeHardwareFmaKernel(brokenScopeDevice)).toBe('split·err');
+        expect(brokenScopeDevice.popErrorScope).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
