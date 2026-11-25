@@ -10,7 +10,7 @@ import type { GpuTierId } from '../utils/gpuTier';
 /**
  * Adaptive quality parameters tracked per fractal type.
  */
-export const MAX_F32_FALLBACK_ZOOM = 3_600;
+export const MAX_F32_FALLBACK_ZOOM = 10_000;
 
 export interface AdaptationState {
   interactiveResolutionScale: number;
@@ -56,6 +56,7 @@ interface ExtraFractalState {
   forceInteractiveF32: boolean;
   f32TripCount: number;
   f32CooldownUntil: number;
+  f32StickyUntil: number;
   dprStepUpHoldUntil: number;
   dprStepUpStreak: number;
   lastDprStepUpAt: number;
@@ -121,6 +122,7 @@ function createDefaultExtraState(): ExtraFractalState {
     forceInteractiveF32: false,
     f32TripCount: 0,
     f32CooldownUntil: 0,
+    f32StickyUntil: 0,
     dprStepUpHoldUntil: 0,
     dprStepUpStreak: 0,
     lastDprStepUpAt: 0,
@@ -307,6 +309,7 @@ export function usePerformanceAdaptation(
 
   // Performance tracking refs
   const lastUpdateRef = useRef<number>(0);
+  const lastNowRef = useRef<number>(0);
   const needsRateLimitAnchorRef = useRef<boolean>(false);
   const smoothedDeltaRef = useRef<number>(0);
   const sampleCountRef = useRef<number>(0);
@@ -332,6 +335,7 @@ export function usePerformanceAdaptation(
         prevExtra.forceInteractiveF32 = false;
         prevExtra.f32TripCount = 0;
         prevExtra.f32CooldownUntil = 0;
+        prevExtra.f32StickyUntil = 0;
         prevExtra.dprStepUpHoldUntil = 0;
         prevExtra.dprStepUpStreak = 0;
         prevExtra.lastDprStepUpAt = 0;
@@ -366,15 +370,13 @@ export function usePerformanceAdaptation(
     const effectiveDemand = options?.precisionDemand ?? options?.zoom;
     const zoomTooDeepForF32 =
       effectiveDemand !== undefined && effectiveDemand >= MAX_F32_FALLBACK_ZOOM;
+    const valveDisallowed =
+      !options?.isDeepZoom || !options?.allowInteractiveF32Fallback || zoomTooDeepForF32;
     const stillMoving = Boolean(lastMovingRef.current);
-    if (
-      extra &&
-      extra.forceInteractiveF32 &&
-      ((!isInteracting && !stillMoving) ||
-        !options?.isDeepZoom ||
-        !options?.allowInteractiveF32Fallback ||
-        zoomTooDeepForF32)
-    ) {
+    if (extra && valveDisallowed && extra.f32StickyUntil > 0) {
+      extra.f32StickyUntil = 0;
+    }
+    if (extra && extra.forceInteractiveF32 && ((!isInteracting && !stillMoving) || valveDisallowed)) {
       extra.forceInteractiveF32 = false;
       extra.f32TripCount = 0;
       extra.f32CooldownUntil = 0;
@@ -398,8 +400,30 @@ export function usePerformanceAdaptation(
 
     if (isInteracting !== lastInteractionStateRef.current) {
       if (isInteracting) {
+        let extraChanged = false;
         if (extra && extra.manualSettledOverride) {
           extra.manualSettledOverride = false;
+          extraChanged = true;
+        }
+        const opts = optionsRef.current;
+        const effDemand = opts?.precisionDemand ?? opts?.zoom;
+        const canPreEngageF32 = Boolean(
+          extra &&
+            !extra.forceInteractiveF32 &&
+            extra.f32StickyUntil > 0 &&
+            lastNowRef.current > 0 &&
+            lastNowRef.current < extra.f32StickyUntil &&
+            opts?.allowInteractiveF32Fallback &&
+            opts?.isDeepZoom &&
+            !(effDemand !== undefined && effDemand >= MAX_F32_FALLBACK_ZOOM)
+        );
+        if (canPreEngageF32 && extra) {
+          extra.forceInteractiveF32 = true;
+          extra.f32TripCount = Math.max(1, extra.f32TripCount);
+          extra.f32CooldownUntil = Math.max(extra.f32CooldownUntil, lastNowRef.current + 3000);
+          extraChanged = true;
+        }
+        if (extra && extraChanged) {
           setExtraValues({ ...extra });
         }
         needsRateLimitAnchorRef.current = true;
@@ -447,6 +471,7 @@ export function usePerformanceAdaptation(
   const onFrameTime = useCallback(
     (delta: number, now: number, sliceMeta?: FrameTimeSliceMeta) => {
       if (!Number.isFinite(delta) || delta <= 0 || !Number.isFinite(now)) return 'waiting';
+      lastNowRef.current = now;
       const config = FRACTAL_CONFIGS[fractalType.toString()];
       const state = stateRef.current[fractalType];
       const extra = extraRef.current[fractalType];
@@ -465,8 +490,27 @@ export function usePerformanceAdaptation(
 
       if (effectiveInteracting !== lastInteractionStateRef.current) {
         if (effectiveInteracting) {
+          let extraChanged = false;
           if (extra.manualSettledOverride) {
             extra.manualSettledOverride = false;
+            extraChanged = true;
+          }
+          const effDemand = opts?.precisionDemand ?? opts?.zoom;
+          const canPreEngageF32 = Boolean(
+            !extra.forceInteractiveF32 &&
+              extra.f32StickyUntil > 0 &&
+              now < extra.f32StickyUntil &&
+              opts?.allowInteractiveF32Fallback &&
+              opts?.isDeepZoom &&
+              !(effDemand !== undefined && effDemand >= MAX_F32_FALLBACK_ZOOM)
+          );
+          if (canPreEngageF32) {
+            extra.forceInteractiveF32 = true;
+            extra.f32TripCount = Math.max(1, extra.f32TripCount);
+            extra.f32CooldownUntil = Math.max(extra.f32CooldownUntil, now + 3000);
+            extraChanged = true;
+          }
+          if (extraChanged) {
             setExtraValues({ ...extra });
           }
           lastUpdateRef.current = now;
@@ -646,7 +690,8 @@ export function usePerformanceAdaptation(
           updated = applySettledLagDegradation(
             state,
             splitMultiplier,
-            scaleFloorsRef.current.minSettledScale
+            scaleFloorsRef.current.minSettledScale,
+            Boolean(opts?.isDeepZoom)
           );
           if (updated) {
             smoothedDeltaRef.current = sliceTargetSec;
@@ -691,6 +736,7 @@ export function usePerformanceAdaptation(
         const cooldownActive = now < extra.f32CooldownUntil || extra.f32TripCount >= 2;
         if (!canUseF32Valve || (isFullyRecovered && !cooldownActive)) {
           extra.forceInteractiveF32 = false;
+          extra.f32StickyUntil = 0;
           if (!canUseF32Valve) {
             extra.f32TripCount = 0;
             extra.f32CooldownUntil = 0;
@@ -788,8 +834,11 @@ export function usePerformanceAdaptation(
             extra.forceInteractiveF32 = true;
             extra.f32TripCount += 1;
             extra.f32CooldownUntil = now + 3000;
+            extra.f32StickyUntil = now + 15_000;
             setExtraValues({ ...extra });
             updated = true;
+          } else {
+            extra.f32StickyUntil = Math.max(extra.f32StickyUntil, now + 15_000);
           }
         }
 
@@ -978,7 +1027,7 @@ function calculateAdjustmentMultiplier(
   let maxAdjustment = isInteracting ? 0.25 : 0.4;
 
   if (errorRatio > 2.0) {
-    maxAdjustment = Math.min(2.0, errorRatio * 0.5);
+    maxAdjustment = Math.min(6.0, errorRatio * 0.75);
     gain = 1.0;
   } else if (isInteracting && errorRatio > 1.0) {
     maxAdjustment = Math.min(2.0, errorRatio * 0.5);
@@ -1165,7 +1214,8 @@ function applyInteractiveRecovery(
 function applySettledLagDegradation(
   state: AdaptationState,
   splitMultiplier: number,
-  minSettledScale: number
+  minSettledScale: number,
+  isDeepZoom: boolean = false
 ): boolean {
   let updated = false;
   const dampenedMultiplier = Math.pow(splitMultiplier, 0.5);
@@ -1201,11 +1251,12 @@ function applySettledLagDegradation(
         updated = true;
       }
     }
-    if (state.settledSteps > state.interactiveSteps) {
-      const nextSteps = Math.max(
-        state.interactiveSteps,
-        Math.floor(state.settledSteps / remSplit)
-      );
+    const baseSettledSteps = isDeepZoom
+      ? Math.min(state.settledSteps, 180)
+      : state.settledSteps;
+    const minLagSteps = isDeepZoom ? Math.min(96, state.interactiveSteps) : state.interactiveSteps;
+    if (baseSettledSteps > minLagSteps) {
+      const nextSteps = Math.max(minLagSteps, Math.floor(baseSettledSteps / remSplit));
       if (nextSteps < state.settledSteps) {
         state.settledSteps = nextSteps;
         updated = true;

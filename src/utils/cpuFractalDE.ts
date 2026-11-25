@@ -2968,7 +2968,10 @@ export function computeFlyStep(
     candClear >= openFloor &&
     (0.076 * D > 0.55 * candClear || (postInside && D > candClear * 5.2))
   ) {
-    const adaptedD = clampFocusDist(Math.max(roomFloorD, D * 0.72, Math.min(D, candClear * 5.0)));
+    const shrinkFactor = Math.exp(-Math.min(0.33, stepFraction * 1.8));
+    const adaptedD = clampFocusDist(
+      Math.max(roomFloorD, D * shrinkFactor, Math.min(D, candClear * 5.0))
+    );
     if (adaptedD < D) {
       DNext = adaptedD;
       postInside = resolvePost(DNext);

@@ -48,7 +48,7 @@ function buildRenderFractalEntry(
       let epsFloorFrac = select(f32FloorFrac, df64FloorFrac, uniformPrecisionMode == 1);`;
   const df64StepCapLogic = `var interactiveDfSteps = 80.0;
     var settledDfSteps = 240.0;
-    if (uniformType == 0) { interactiveDfSteps = 96.0; settledDfSteps = 320.0; } else if (uniformType == 2) { interactiveDfSteps = 64.0; settledDfSteps = 160.0; } else if (uniformType == 4) { interactiveDfSteps = 64.0; settledDfSteps = 136.0; } else if (uniformType == 5) { settledDfSteps = 160.0; }`;
+    if (uniformType == 0) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 2) { interactiveDfSteps = 64.0; settledDfSteps = 160.0; } else if (uniformType == 4) { interactiveDfSteps = 64.0; settledDfSteps = 136.0; } else if (uniformType == 5) { settledDfSteps = 160.0; }`;
   const df64StepCapBlock =
     regime === 'f32'
       ? ''
@@ -63,7 +63,7 @@ function buildRenderFractalEntry(
       : regime === 'df64'
         ? `\n    ${maxOriginTopExpr}\n    let df64MinConeWorld = select(0.0, 12.0 * maxOriginAbsTop * 3.5527137e-15 * zoomScale, uniformType != 1 && uniformType != 3);`
         : `\n    ${maxOriginTopExpr}\n    let df64MinConeWorld = select(0.0, 12.0 * maxOriginAbsTop * 3.5527137e-15 * zoomScale, uniformPrecisionMode == 1 && uniformType != 1 && uniformType != 3);`;
-  const df64IterCapLogic = `if (uniformType == 0) { maxIterCap = 40.0; }
+  const df64IterCapLogic = `if (uniformType == 0) { maxIterCap = mix(24.0, 38.0, effectiveSettle); }
       else if (uniformType == 1) { maxIterCap = mix(26.0, 36.0, effectiveSettle); }
       else if (uniformType == 2) { maxIterCap = mix(160.0, 248.0, effectiveSettle); }
       else if (uniformType == 3) { maxIterCap = clamp(64.0 / max(0.5, log2(max(1.25, uniformParameters.y))), 64.0, 128.0); }
@@ -1487,9 +1487,15 @@ const WGSL_DF64_KERNELS = `
     var derivative: f32 = 1.0;
     var derivBias: f32 = cMix;
     var derivLog2: f32 = 0.0;
-    var r2Df = df3DotSelf(z, g);
-    var rDf = dfSqrt(r2Df, g);
-    var radius = rDf.x;
+    var zx = vec2<f32>(z.hi.x, z.lo.x);
+    var zy = vec2<f32>(z.hi.y, z.lo.y);
+    var zz = vec2<f32>(z.hi.z, z.lo.z);
+    var zx2 = dfSqr(zx, g);
+    var zy2 = dfSqr(zy, g);
+    var zz2 = dfSqr(zz, g);
+    var rho2 = dfAdd(zx2, zy2, g);
+    var r2Df = dfAdd(rho2, zz2, g);
+    var radius = sqrt(max(0.0, r2Df.x));
     var orbitTrap: f32 = r2Df.x;
 
     let n = i32(floor(iterFloat));
@@ -1512,14 +1518,15 @@ const WGSL_DF64_KERNELS = `
     var blendW = sf;
 
     for (var i: i32 = 0; i < 256; i = i + 1) {
-      if (radius > 4.0) { break; }
-      if (coneWorld > 0.0 && i >= 2 && radius > 2.0) {
+      if (r2Df.x > 16.0) { break; }
+      if (coneWorld > 0.0 && i >= 2 && r2Df.x > 4.0) {
         let derivWorld = derivative * exp2(derivLog2 - log2Zoom);
         if (derivWorld * coneWorld > kEscape) { break; }
       }
       if (i == n) {
         if (sf < 1e-5) { break; }
-        dPrev = mandelbulbFinalDist(radius, rDf.y, derivative, derivLog2, pLen, log2Zoom);
+        let rDfN = dfSqrt(r2Df, g);
+        dPrev = mandelbulbFinalDist(rDfN.x, rDfN.y, derivative, derivLog2, pLen, log2Zoom);
         trapPrev = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
         hasBlend = true;
         blendW = sf;
@@ -1531,15 +1538,11 @@ const WGSL_DF64_KERNELS = `
         derivLog2 = derivLog2 + 60.0;
       }
 
-      if (rDf.x < 1e-18) {
+      if (radius < 1e-18) {
         derivative = max(1e-20, select(derivBias, derivative + derivBias, abs(safePower - 1.0) < 1e-4));
         z = cDf;
       } else {
         derivative = max(1e-20, pow(radius, safePower - 1.0) * safePower * derivative + derivBias);
-        let zx = vec2<f32>(z.hi.x, z.lo.x);
-        let zy = vec2<f32>(z.hi.y, z.lo.y);
-        let zz = vec2<f32>(z.hi.z, z.lo.z);
-        let rho2 = dfAdd(dfSqr(zx, g), dfSqr(zy, g), g);
         var invRho = vec2<f32>(0.0, 0.0);
         var rho = vec2<f32>(0.0, 0.0);
         if (rho2.x >= 1e-36) {
@@ -1550,7 +1553,27 @@ const WGSL_DF64_KERNELS = `
         var nx = vec2<f32>(0.0, 0.0);
         var ny = vec2<f32>(0.0, 0.0);
         var nz = vec2<f32>(0.0, 0.0);
-        if (isIntPow) {
+        if (isIntPow && intPow == 8) {
+          let r1 = dfSub(zz2, rho2, g);
+          let i1 = dfMul(zz, rho, g) * 2.0;
+          let r2 = dfSub(dfSqr(r1, g), dfSqr(i1, g), g);
+          let i2 = dfMul(r1, i1, g) * 2.0;
+          nz = dfSub(dfSqr(r2, g), dfSqr(i2, g), g);
+          let zrSin = dfMul(r2, i2, g) * 2.0;
+          var pCos = vec2<f32>(1.0, 0.0);
+          var pSin = vec2<f32>(0.0, 0.0);
+          if (rho.x >= 1e-18) {
+            let invR2 = dfSqr(invRho, g);
+            let pr1 = dfMul(dfSub(zx2, zy2, g), invR2, g);
+            let pi1 = dfMul(dfMul(zx, zy, g) * 2.0, invR2, g);
+            let pr2 = dfAddF32(dfSqr(pr1, g) * 2.0, -1.0, g);
+            let pi2 = dfMul(pr1, pi1, g) * 2.0;
+            pCos = dfAddF32(dfSqr(pr2, g) * 2.0, -1.0, g);
+            pSin = dfMul(pr2, pi2, g) * 2.0;
+          }
+          nx = dfMul(zrSin, pCos, g);
+          ny = dfMul(zrSin, pSin, g);
+        } else if (isIntPow) {
           let thetaPow = dfComplexPowInt(zz, rho, intPow, g);
           let zrCos = vec2<f32>(thetaPow.x, thetaPow.y);
           let zrSin = vec2<f32>(thetaPow.z, thetaPow.w);
@@ -1566,6 +1589,7 @@ const WGSL_DF64_KERNELS = `
           ny = dfMul(zrSin, pSin, g);
           nz = zrCos;
         } else {
+          let rDf = dfSqrt(r2Df, g);
           let lnR = dfLog(rDf, g);
           let rPowN = dfExp(dfMulF32(lnR, safePower, g), g);
           let theta = dfAtan2(rho, zz, g);
@@ -1589,14 +1613,21 @@ const WGSL_DF64_KERNELS = `
         z = df3Add(zTerm, cDf, g);
       }
 
-      r2Df = df3DotSelf(z, g);
-      rDf = dfSqrt(r2Df, g);
-      radius = rDf.x;
+      zx = vec2<f32>(z.hi.x, z.lo.x);
+      zy = vec2<f32>(z.hi.y, z.lo.y);
+      zz = vec2<f32>(z.hi.z, z.lo.z);
+      zx2 = dfSqr(zx, g);
+      zy2 = dfSqr(zy, g);
+      zz2 = dfSqr(zz, g);
+      rho2 = dfAdd(zx2, zy2, g);
+      r2Df = dfAdd(rho2, zz2, g);
+      radius = sqrt(max(0.0, r2Df.x));
       orbitTrap = min(orbitTrap, r2Df.x);
       if (i == n) { break; }
     }
 
-    let dCurr = mandelbulbFinalDist(radius, rDf.y, derivative, derivLog2, pLen, log2Zoom);
+    let rDfFinal = dfSqrt(r2Df, g);
+    let dCurr = mandelbulbFinalDist(rDfFinal.x, rDfFinal.y, derivative, derivLog2, pLen, log2Zoom);
     let trapCurr = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
     if (hasBlend) {
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));

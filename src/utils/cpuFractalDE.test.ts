@@ -1839,6 +1839,25 @@ describe('cpuFractalDE', () => {
       expect(fastStrafe).not.toBeNull();
       expect(fastStrafe!.cam.position[0]).toBeCloseTo(strafeR!.cam.position[0], 12);
       expect(fastStrafe!.isInside).toBe(false);
+
+      // 9. Continuous 60Hz Fly hold ticks (stepFraction = 0.009) scale close-surface focusDist
+      // shrink smoothly with dt instead of slingshotting 0.72^N per tick into DF64
+      let holdCam: CameraState64 = {
+        position: [0.017, -0.01, -1.066],
+        focusDist: 5.0 / 800,
+        rotation: new THREE.Quaternion(),
+      };
+      const startHoldD = holdCam.focusDist;
+      for (let i = 0; i < 25; i++) {
+        const step = computeFlyStep(0, holdCam, 1, 0.0088, bulbParams, 10, undefined, {
+          skipInsideResolve: true,
+          curInsideHint: false,
+        });
+        if (!step) break;
+        holdCam = step.cam;
+      }
+      // 25 frames (~400ms) must stay smoothly bounded (shrink <= 2.5x instead of old >100x slingshot)
+      expect(startHoldD / holdCam.focusDist).toBeLessThan(2.5);
     });
   });
 });

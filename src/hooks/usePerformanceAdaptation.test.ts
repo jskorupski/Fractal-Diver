@@ -549,8 +549,8 @@ describe('usePerformanceAdaptation Hook', () => {
     expect(result.current.settledIterations).toBe(55);
   });
 
-  it('supports K up to 32 with pre-seeded sliceMeta.tileCount sync and disallows forceInteractiveF32 at zoom >= MAX_F32_FALLBACK_ZOOM (3600x)', () => {
-    expect(MAX_F32_FALLBACK_ZOOM).toBe(3_600);
+  it('supports K up to 32 with pre-seeded sliceMeta.tileCount sync and disallows forceInteractiveF32 at zoom >= MAX_F32_FALLBACK_ZOOM (10000x)', () => {
+    expect(MAX_F32_FALLBACK_ZOOM).toBe(10_000);
     const config = FRACTAL_CONFIGS[fractalType.toString()];
     let now = 3000;
     const { result, rerender } = renderHook(
@@ -1289,5 +1289,70 @@ describe('usePerformanceAdaptation Hook', () => {
       result.current.resetSettledTiles();
     });
     expect(result.current.settledTileCount).toBe(1);
+  });
+
+  it('pre-engages sticky forceInteractiveF32 across consecutive deep-zoom drags and degrades df64 settledSteps below WGSL cap', () => {
+    let now = 80_000;
+    const { result, rerender } = renderHook(
+      ({ isInteracting, zoom }) =>
+        usePerformanceAdaptation(0, isInteracting, {
+          minInteractiveScale: 0.35,
+          minSettledScale: 1.0,
+          tierId: 'mobile-high',
+          interactiveTargetMs: 1000 / 30,
+          sliceBudgetMs: 24,
+          maxTileCount: 32,
+          defaultSettledSamples: 10,
+          allowInteractiveF32Fallback: true,
+          isDeepZoom: true,
+          zoom,
+          precisionDemand: zoom,
+        }),
+      { initialProps: { isInteracting: true, zoom: 3_500 } }
+    );
+
+    // Drag 1: severe 280ms df64 lag cascades rapidly and trips forceInteractiveF32 (also sets 15s f32StickyUntil)
+    for (let i = 0; i < 6; i++) {
+      now += 280;
+      act(() => {
+        result.current.onFrameTime(0.28, now, { mode: 'interactive', isMoving: true });
+      });
+    }
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    // Release -> smoothing finishes -> forceInteractiveF32 clears for settled df64
+    rerender({ isInteracting: false, zoom: 3_500 });
+    now += 100;
+    act(() => {
+      result.current.onFrameTime(0.016, now, { mode: 'interactive', isMoving: false });
+    });
+    expect(result.current.forceInteractiveF32).toBe(false);
+
+    // Settled df64 severe lag on 1x display (minSettledScale=1.0) at maxTileCount=32 degrades
+    // settledSteps below the 180 WGSL df64 cap (not wasted shrinking 800 -> 640 above the cap)
+    for (let i = 0; i < 4; i++) {
+      now += 250;
+      act(() => {
+        result.current.onFrameTime(0.25, now, {
+          mode: 'settled-slice',
+          tileCount: 32,
+          sampleIndex: 0,
+          tileIndex: i,
+        });
+      });
+    }
+    expect(result.current.settledSteps).toBeLessThan(180);
+
+    // Drag 2 within 15s sticky window: forceInteractiveF32 pre-engages IMMEDIATELY on drag entry (zero 300ms pause frames!)
+    now += 1_000;
+    rerender({ isInteracting: true, zoom: 3_500 });
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    // Crossing >= MAX_F32_FALLBACK_ZOOM (10_000x) immediately clears forceInteractiveF32 and sticky memory
+    rerender({ isInteracting: true, zoom: MAX_F32_FALLBACK_ZOOM });
+    expect(result.current.forceInteractiveF32).toBe(false);
+    rerender({ isInteracting: false, zoom: 3_500 });
+    rerender({ isInteracting: true, zoom: 3_500 });
+    expect(result.current.forceInteractiveF32).toBe(false);
   });
 });

@@ -1913,12 +1913,12 @@ describe('FractalCanvas Component', () => {
       expect(Number.isFinite(recordedPositions[recordedPositions.length - 1][0])).toBe(true);
       expect(rafCallbacks.length).toBe(0);
 
-      // Deep zoom past MAX_F32_FALLBACK_ZOOM (5000x): fires onPrecisionModeChange(true) AND blocks forceInteractiveF32!
+      // Deep zoom past MAX_F32_FALLBACK_ZOOM (12500x): fires onPrecisionModeChange(true) AND blocks forceInteractiveF32!
       rerender(
         <FractalCanvas
           {...defaultProps}
-          cameraPosition={[0, 0, -0.001]}
-          focusDist={0.001}
+          cameraPosition={[0, 0, -0.0004]}
+          focusDist={0.0004}
           isInteracting={true}
           forceInteractiveF32={true}
           isSettledQualityLocked={false}

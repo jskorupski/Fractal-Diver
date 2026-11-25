@@ -112,6 +112,10 @@ const WGSL_PRIVATE_SYMS = [
   'factor', 'PI_4_HI', 'PI_4_LO', 'PI_2_HI', 'PI_2_LO', 'LN2_HI', 'LN2_LO', 'dfDiv',
   'cosPPhi', 'sinPPhi', 'dfExp', 'dfLog', 'prevZx', 'prevZz', 'stepAO', 'targetAO',
   'isHit', 'distAO', 'pApprox', 'power', 'morph', 'carve',
+  'rDfFinal', 'rDfN', 'invR2', 'zTerm', 'zrSin', 'zrCos', 'pCos', 'pSin',
+  'cPhi', 'sPhi', 'scPhi', 'rPowN', 'cTDf', 'sTDf', 'r2Df', 'rho2',
+  'sinTP', 'cosTP', 'sinPPi', 'cosPPi', 'alpha', 'theta', 'safeRaw', 'rawNorm2',
+  'diffuse', 'ptScaled', 'subDelta', 'loPart', 'tFrac', 'data',
 ] as const;
 const WGSL_SYM_PREFIXES = 'WVYQJK';
 const WGSL_SYM_CHARS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
