@@ -1,3 +1,8 @@
+/**
+ * @license
+ * SPDX-License-Identifier: MIT
+ */
+
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { ParameterToggle, ParameterPanel } from './ParameterControls';
@@ -5,11 +10,12 @@ import { FRACTAL_CONFIGS, FRACTAL_PARAM_SPECS } from '../constants/fractals';
 
 describe('ParameterControls', () => {
   describe('ParameterToggle', () => {
-    it('renders and calls onToggle', () => {
+    it('renders Sculpt trigger and calls onToggle', () => {
       const onToggle = vi.fn();
       render(<ParameterToggle enabled={false} onToggle={onToggle} />);
-      const button = screen.getByRole('button', { name: /settings/i });
+      const button = screen.getByTestId('sculpt-toggle');
       expect(button).toBeInTheDocument();
+      expect(button).toHaveAttribute('aria-label', 'Sculpt parameters');
       fireEvent.click(button);
       expect(onToggle).toHaveBeenCalledTimes(1);
     });
@@ -33,7 +39,7 @@ describe('ParameterControls', () => {
           />,
         );
 
-        expect(screen.getByText('Fractal Parameters')).toBeInTheDocument();
+        expect(screen.getByText('Sculpt')).toBeInTheDocument();
         for (const spec of specs) {
           const slider = screen.getByLabelText(spec.label) as HTMLInputElement;
           expect(slider.min).toBe(String(spec.min));
@@ -53,11 +59,16 @@ describe('ParameterControls', () => {
       }
     });
 
-    it('renders color pickers correctly', () => {
+    it('renders color pickers, supports palette swap, and supports camera-safe Reset Params', () => {
       const onUpdate = vi.fn();
-      const setIsDragging = vi.fn();
-      const setDraggingParam = vi.fn();
-      const params = { param1: 8.0, param2: 0.0, param3: 0.0, baseColor: '#ffffff', accentColor: '#000000' };
+      const onResetParams = vi.fn();
+      const params = {
+        param1: 12.0,
+        param2: 0.5,
+        param3: 0.2,
+        baseColor: '#ffffff',
+        accentColor: '#000000',
+      };
 
       const { container } = render(
         <ParameterPanel
@@ -65,10 +76,11 @@ describe('ParameterControls', () => {
           parameters={params}
           enabled={true}
           onUpdate={onUpdate}
+          onResetParams={onResetParams}
           isDragging={false}
           draggingParam={null}
-          setIsDragging={setIsDragging}
-          setDraggingParam={setDraggingParam}
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
         />,
       );
 
@@ -77,6 +89,12 @@ describe('ParameterControls', () => {
 
       fireEvent.change(colorInputs[0]!, { target: { value: '#ff0000' } });
       expect(onUpdate).toHaveBeenCalledWith({ baseColor: '#ff0000' });
+
+      fireEvent.click(screen.getByRole('button', { name: /swap primary and accent/i }));
+      expect(onUpdate).toHaveBeenCalledWith({ baseColor: '#000000', accentColor: '#ffffff' });
+
+      fireEvent.click(screen.getByRole('button', { name: /reset fractal parameters/i }));
+      expect(onResetParams).toHaveBeenCalledTimes(1);
     });
 
     it('renders Julia Set 3D slice parameters and updates param1/2/3', () => {
@@ -105,7 +123,6 @@ describe('ParameterControls', () => {
     });
 
     it('handles mouse, touch, and touchCancel dragging events cleanly', () => {
-      const onUpdate = vi.fn();
       const setIsDragging = vi.fn();
       const setDraggingParam = vi.fn();
 
@@ -114,7 +131,7 @@ describe('ParameterControls', () => {
           fractalType={0}
           parameters={FRACTAL_CONFIGS['0']!.parameters}
           enabled={true}
-          onUpdate={onUpdate}
+          onUpdate={vi.fn()}
           isDragging={false}
           draggingParam={null}
           setIsDragging={setIsDragging}
@@ -143,10 +160,8 @@ describe('ParameterControls', () => {
       expect(setDraggingParam).toHaveBeenCalledWith(null);
     });
 
-    it('returns null when disabled and handles Mandelbox parameters and drag-dimming', () => {
+    it('returns null when disabled and dissolves chrome transparently while dragging a slider', () => {
       const onUpdate = vi.fn();
-      const setIsDragging = vi.fn();
-      const setDraggingParam = vi.fn();
       const params = { param1: 2.0, param2: 0.135, param3: 1.0 };
 
       const { container, rerender } = render(
@@ -157,8 +172,8 @@ describe('ParameterControls', () => {
           onUpdate={onUpdate}
           isDragging={false}
           draggingParam={null}
-          setIsDragging={setIsDragging}
-          setDraggingParam={setDraggingParam}
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
         />,
       );
       expect(container.firstChild).toBeNull();
@@ -171,8 +186,8 @@ describe('ParameterControls', () => {
           onUpdate={onUpdate}
           isDragging={true}
           draggingParam="param2"
-          setIsDragging={setIsDragging}
-          setDraggingParam={setDraggingParam}
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
         />,
       );
 
@@ -181,26 +196,6 @@ describe('ParameterControls', () => {
       expect(panel.className).toContain('border-transparent');
       expect(screen.getByLabelText('Scale').parentElement?.parentElement?.className).toContain('opacity-0');
       expect(screen.getByLabelText('Min Radius').parentElement?.parentElement?.className).toContain('opacity-100');
-
-      const minRadiusSlider = screen.getByLabelText('Min Radius');
-      const fixedRadiusSlider = screen.getByLabelText('Fixed Radius');
-
-      fireEvent.mouseDown(minRadiusSlider, { button: 0 });
-      expect(setDraggingParam).toHaveBeenCalledWith('param2');
-      fireEvent.mouseUp(minRadiusSlider);
-      expect(setDraggingParam).toHaveBeenCalledWith(null);
-      fireEvent.touchStart(minRadiusSlider);
-      fireEvent.touchEnd(minRadiusSlider);
-
-      fireEvent.mouseDown(fixedRadiusSlider, { button: 0 });
-      expect(setDraggingParam).toHaveBeenCalledWith('param3');
-      fireEvent.mouseUp(fixedRadiusSlider);
-      fireEvent.touchStart(fixedRadiusSlider);
-      fireEvent.touchEnd(fixedRadiusSlider);
-
-      const colorInputs = container.querySelectorAll('input[type="color"]');
-      fireEvent.change(colorInputs[1]!, { target: { value: '#00ff00' } });
-      expect(onUpdate).toHaveBeenCalledWith({ accentColor: '#00ff00' });
     });
 
     it('sanitizes invalid non-hex color values to safe fallback #rrggbb values', () => {

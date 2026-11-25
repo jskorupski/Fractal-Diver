@@ -310,7 +310,9 @@ export function encodeViewHash(
   const safeParams = clampFractalParams(safeType, view.parameters);
   const rawAxis = view.slicer?.axis;
   const safeSlicerAxis =
-    rawAxis === 0 || rawAxis === 1 || rawAxis === 2 ? (rawAxis === 0 ? 0 : rawAxis) : cfg.slicer.axis;
+    rawAxis === 0 || rawAxis === 1 || rawAxis === 2 || rawAxis === 3
+      ? (rawAxis === 0 ? 0 : rawAxis)
+      : cfg.slicer.axis;
   const safeSlicerOffset = clampFinite(view.slicer?.offset, -2, 2, cfg.slicer.offset);
   const payload = {
     f: safeType,
@@ -446,7 +448,10 @@ export function decodeViewHash(rawHash: string): DecodedViewHash | null {
         : sArr[0] === 0 || sArr[0] === false
           ? false
           : cfg.slicer.enabled,
-    axis: rawAxis === 0 || rawAxis === 1 || rawAxis === 2 ? (rawAxis === 0 ? 0 : rawAxis) : cfg.slicer.axis,
+    axis:
+      rawAxis === 0 || rawAxis === 1 || rawAxis === 2 || rawAxis === 3
+        ? (rawAxis === 0 ? 0 : rawAxis)
+        : cfg.slicer.axis,
     offset: clampFinite(sArr[2], -2, 2, cfg.slicer.offset),
   };
 

@@ -1,4 +1,7 @@
-# Fractal Diver
+<h1>
+  <img src="public/favicon.svg" alt="Fractal Diver emblem" width="36" height="36" align="absmiddle" />
+  Fractal Diver
+</h1>
 
 [![Fractal Diver — Real-Time 3D WebGPU Fractal Explorer](public/og-image.jpg)](https://fractal.skorupski.org)
 
@@ -25,12 +28,12 @@ Every fractal exposes three curated geometric sliders bounded to stay rich, cohe
 
 ## Features
 
-- **Powers-of-Ten Navigation (`10⁻⁴×` to `10¹³×`) & Unified Cavity / Surface Orbit**: Double-click or double-tap any surface feature to glide radially down toward it (or phase through outer walls into hollow chambers with zero camera pushback). Context-aware orbit adapts seamlessly across bump-free macro sculpture turntable (with circular-arc orbit smoothing), hole-safe surface anchoring (4-ray framing ring clamping so craters don't whip), clearance-bounded interior cavity orbit (true 3D parallax with $C^1$ soft wall-glide & near-clip bisection), and hairline crevice look-around—all driven by FOV/parallax-normalized sensitivity, horizon-stabilized yaw, clearance-cushioned 1:1 panning, progressive zoom-out recentering, per-fractal zoom-out framing ceilings (`getMaxFocusDist`), and an empty-void zoom-in guard so you never lose the fractal.
-- **Interaction-Driven UI Fading**: Dragging, panning, pinching, or scrolling hides surrounding controls (`opacity-0 pointer-events-none`) while subtly ghosting the magnification readout; dragging any parameter or slicer slider dissolves its surrounding panel chrome so the live fractal dominates the viewport.
-- **Step Inside Cavities & Slicer-as-Doorway**: Tap the compact **Step Inside** portal icon in the HUD capsule (or press `I` / `Shift+Double-Click` any wall or keyhole) to jump cleanly into open interior chambers (`Inside` badge lights up with zoom-persistent 3D cavity orbit; tapping again hops room-to-room). Stepping inside while **Slicer** is active uses the cross-section as a doorway—entering behind the cut plane and closing Slicer around you (`Step Back` restores it)—while `W`/`S` (`ArrowUp`/`ArrowDown`) fly through walls, `Q`/`E` barrel-roll in zero-G, and `Alt+Drag` performs stationary 360° look-in-place.
-- **Minimal HUD & Navigation Guide Modal**: Keeps the header uncluttered without a wall of permanent hints; open the compact **?** Help guide in the top-right corner (or press `?`) at any time to browse touch/desktop shortcuts, or use **Step Back** (`Backspace` / `Alt+ArrowLeft`), `−` (**2-finger tap** / `Alt+Double-Click` / `-`/`[`), and Overview (`0`).
-- **Shareable Deep-Zoom Links (`#v=`) & Offline PWA**: Copy or trigger native sharing for any view—preserving full 64-bit camera coordinates up to `10^13×`, curated parameter knobs, palette colors, and slicer plane—plus offline Service Worker precaching (with strict critical-shell integrity, scoped cache cleanup, and `sessionStorage` view preservation across idle-wake reloads) if installed to your home screen or desktop.
-- **Real-Time CSG Slicer**: Slice through any fractal along **X**, **Y**, or **Z** with a live offset slider (`[-2, 2]`) to expose internal filigree and cross-sections.
+- **Powers-of-Ten Inspect Mode (`10⁻⁴×` to `10¹³×`) & Unified Cavity / Surface Orbit**: By default, Fractal Diver opens in calm **Inspect** mode—drag to orbit, scroll/pinch or tap `+`/`−` to magnify continuously toward surfaces without ever accidentally punching through walls, and double-click or double-tap any feature to dive smoothly straight toward it. Context-aware orbit adapts seamlessly across bump-free macro sculpture turntable, hole-safe surface anchoring, clearance-bounded cavity orbit, and hairline crevices—with FOV/parallax-normalized sensitivity, horizon-stabilized yaw, clearance-cushioned 1:1 panning, progressive zoom-out recentering, per-fractal zoom-out framing ceilings (`getMaxFocusDist`), and an empty-void zoom-in guard.
+- **Interaction-Driven UI Fading**: Dragging, panning, pinching, or scrolling hides surrounding controls (`opacity-0 pointer-events-none`) while subtly ghosting the right-rail magnification readout; dragging any parameter or slicer slider dissolves its surrounding panel chrome so the live fractal dominates the viewport.
+- **Opt-In Fly Mode & 6-DoF Interior Exploration**: Toggle **Fly** at the bottom of the right-edge Camera Rail (or press `M`; `Esc` returns to Inspect) to smoothly widen the lens into an aspect-aware wide-angle explorer view (`~58°` vFOV on desktop, `~2×` wider horizontal field on portrait phones), swap `+`/`−` into continuous **Fwd** (`▲`) / **Back** (`▼`) thrusters with automatic crevice slowdown and open-space cruise acceleration, and switch canvas drag into 1:1 stationary **360° Free-Look**—letting both touch and desktop explorers cruise naturally through arches, tunnels, crusts, and live `View` Peel cross-sections while pinching/scrolling to resize scale. Desktop users can also use `W`/`A`/`S`/`D` (or Arrow keys) and `Q`/`E` barrel roll at any time, and **Fit** (`F` / `0`) cleanly re-frames the camera across all 6 worlds without ever toggling Slicer.
+- **Engraved Dual-Zone Studio Dock, Dynamic Specimen SVGs & Undo/Redo History**: Frames the viewport with classic scientific-folio typography (a fixed brushed-brass octagram emblem always paired inline beside the Baskerville `Fractal` *`Diver`* wordmark over a warm humanist sans world caption), sharp double-hairline dividers, corner registration brackets, graduated ruler sliders with diamond thumbs, and palette-adaptive Copperplate geometric SVG specimen plates that update live as you sculpt colors. Open the **?** Navigation Guide (or press `?`) at any time, step back and forward with full **Undo / Redo** (`⌘Z` / `⌘⇧Z`, `Backspace`, `Alt+←` / `Alt+→`), or switch cleanly between Inspect (`+` / `−`) and Fly (`▲ Fwd` / `▼ Back`) on the right-edge vernier Camera Rail.
+- **Shareable Deep-Zoom Links (`#v=`) & Offline PWA**: Copy or trigger native sharing for any view—preserving full 64-bit camera coordinates up to `10^13×`, curated parameter knobs, palette colors, and slicer / View Peel plane—plus offline Service Worker precaching (with strict critical-shell integrity, scoped cache cleanup, and `sessionStorage` view preservation across idle-wake reloads) if installed to your home screen or desktop.
+- **Real-Time CSG Slicer & Camera-Aligned View Peel (`X | Y | Z | View`)**: Cut cleanly along world **X**, **Y**, or **Z** planes (`[-2, 2]`), or switch to **View** Peel to shave away front layers perpendicular to your camera's sightline at any magnification up to `10¹³×`—exposing crisp internal cross-sections while orbiting, zooming, or flying through without ever silently changing Slicer state.
 - **Hardware-Tiered Adaptive Performance & 0% Idle Lock**: Sheds load smoothly during motion (DPR → step budget → pixel-bounded epsilon → iterations, plus an emergency interactive `f32` fallback valve below `3,600×`), then refines settled imagery via Halton jitter, hit-polarity 1-tap Interleaved Gradient Noise AO, and horizontal scissor tiling into ping-pong accumulation buffers before locking at **0 idle RAF ticks / 0 GPU submits**.
 - **4K Ultra-HD Wallpaper Capture**: Renders settled 4-sample supersampled captures (up to `3840px`) through an offscreen `WebGPURenderer` with linear HDR accumulation, synchronous post-blit `ACESFilmicToneMapping` + `SRGBColorSpace` readback, and bicubic JPEG downsampling.
 
@@ -38,23 +41,23 @@ Every fractal exposes three curated geometric sliders bounded to stay rich, cohe
 
 | Action | Desktop (Mouse & Keyboard) | Mobile / Touch |
 | :--- | :--- | :--- |
-| **Orbit / Cavity 3D Rotate** | Left-click + drag (`Alt` + drag while Inside for 360° look in place) | 1-finger drag |
-| **Pan Camera** | Right-click + drag or `Shift` + Left-click + drag | 2-finger drag |
-| **Zoom In / Out** | Scroll wheel or trackpad pinch | 2-finger pinch |
-| **Dive / Phase Through** | Double-click target (`>` `6px` drag ignored) | Double-tap target |
-| **Step Inside / Next Chamber** | HUD portal button, `I`, or `Shift`+Double-Click (enters behind Slicer if active) | HUD portal button |
-| **Free-Fly Forward / Back** | `W` / `S` or `ArrowUp` / `ArrowDown` (flies through walls) | Pinch / portal hops |
+| **Orbit / 360° Look** | Left-click + drag (Orbits in Inspect · Looks 360° in Fly; `Alt` + drag looks inside cavities) | 1-finger drag (Orbits in Inspect · Looks 360° in Fly) |
+| **Pan / Strafe** | Right-click + drag, `Shift` + drag, or `A`/`D` (`←`/`→`) | 2-finger drag |
+| **Zoom In / Out (Resize)** | Scroll wheel, trackpad pinch, right-rail `+` / `−`, or `+`/`=`/`]` and `-`/`[` | 2-finger pinch, right-rail `+` / `−`, or **2-finger tap** (step out 1×) |
+| **Dive to Detail** | Double-click surface (`>` `6px` drag ignored; stays outside walls in Inspect) | Double-tap surface |
+| **Toggle Fly Mode** | Right-rail **Fly** button or `M` (`Esc` returns to Inspect) | Right-rail **Fly** button |
+| **Fly Forward / Back** | **Fwd** (`▲`) / **Back** (`▼`) in Fly mode (tap/hold) or `W`/`S` (`↑`/`↓`) anytime | **Fwd** (`▲`) / **Back** (`▼`) in Fly mode (tap to step · hold to glide) |
+| **Fit View** | Right-rail **Fit** button, `F`, or `0` (pure camera; keeps Slicer) | Right-rail **Fit** button |
 | **Barrel Roll** | `Q` / `E` keys | — |
-| **Surface One Level** | HUD zoom-out `−` button, `Alt`+Double-Click, `-`, or `[` | HUD `−` button or **2-finger tap** |
-| **Overview Framing** | HUD 4-corner overview button or `0` | HUD 4-corner overview button |
-| **Step Back Waypoint** | **Step Back** button, `Backspace`, or `Alt+ArrowLeft` | **Step Back** button |
+| **Switch World** | World gallery in bottom dock or keys `1`–`6` | World gallery sheet in bottom dock |
+| **Undo / Redo View** | Bottom dock **Undo** / **Redo**, `⌘Z` / `⌘⇧Z`, `Backspace`, or `Alt+←`/`→` | Bottom dock **Undo** / **Redo** buttons |
 | **Navigation Guide** | Top-right **?** button or `?` key (`Esc` / backdrop tap closes) | Top-right **?** button |
-| **Share Current View** | Top-right **Share** button (copies `#v=` link) | Top-right **Share** button (native sheet / copy popover) |
-| **Slice Interior** | Toggle **Slicer** and pick **X / Y / Z** + offset | Tap **Slicer** and pick **X / Y / Z** + offset |
-| **Tune Parameters & Colors** | Click **Settings** (sliders icon) | Tap **Settings** (sliders icon) |
-| **Save 4K Wallpaper** | Click **Camera** icon | Tap **Camera** icon |
-| **Reset View** | Click **Reset** icon | Tap **Reset** icon |
-| **Telemetry & Quality Overrides** | Click **Bug** icon (top-right) for FPS / DPR / manual tuning | Tap **Bug** icon (top-right) |
+| **Share Current View** | Top-right **Share** button (copies `#v=` link) | **⋯** menu → **Share View** (native sheet / copy popover) |
+| **Slice & View Peel** | **Slice** button (`X`) → power toggle, **X / Y / Z / View**, & Offset / Peel Depth | **Slice** button → instant bottom sheet |
+| **Sculpt Parameters & Colors** | **Sculpt** button (`P`) → calibrated sliders, palette wells, swap, & Reset | **Sculpt** button → bottom sheet |
+| **Save 4K Wallpaper** | Top-right camera button | Top-right camera button |
+| **Reset View / Hide UI** | **⋯** menu (`Shift+R` Reset View · `H` Hide UI) | **⋯** menu |
+| **Telemetry & Quality Overrides** | **⋯** menu → **Engine Telemetry** (`Alt+D`) for FPS / DPR / manual tuning | **⋯** menu → **Engine Telemetry** |
 
 ## Browser Requirements
 

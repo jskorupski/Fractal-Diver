@@ -1,175 +1,90 @@
+/**
+ * @license
+ * SPDX-License-Identifier: MIT
+ */
+
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { SlicerToggle, SlicerPanel } from './SlicerControls';
 
 describe('SlicerControls', () => {
   describe('SlicerToggle', () => {
-    it('renders and calls onToggle', () => {
+    it('renders and calls onToggle with active indicator state', () => {
       const onToggle = vi.fn();
-      render(<SlicerToggle enabled={false} onToggle={onToggle} />);
+      render(<SlicerToggle enabled={true} panelOpen={false} onToggle={onToggle} />);
       const toggleBox = screen.getByTestId('slicer-toggle');
       expect(toggleBox).toBeInTheDocument();
+      expect(toggleBox).toHaveAttribute('aria-expanded', 'false');
       fireEvent.click(toggleBox);
       expect(onToggle).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('SlicerPanel', () => {
-    it('renders slicer panel when enabled', () => {
+    it('renders instant-reveal Cross-Section controls, power switch, X/Y/Z/View axes, and contextual Peel Depth label', () => {
       const onUpdate = vi.fn();
-      const onExpandToggle = vi.fn();
-      const setIsDragging = vi.fn();
-      const setDraggingParam = vi.fn();
-      
-      render(
+      const onToggleEnabled = vi.fn();
+      const onClose = vi.fn();
+
+      const { rerender } = render(
         <SlicerPanel
+          open={true}
           enabled={true}
-          offset={0}
+          offset={0.5}
           axis={2}
-          expanded={true}
-          onExpandToggle={onExpandToggle}
+          onToggleEnabled={onToggleEnabled}
+          onClose={onClose}
           onUpdate={onUpdate}
           isDragging={false}
           draggingParam={null}
-          setIsDragging={setIsDragging}
-          setDraggingParam={setDraggingParam}
-        />
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
+        />,
       );
 
-      expect(screen.getByText('Slicer Controls')).toBeInTheDocument();
+      expect(screen.getByText('Cross-Section')).toBeInTheDocument();
+      expect(screen.getByRole('group', { name: 'Slicer axis' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /step inside cut/i })).not.toBeInTheDocument();
 
-      const buttons = screen.getAllByRole('button');
-      // Header collapse/expand toggle + Axis buttons: X, Y, Z
-      expect(buttons.length).toBe(4);
       fireEvent.click(screen.getByRole('button', { name: 'X' }));
       expect(onUpdate).toHaveBeenCalledWith({ axis: 0 });
-      fireEvent.click(screen.getByRole('button', { name: /slicer controls/i }));
-      expect(onExpandToggle).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole('button', { name: 'View' }));
+      expect(onUpdate).toHaveBeenCalledWith({ axis: 3 });
+
+      fireEvent.click(screen.getByTestId('slicer-power-switch'));
+      expect(onToggleEnabled).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Center' }));
+      expect(onUpdate).toHaveBeenCalledWith({ offset: 0 });
+
+      rerender(
+        <SlicerPanel
+          open={true}
+          enabled={true}
+          offset={0}
+          axis={3}
+          onToggleEnabled={onToggleEnabled}
+          onClose={onClose}
+          onUpdate={onUpdate}
+          isDragging={false}
+          draggingParam={null}
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole('slider', { name: 'Peel Depth' })).toBeInTheDocument();
+      expect(screen.getByText(/Peels open front layers/i)).toBeInTheDocument();
     });
 
-    it('returns null when not enabled', () => {
-      const onUpdate = vi.fn();
-      const onExpandToggle = vi.fn();
-      const setIsDragging = vi.fn();
-      const setDraggingParam = vi.fn();
-      
+    it('returns null when closed', () => {
       const { container } = render(
         <SlicerPanel
-          enabled={false}
-          offset={0}
-          axis={2}
-          expanded={true}
-          onExpandToggle={onExpandToggle}
-          onUpdate={onUpdate}
-          isDragging={false}
-          draggingParam={null}
-          setIsDragging={setIsDragging}
-          setDraggingParam={setDraggingParam}
-        />
-      );
-
-      expect(container.firstChild).toBeNull();
-    });
-
-    it('handles offset slider changes', () => {
-        const onUpdate = vi.fn();
-        const onExpandToggle = vi.fn();
-        const setIsDragging = vi.fn();
-        const setDraggingParam = vi.fn();
-        
-        render(
-          <SlicerPanel
-            enabled={true}
-            offset={0}
-            axis={2}
-            expanded={true}
-            onExpandToggle={onExpandToggle}
-            onUpdate={onUpdate}
-            isDragging={false}
-            draggingParam={null}
-            setIsDragging={setIsDragging}
-            setDraggingParam={setDraggingParam}
-          />
-        );
-  
-        const sliders = screen.getAllByRole('slider');
-        expect(sliders.length).toBeGreaterThan(0);
-        fireEvent.change(sliders[0]!, { target: { value: '1.5' } });
-        expect(onUpdate).toHaveBeenCalledWith({ offset: 1.5 });
-    });
-
-    it('handles dragging events on slicer slider', () => {
-      const onUpdate = vi.fn();
-      const onExpandToggle = vi.fn();
-      const setIsDragging = vi.fn();
-      const setDraggingParam = vi.fn();
-      
-      render(
-        <SlicerPanel
+          open={false}
           enabled={true}
           offset={0}
           axis={2}
-          expanded={true}
-          onExpandToggle={onExpandToggle}
-          onUpdate={onUpdate}
-          isDragging={false}
-          draggingParam={null}
-          setIsDragging={setIsDragging}
-          setDraggingParam={setDraggingParam}
-        />
-      );
-
-      const slider = screen.getAllByRole('slider')[0]!;
-      
-      fireEvent.mouseDown(slider);
-      expect(setIsDragging).toHaveBeenCalledWith(true);
-      expect(setDraggingParam).toHaveBeenCalledWith('slicer');
-      
-      fireEvent.mouseUp(slider);
-      expect(setIsDragging).toHaveBeenCalledWith(false);
-      expect(setDraggingParam).toHaveBeenCalledWith(null);
-
-      fireEvent.touchStart(slider);
-      expect(setIsDragging).toHaveBeenCalledWith(true);
-
-      fireEvent.touchEnd(slider);
-      expect(setIsDragging).toHaveBeenCalledWith(false);
-    });
-
-    it('toggles expansion when header is clicked and hides controls when collapsed', () => {
-      const onUpdate = vi.fn();
-      const onExpandToggle = vi.fn();
-      const setIsDragging = vi.fn();
-      const setDraggingParam = vi.fn();
-
-      render(
-        <SlicerPanel
-          enabled={true}
-          offset={0}
-          axis={1}
-          expanded={false}
-          onExpandToggle={onExpandToggle}
-          onUpdate={onUpdate}
-          isDragging={true}
-          draggingParam="param1"
-          setIsDragging={setIsDragging}
-          setDraggingParam={setDraggingParam}
-        />
-      );
-
-      expect(screen.queryByRole('slider')).not.toBeInTheDocument();
-      fireEvent.click(screen.getByText('Slicer Controls'));
-      expect(onExpandToggle).toHaveBeenCalledTimes(1);
-    });
-
-    it('matches visible Offset label with Slicer Offset aria-label and groups X/Y/Z axis toggles', () => {
-      render(
-        <SlicerPanel
-          enabled={true}
-          offset={0.25}
-          axis={0}
-          expanded={true}
-          onExpandToggle={vi.fn()}
+          onToggleEnabled={vi.fn()}
           onUpdate={vi.fn()}
           isDragging={false}
           draggingParam={null}
@@ -178,9 +93,57 @@ describe('SlicerControls', () => {
         />,
       );
 
-      expect(screen.getByText('Offset')).toBeInTheDocument();
-      expect(screen.getByRole('slider', { name: 'Slicer Offset' })).toBeInTheDocument();
-      expect(screen.getByRole('group', { name: 'Slicer axis' })).toBeInTheDocument();
+      expect(container.firstChild).toBeNull();
+    });
+
+    it('handles offset slider updates and drag chrome-dissolve events', () => {
+      const onUpdate = vi.fn();
+      const setIsDragging = vi.fn();
+      const setDraggingParam = vi.fn();
+
+      const { rerender } = render(
+        <SlicerPanel
+          open={true}
+          enabled={true}
+          offset={0}
+          axis={2}
+          onToggleEnabled={vi.fn()}
+          onUpdate={onUpdate}
+          isDragging={false}
+          draggingParam={null}
+          setIsDragging={setIsDragging}
+          setDraggingParam={setDraggingParam}
+        />,
+      );
+
+      const slider = screen.getByRole('slider', { name: 'Slicer Offset' });
+      fireEvent.change(slider, { target: { value: '1.5' } });
+      expect(onUpdate).toHaveBeenCalledWith({ offset: 1.5 });
+
+      fireEvent.mouseDown(slider, { button: 0 });
+      expect(setIsDragging).toHaveBeenCalledWith(true);
+      expect(setDraggingParam).toHaveBeenCalledWith('slicer');
+
+      fireEvent.mouseUp(slider);
+      expect(setIsDragging).toHaveBeenCalledWith(false);
+      expect(setDraggingParam).toHaveBeenCalledWith(null);
+
+      rerender(
+        <SlicerPanel
+          open={true}
+          enabled={true}
+          offset={0}
+          axis={2}
+          onToggleEnabled={vi.fn()}
+          onUpdate={onUpdate}
+          isDragging={true}
+          draggingParam="slicer"
+          setIsDragging={setIsDragging}
+          setDraggingParam={setDraggingParam}
+        />,
+      );
+
+      expect(screen.getByTestId('slicer-panel').className).toContain('bg-transparent');
     });
   });
 });

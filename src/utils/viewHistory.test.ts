@@ -225,6 +225,17 @@ describe('viewHistory', () => {
     expect(clampedDecoded.view.parameters.param3).toBe(1);
     expect(clampedDecoded.view.slicer.offset).toBe(-2);
     expect(Object.is(clampedDecoded.view.slicer.axis, -0)).toBe(false);
+
+    // Round-trips camera-aligned View Peel (`axis: 3`) in `#v=` share links
+    const peelHash = encodeViewHash(0, {
+      position: [0, 0, -4.16],
+      focusDist: 4.16,
+      rotation: [0, 0, 0, 1],
+      parameters: { qualityOffset: 0, ...FRACTAL_CONFIGS['0'].parameters },
+      slicer: { enabled: true, axis: 3, offset: 0.35 },
+    });
+    const peelDecoded = decodeViewHash(peelHash)!;
+    expect(peelDecoded.view.slicer).toEqual({ enabled: true, axis: 3, offset: 0.35 });
   });
 
   it('round-trips non-default parameters, qualityOffset, custom colors, rotation, and flipped slicer across all 6 fractals', () => {

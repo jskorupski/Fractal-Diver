@@ -56,6 +56,7 @@ export interface WallpaperScreenshotProps {
   interactiveSteps: number;
   interactiveEpsilon: number;
   settledEpsilon: number;
+  focalLength?: number;
 }
 
 const TARGET_TILE_PIXELS = 400_000;
@@ -244,7 +245,9 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
       uniformSlicerAxis: intUniform(Math.floor(props.slicerAxis)),
       uniformParameters: uniform(
         new THREE.Vector4(
-          props.parameters.qualityOffset,
+          typeof props.focalLength === 'number' && Number.isFinite(props.focalLength) && props.focalLength > 0.1
+            ? props.focalLength
+            : props.parameters.qualityOffset,
           props.parameters.param1,
           props.parameters.param2,
           props.parameters.param3,

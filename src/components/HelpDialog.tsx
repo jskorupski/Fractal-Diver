@@ -3,54 +3,73 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { useEffect, useId, useRef } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Icon, type IconName } from './Icons';
 
 interface HelpDialogProps {
   open: boolean;
   onClose: () => void;
 }
 
-const GUIDE_SECTIONS: readonly {
-  title: string;
-  items: readonly (readonly [string, string])[];
-}[] = [
+type GuideRow = readonly [string, string, IconName, (readonly string[])?];
+
+const DESKTOP_SECTIONS: readonly { title: string; wide?: boolean; items: readonly GuideRow[] }[] = [
   {
-    title: 'Explore & Zoom',
+    title: 'Inspect & Zoom',
     items: [
-      ['Orbit / Rotate', 'Drag or 1-finger drag'],
-      ['Pan View', 'Right-drag, Shift+drag, or 2-finger drag'],
-      ['Zoom In / Out', 'Scroll wheel or 2-finger pinch'],
-      ['Dive Feature', 'Double-click or double-tap'],
-      ['Surface / Overview', '− button / 2-finger tap / Alt+Dbl-click (-, [, 0)'],
+      ['Orbit / Rotate', 'Drag canvas (default mode)', 'orbit'],
+      ['Pan View', 'Right-drag or Shift+drag', 'pan'],
+      ['Zoom In / Out', 'Scroll or step 1× (to 10¹³×)', 'zoomIn', ['+', '-']],
+      ['Dive to Surface', 'Double-click any detail', 'dive'],
+      ['Fit View', 'Frame camera cleanly (keeps Slice)', 'fit', ['F', '0']],
     ],
   },
   {
-    title: 'Inside & Flight',
+    title: 'Fly Mode & Cross-Section',
     items: [
-      ['Step Inside / Next', 'Portal →] button, I, or Shift+Dbl-click'],
-      ['Slicer as Doorway', 'Step Inside while Slicer active'],
-      ['Fly Through Walls', 'W / S or ↑ / ↓ keys'],
-      ['Barrel Roll', 'Q / E keys'],
-      ['Look in Place (360°)', 'Alt+drag while Inside'],
+      ['Toggle Fly Mode', 'Drag looks 360° · rail swaps to Fwd/Back', 'flyMode', ['M']],
+      ['Fly Forward / Back', 'Hold Fwd/Back or glide through walls', 'fly', ['W', 'S']],
+      ['Strafe Sideways', 'Slide left or right along view', 'pan', ['A', 'D']],
+      ['Barrel Roll', 'Bank camera CCW / CW', 'orbit', ['Q', 'E']],
+      ['Slice & View Peel', 'Cut X/Y/Z or peel front layers', 'slice', ['X']],
     ],
   },
   {
-    title: 'Tools & History',
+    title: 'History, Worlds & Tools',
+    wide: true,
     items: [
-      ['Step Back History', 'Step Back button, Backspace, or Alt+←'],
-      ['Slice Cross-Section', 'Slicer toggle + X / Y / Z offset'],
-      ['Share Link', 'Top-right Share button (URL hash)'],
-      ['4K Wallpaper', 'Bottom toolbar Camera icon'],
-      ['Navigation Guide', '? key or ? button'],
+      ['Undo / Redo View', 'Step cleanly back & forward', 'undo', ['⌘Z', '⌘⇧Z']],
+      ['Switch World', 'Jump directly across all 6 forms', 'fit', ['1', '6']],
+      ['Sculpt Parameters', 'Tune geometry & live palette', 'sculpt', ['P']],
+      ['Hide UI / Telemetry', 'Clean view or live metrics', 'camera', ['H', '⌥D']],
+      ['Share & 4K Export', 'Copy #v= link or click camera icon', 'camera'],
     ],
   },
 ];
 
-/**
- * Native `<dialog>` modal Navigation Guide (`closedby="any"` + Safari light-dismiss fallback),
- * keeping the viewport unobstructed while providing complete touch/desktop control discovery.
- */
+const TOUCH_SECTIONS: readonly { title: string; wide?: boolean; items: readonly GuideRow[] }[] = [
+  {
+    title: 'Touch Gestures',
+    items: [
+      ['Orbit or 360° Look', '1-finger drag (Looks in Fly mode)', 'orbit'],
+      ['Pan / Strafe', '2-finger drag', 'pan'],
+      ['Zoom / Resize', '2-finger pinch or + / − buttons', 'zoomIn'],
+      ['Dive to Detail', 'Double-tap any surface', 'dive'],
+      ['Step Out 1×', '2-finger tap or − button', 'touch'],
+    ],
+  },
+  {
+    title: 'On-Screen Controls',
+    items: [
+      ['Fly Mode (Fwd / Back)', 'Tap Fly to switch +/− into thrusters', 'flyMode'],
+      ['Frame View', 'Tap Fit to re-center camera', 'fit'],
+      ['Slice & View Peel', 'Cut X/Y/Z or peel front layers', 'slice'],
+      ['Undo / Redo View', 'Step back or forward at bottom', 'undo'],
+      ['Save & Share', 'Camera button (top) · Share in ⋯', 'camera'],
+    ],
+  },
+];
+
 export function HelpDialog({ open, onClose }: HelpDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -58,6 +77,12 @@ export function HelpDialog({ open, onClose }: HelpDialogProps) {
   const titleId = useId();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  const [mode, setMode] = useState<'desktop' | 'touch'>(() =>
+    typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
+      ? 'touch'
+      : 'desktop',
+  );
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -75,19 +100,13 @@ export function HelpDialog({ open, onClose }: HelpDialogProps) {
     }
   }, [open]);
 
-  // Progressive fallback light-dismiss for browsers without native `<dialog closedby>` support
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
 
     const isOutside = (e: PointerEvent) => {
-      const rect = dialog.getBoundingClientRect();
-      return (
-        e.clientX < rect.left ||
-        e.clientX > rect.right ||
-        e.clientY < rect.top ||
-        e.clientY > rect.bottom
-      );
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
     };
 
     let pressedOutside = false;
@@ -95,9 +114,7 @@ export function HelpDialog({ open, onClose }: HelpDialogProps) {
       pressedOutside = dialog.open && isOutside(e);
     };
     const onPointerUp = (e: PointerEvent) => {
-      if (pressedOutside && dialog.open && isOutside(e)) {
-        dialog.close();
-      }
+      if (pressedOutside && dialog.open && isOutside(e)) dialog.close();
       pressedOutside = false;
     };
     const onPointerCancel = () => {
@@ -115,16 +132,14 @@ export function HelpDialog({ open, onClose }: HelpDialogProps) {
   }, []);
 
   const handleClose = () => {
-    if (dialogRef.current) {
-      dialogRef.current.returnValue = '';
-    }
+    if (dialogRef.current) dialogRef.current.returnValue = '';
     const prev = previousFocusRef.current;
     previousFocusRef.current = null;
-    if (prev && prev.isConnected && typeof prev.focus === 'function') {
-      prev.focus();
-    }
+    if (prev && prev.isConnected && typeof prev.focus === 'function') prev.focus();
     onCloseRef.current();
   };
+
+  const sections = mode === 'desktop' ? DESKTOP_SECTIONS : TOUCH_SECTIONS;
 
   return (
     <dialog
@@ -135,50 +150,87 @@ export function HelpDialog({ open, onClose }: HelpDialogProps) {
       className="help-dialog"
       {...({ closedby: 'any' } as Record<string, unknown>)}
     >
-      <div className="fd-panel-scroll bg-black/85 backdrop-blur-2xl border border-cyan-500/40 rounded-xl shadow-[0_0_40px_rgba(6,182,212,0.25)] text-white overflow-y-auto max-h-[85dvh] font-mono">
-        <div className="sticky top-0 z-10 bg-black/95 backdrop-blur-2xl flex items-center justify-between px-5 py-3 border-b border-cyan-500/20">
-          <div className="flex items-center gap-2">
-            <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
-            <h2
-              id={titleId}
-              className="text-xs sm:text-sm font-bold uppercase tracking-[0.2em] text-cyan-300"
-            >
+      <div className="fd-panel-scroll fd-surface-dialog fd-ink overflow-y-auto max-h-[85dvh]">
+        <div className="fd-plate-head sticky flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+          <div className="flex flex-col gap-0.5">
+            <h2 id={titleId} className="font-serif text-2xl font-normal leading-tight fd-ink">
               Navigation Guide
             </h2>
+            <p className="fd-sup-safe text-xs fd-muted">
+              6-DoF real-time exploration up to 10<sup>13</sup>× depth
+            </p>
           </div>
-          <form method="dialog">
-            <button
-              ref={closeBtnRef}
-              type="submit"
-              aria-label="Close navigation guide"
-              className="flex items-center justify-center w-11 h-11 sm:w-9 sm:h-9 rounded-lg border border-white/20 hover:border-cyan-400/50 text-white/90 hover:text-cyan-300 hover:bg-cyan-500/15 transition-colors cursor-pointer focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
-            >
-              <X size={16} aria-hidden="true" />
-            </button>
-          </form>
+
+          <div className="flex items-center gap-2 ml-auto">
+            <div role="group" aria-label="Input mode" className="fd-seg">
+              {(['desktop', 'touch'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  aria-pressed={mode === m}
+                  onClick={() => setMode(m)}
+                  className={`fd-focus fd-pill-btn min-h-9 sm:min-h-8 px-3 text-[11px] ${
+                    mode === m ? 'fd-accent-pill' : 'fd-muted'
+                  }`}
+                >
+                  {m === 'desktop' ? 'Mouse & Keys' : 'Touch'}
+                </button>
+              ))}
+            </div>
+
+            <form method="dialog">
+              <button
+                ref={closeBtnRef}
+                type="submit"
+                aria-label="Close navigation guide"
+                className="fd-focus fd-close-btn w-11 h-11 sm:w-9 sm:h-9"
+              >
+                <Icon name="close" size={15} />
+              </button>
+            </form>
+          </div>
         </div>
 
-        <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-4 text-[11px]">
-          {GUIDE_SECTIONS.map((section) => (
+        <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-5">
+          {sections.map((section) => (
             <section
               key={section.title}
-              className={`flex flex-col gap-2 ${
-                section.title === 'Tools & History' ? 'sm:col-span-2' : ''
-              }`}
+              className={`flex flex-col gap-2.5 ${section.wide ? 'sm:col-span-2' : ''}`}
             >
-              <h3 className="text-[10px] uppercase tracking-[0.2em] text-cyan-400/80 border-b border-cyan-500/15 pb-1">
+              <h3 className="text-[11px] font-semibold uppercase tracking-widest fd-accent-text border-b border-white/10 pb-1.5">
                 {section.title}
               </h3>
-              <dl className="flex flex-col gap-1.5">
-                {section.items.map(([action, binding]) => (
-                  <div key={action} className="flex items-baseline justify-between gap-3">
-                    <dt className="text-white/90 font-medium">{action}</dt>
-                    <dd className="text-cyan-300/85 text-right">{binding}</dd>
+              <dl className="flex flex-col gap-2">
+                {section.items.map(([action, detail, icon, keys]) => (
+                  <div key={action} className="flex items-center justify-between gap-3 py-0.5">
+                    <dt className="flex items-center gap-2.5 min-w-0">
+                      <span aria-hidden="true" className="fd-guide-icon">
+                        <Icon name={icon} size={14} />
+                      </span>
+                      <span className="text-xs font-medium fd-ink truncate">{action}</span>
+                    </dt>
+                    <dd className="flex items-center gap-1.5 text-xs fd-muted text-right shrink-0">
+                      <span>{detail}</span>
+                      {keys?.map((k) => (
+                        <kbd key={k} className="fd-kbd">{k}</kbd>
+                      ))}
+                    </dd>
                   </div>
                 ))}
               </dl>
             </section>
           ))}
+        </div>
+
+        <div className="px-5 py-3 border-t border-white/10 bg-white/[0.02] flex flex-wrap items-center justify-between gap-2 text-[11px] fd-subtle">
+          <span>
+            {mode === 'desktop'
+              ? 'Touchscreens: 1-finger orbit · 2-finger pan/pinch · 2-finger tap to surface'
+              : 'Shortcuts: 1–6 worlds · X slice/peel · P sculpt · WASD fly · ? guide'}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            Press <kbd className="fd-kbd">?</kbd> or <kbd className="fd-kbd">Esc</kbd>
+          </span>
         </div>
       </div>
     </dialog>

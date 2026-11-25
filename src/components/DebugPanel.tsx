@@ -4,16 +4,55 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { Bug, RotateCcw, X } from 'lucide-react';
-import { FRACTAL_CONFIGS } from '../constants/fractals';
+import { FRACTAL_CONFIGS, FRACTAL_NAMES } from '../constants/fractals';
+import { STOP_HUD_PROPS } from '../utils/theme';
+import { Icon } from './Icons';
 
-type FloatKnobKey = 'interactiveEpsilon' | 'settledEpsilon';
-type IntKnobKey = 'interactiveIterations' | 'settledIterations' | 'interactiveSteps' | 'settledSteps';
-type IntValueKey = 'interactive' | 'settled' | 'interactiveSteps' | 'settledSteps';
+type KnobKey =
+  | 'interactiveEpsilon'
+  | 'settledEpsilon'
+  | 'interactiveIterations'
+  | 'settledIterations'
+  | 'interactiveSteps'
+  | 'settledSteps';
 
-/**
- * Props for the DebugPanel component.
- */
+type ValueKey =
+  | 'interactive'
+  | 'settled'
+  | 'interactiveEpsilon'
+  | 'settledEpsilon'
+  | 'interactiveSteps'
+  | 'settledSteps';
+
+type FieldTuple = readonly [
+  id: string,
+  label: string,
+  knobKey: KnobKey,
+  valueKey: ValueKey,
+  min: number,
+  max: number,
+  step?: string,
+  decimals?: number,
+];
+
+const MATRIX_ROWS: readonly (readonly [string, FieldTuple, FieldTuple])[] = [
+  [
+    'Epsilon',
+    ['dbg-int-eps', 'Interactive Epsilon', 'interactiveEpsilon', 'interactiveEpsilon', 1e-6, 0.1, '0.0001', 5],
+    ['dbg-set-eps', 'Settled Epsilon', 'settledEpsilon', 'settledEpsilon', 1e-6, 0.1, '0.00001', 6],
+  ],
+  [
+    'Iterations',
+    ['dbg-int-iter', 'Interactive Iterations', 'interactiveIterations', 'interactive', 1, 250],
+    ['dbg-set-iter', 'Settled Iterations', 'settledIterations', 'settled', 1, 250],
+  ],
+  [
+    'Steps',
+    ['dbg-int-steps', 'Int. Steps:', 'interactiveSteps', 'interactiveSteps', 1, 800],
+    ['dbg-set-steps', 'Set. Steps:', 'settledSteps', 'settledSteps', 1, 800],
+  ],
+];
+
 interface DebugPanelProps {
   expanded: boolean;
   onClose: () => void;
@@ -26,6 +65,8 @@ interface DebugPanelProps {
   dprRef?: React.MutableRefObject<number>;
   tileCountRef?: React.MutableRefObject<number>;
   gpuTierId?: string;
+  activeDf64?: boolean;
+  viewportSize?: { width: number; height: number };
   isInteracting?: boolean;
   performanceKnobs: {
     interactiveSteps: number;
@@ -33,23 +74,10 @@ interface DebugPanelProps {
     interactiveEpsilon: number;
     settledEpsilon: number;
   };
-  onUpdateKnobs: (knobs: {
-    interactiveIterations?: number;
-    settledIterations?: number;
-    interactiveSteps?: number;
-    settledSteps?: number;
-    interactiveEpsilon?: number;
-    settledEpsilon?: number;
-  }) => void;
+  onUpdateKnobs: (knobs: Partial<Record<KnobKey, number>>) => void;
   onResetKnobs?: () => void;
 }
 
-/**
- * DebugPanel Component.
- * Displays live telemetry (FPS, frame spinner, DPR, tile subdivision, settle progress) polled
- * at 2Hz to avoid React re-render overhead during raymarching, and provides direct numeric
- * overrides for epsilon, iteration limits, and raymarching step budgets whenever not dragging.
- */
 export default function DebugPanel({
   expanded,
   onClose,
@@ -62,6 +90,8 @@ export default function DebugPanel({
   dprRef,
   tileCountRef,
   gpuTierId,
+  activeDf64 = false,
+  viewportSize,
   isInteracting = false,
   performanceKnobs,
   onUpdateKnobs,
@@ -87,26 +117,24 @@ export default function DebugPanel({
   const skipNextBlurCommitRef = useRef<string | null>(null);
   const resetPendingSyncRef = useRef<boolean>(false);
 
-  // Use a ref to hold the latest props so the polling interval never reads a stale closure
   const propsRef = useRef({
     currentInteractiveIterations,
     currentSettledIterations,
     performanceKnobs,
     fractalType,
   });
-
   const isReadOnly = Boolean(isInteracting);
 
   const updateValues = () => {
     resetPendingSyncRef.current = false;
-    const currentProps = propsRef.current;
+    const p = propsRef.current;
     setValues({
-      interactive: currentProps.currentInteractiveIterations,
-      settled: currentProps.currentSettledIterations,
-      interactiveEpsilon: currentProps.performanceKnobs.interactiveEpsilon,
-      settledEpsilon: currentProps.performanceKnobs.settledEpsilon,
-      interactiveSteps: currentProps.performanceKnobs.interactiveSteps,
-      settledSteps: currentProps.performanceKnobs.settledSteps,
+      interactive: p.currentInteractiveIterations,
+      settled: p.currentSettledIterations,
+      interactiveEpsilon: p.performanceKnobs.interactiveEpsilon,
+      settledEpsilon: p.performanceKnobs.settledEpsilon,
+      interactiveSteps: p.performanceKnobs.interactiveSteps,
+      settledSteps: p.performanceKnobs.settledSteps,
       settleProgress: settleTimeRef.current,
       fps: fpsRef.current,
       dpr: dprRef?.current ?? 1,
@@ -122,64 +150,34 @@ export default function DebugPanel({
       performanceKnobs,
       fractalType,
     };
-    if (resetPendingSyncRef.current && expanded) {
-      updateValues();
-    }
+    if (resetPendingSyncRef.current && expanded) updateValues();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentInteractiveIterations, currentSettledIterations, performanceKnobs, fractalType, expanded]);
 
   useEffect(() => {
     if (!expanded) return;
     updateValues();
-    const interval = setInterval(updateValues, 500);
-    return () => clearInterval(interval);
+    const id = setInterval(updateValues, 500);
+    return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expanded, fractalType]);
 
-  // Clear focused drafts immediately on fractal switch or when entering read-only interaction
   useEffect(() => {
     focusedFieldRef.current = null;
     skipNextBlurCommitRef.current = null;
     setFocusedField(null);
     setDrafts({});
-    if (expanded) {
-      updateValues();
-    }
+    if (expanded) updateValues();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fractalType]);
-
-  useEffect(() => {
-    if (isReadOnly) {
-      focusedFieldRef.current = null;
-      skipNextBlurCommitRef.current = null;
-      setFocusedField(null);
-      setDrafts({});
-      if (expanded) {
-        updateValues();
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isReadOnly]);
+  }, [fractalType, isReadOnly]);
 
   if (!expanded) return null;
 
-  const getFieldValue = (id: string, formatted: string) =>
-    !isReadOnly && focusedField === id ? (drafts[id] ?? formatted) : formatted;
+  const formatField = (f: FieldTuple) =>
+    f[7] ? values[f[3]].toFixed(f[7]) : String(Math.round(values[f[3]]));
 
-  const handleFieldFocus = (id: string, formatted: string) => {
-    if (isReadOnly) return;
-    if (skipNextBlurCommitRef.current === id) {
-      skipNextBlurCommitRef.current = null;
-    }
-    focusedFieldRef.current = id;
-    setFocusedField(id);
-    setDrafts((prev) => ({ ...prev, [id]: formatted }));
-  };
-
-  const clearFieldDraft = (id: string) => {
-    if (focusedFieldRef.current === id) {
-      focusedFieldRef.current = null;
-    }
+  const clearDraft = (id: string) => {
+    if (focusedFieldRef.current === id) focusedFieldRef.current = null;
     setFocusedField((cur) => (cur === id ? null : cur));
     setDrafts((prev) => {
       if (!(id in prev)) return prev;
@@ -189,105 +187,29 @@ export default function DebugPanel({
     });
   };
 
-  const commitFloatKnob = (id: string, key: FloatKnobKey, raw: string) => {
+  const commitField = (f: FieldTuple, raw: string) => {
     if (isReadOnly) return;
     const trimmed = raw.trim();
-    if (trimmed === '') return;
+    if (!trimmed) return;
     const parsed = Number(trimmed);
     if (!Number.isFinite(parsed)) return;
-    const clamped = Math.max(1e-6, Math.min(0.1, parsed));
-    setValues((prev) => ({ ...prev, [key]: clamped }));
-    onUpdateKnobs({ [key]: clamped });
-    setDrafts((prev) => ({
-      ...prev,
-      [id]: clamped.toFixed(key === 'settledEpsilon' ? 6 : 5),
-    }));
+    const clamped = Math.max(f[4], Math.min(f[5], f[7] ? parsed : Math.round(parsed)));
+    setValues((prev) => ({ ...prev, [f[3]]: clamped }));
+    onUpdateKnobs({ [f[2]]: clamped });
+    setDrafts((prev) => ({ ...prev, [f[0]]: f[7] ? clamped.toFixed(f[7]) : String(clamped) }));
   };
 
-  const commitIntKnob = (
-    id: string,
-    knobKey: IntKnobKey,
-    valueKey: IntValueKey,
-    raw: string,
-    max: number,
-  ) => {
-    if (isReadOnly) return;
-    const trimmed = raw.trim();
-    if (trimmed === '') return;
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) return;
-    const clamped = Math.max(1, Math.min(max, Math.round(parsed)));
-    setValues((prev) => ({ ...prev, [valueKey]: clamped }));
-    onUpdateKnobs({ [knobKey]: clamped });
-    setDrafts((prev) => ({ ...prev, [id]: String(clamped) }));
-  };
-
-  const handleFloatKnobChange = (id: string, key: FloatKnobKey, raw: string) => {
-    if (isReadOnly) return;
-    setDrafts((prev) => ({ ...prev, [id]: raw }));
-    if (focusedField !== id && focusedFieldRef.current !== id) {
-      commitFloatKnob(id, key, raw);
-    }
-  };
-
-  const handleIntKnobChange = (
-    id: string,
-    knobKey: IntKnobKey,
-    valueKey: IntValueKey,
-    raw: string,
-    max: number,
-  ) => {
-    if (isReadOnly) return;
-    setDrafts((prev) => ({ ...prev, [id]: raw }));
-    if (focusedField !== id && focusedFieldRef.current !== id) {
-      commitIntKnob(id, knobKey, valueKey, raw, max);
-    }
-  };
-
-  const handleFloatBlur = (id: string, key: FloatKnobKey, raw: string) => {
-    if (skipNextBlurCommitRef.current === id) {
-      skipNextBlurCommitRef.current = null;
-      clearFieldDraft(id);
-      return;
-    }
-    commitFloatKnob(id, key, drafts[id] ?? raw);
-    clearFieldDraft(id);
-  };
-
-  const handleIntBlur = (
-    id: string,
-    knobKey: IntKnobKey,
-    valueKey: IntValueKey,
-    raw: string,
-    max: number,
-  ) => {
-    if (skipNextBlurCommitRef.current === id) {
-      skipNextBlurCommitRef.current = null;
-      clearFieldDraft(id);
-      return;
-    }
-    commitIntKnob(id, knobKey, valueKey, drafts[id] ?? raw, max);
-    clearFieldDraft(id);
-  };
-
-  const handleKeyCommit = (
-    e: React.KeyboardEvent<HTMLInputElement>,
-    id: string,
-    onCommit: () => void,
-  ) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      onCommit();
-      clearFieldDraft(id);
-      skipNextBlurCommitRef.current = id;
-      e.currentTarget.blur();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      clearFieldDraft(id);
-      skipNextBlurCommitRef.current = id;
-      e.currentTarget.blur();
-    }
-  };
+  const cfg = FRACTAL_CONFIGS[String(fractalType)];
+  const defaultMap: Record<ValueKey, number> | null = cfg
+    ? {
+        interactive: cfg.defaultInteractiveIterations,
+        settled: cfg.defaultSettledIterations,
+        interactiveSteps: cfg.interactiveSteps,
+        settledSteps: cfg.settledSteps,
+        interactiveEpsilon: cfg.defaultInteractiveEpsilon,
+        settledEpsilon: cfg.defaultSettledEpsilon,
+      }
+    : null;
 
   const handleResetOverrides = () => {
     if (isReadOnly) return;
@@ -295,330 +217,198 @@ export default function DebugPanel({
     skipNextBlurCommitRef.current = null;
     setFocusedField(null);
     setDrafts({});
-    const cfg = FRACTAL_CONFIGS[String(fractalType)];
-    const defaults = cfg
-      ? {
-          interactiveIterations: cfg.defaultInteractiveIterations,
-          settledIterations: cfg.defaultSettledIterations,
-          interactiveSteps: cfg.interactiveSteps,
-          settledSteps: cfg.settledSteps,
-          interactiveEpsilon: cfg.defaultInteractiveEpsilon,
-          settledEpsilon: cfg.defaultSettledEpsilon,
-        }
-      : null;
-    if (defaults) {
-      setValues((prev) => ({
-        ...prev,
-        interactive: defaults.interactiveIterations,
-        settled: defaults.settledIterations,
-        interactiveSteps: defaults.interactiveSteps,
-        settledSteps: defaults.settledSteps,
-        interactiveEpsilon: defaults.interactiveEpsilon,
-        settledEpsilon: defaults.settledEpsilon,
-      }));
-    }
+    if (defaultMap) setValues((prev) => ({ ...prev, ...defaultMap }));
     if (onResetKnobs) {
       resetPendingSyncRef.current = true;
       onResetKnobs();
       return;
     }
-    if (defaults) {
-      onUpdateKnobs(defaults);
+    if (defaultMap) {
+      onUpdateKnobs({
+        interactiveIterations: defaultMap.interactive,
+        settledIterations: defaultMap.settled,
+        interactiveSteps: defaultMap.interactiveSteps,
+        settledSteps: defaultMap.settledSteps,
+        interactiveEpsilon: defaultMap.interactiveEpsilon,
+        settledEpsilon: defaultMap.settledEpsilon,
+      });
     }
   };
 
-  const inputCls = (widthCls: string) =>
-    `${widthCls} bg-white/10 border border-white/20 rounded px-1 text-right text-white focus:border-cyan-400 focus-visible:outline-1 focus-visible:outline-cyan-400 ${
-      isReadOnly ? 'opacity-50 cursor-not-allowed' : ''
-    }`;
+  const fractalName = FRACTAL_NAMES[String(fractalType)] ?? `World ${fractalType}`;
+  const regime = activeDf64 ? (fractalType === 1 ? 'TF72' : 'DF64') : 'F32';
+  const fpsDot =
+    values.fps >= 55 || values.fps === 0
+      ? 'bg-emerald-400'
+      : values.fps >= 30
+        ? 'bg-amber-400'
+        : 'bg-rose-400';
+  const frameMs = values.fps > 0 ? (1000 / values.fps).toFixed(1) : '—';
+  const settlePct = Math.round(Math.max(0, Math.min(1, values.settleProgress)) * 100);
+  const physW = viewportSize ? Math.round(viewportSize.width * values.dpr) : null;
+  const physH = viewportSize ? Math.round(viewportSize.height * values.dpr) : null;
+  const spinner = ['|', '/', '-', '\\'][values.renderCount % 4];
 
-  // Spinner characters for the frame counter
-  const spinnerChars = ['|', '/', '-', '\\'];
-  const spinner = spinnerChars[values.renderCount % spinnerChars.length];
+  const renderInput = (f: FieldTuple) => {
+    const [id, label, , valueKey, min, max, step, decimals] = f;
+    const formatted = formatField(f);
+    const val = !isReadOnly && focusedField === id ? (drafts[id] ?? formatted) : formatted;
+    const defVal = defaultMap?.[valueKey];
+    const modified = defVal !== undefined && Math.abs(values[valueKey] - defVal) > (decimals ? 1e-7 : 0.5);
+
+    return (
+      <div key={id}>
+        <label htmlFor={id} className="sr-only">{label}</label>
+        <input
+          id={id}
+          type="number"
+          min={min}
+          max={max}
+          step={step}
+          value={val}
+          readOnly={isReadOnly}
+          data-modified={modified ? 'true' : undefined}
+          onFocus={() => {
+            if (isReadOnly) return;
+            if (skipNextBlurCommitRef.current === id) skipNextBlurCommitRef.current = null;
+            focusedFieldRef.current = id;
+            setFocusedField(id);
+            setDrafts((prev) => ({ ...prev, [id]: formatted }));
+          }}
+          onBlur={(e) => {
+            if (skipNextBlurCommitRef.current === id) {
+              skipNextBlurCommitRef.current = null;
+              clearDraft(id);
+              return;
+            }
+            commitField(f, drafts[id] ?? e.target.value);
+            clearDraft(id);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === 'Escape') {
+              e.preventDefault();
+              if (e.key === 'Enter') commitField(f, e.currentTarget.value);
+              clearDraft(id);
+              skipNextBlurCommitRef.current = id;
+              e.currentTarget.blur();
+            }
+          }}
+          onChange={(e) => {
+            if (isReadOnly) return;
+            setDrafts((prev) => ({ ...prev, [id]: e.target.value }));
+            if (focusedField !== id && focusedFieldRef.current !== id) {
+              commitField(f, e.target.value);
+            }
+          }}
+          className="fd-focus fd-dbg-input"
+        />
+      </div>
+    );
+  };
 
   return (
     <div
       data-testid="debug-panel"
       role="region"
       aria-label="Debug telemetry"
-      className="fd-debug-panel fd-panel-scroll fixed top-[136px] right-4 sm:top-36 sm:left-8 sm:right-auto w-64 max-h-[calc(100dvh-14.5rem)] sm:max-h-[calc(100dvh-10.5rem)] overflow-y-auto bg-black/85 text-white p-3.5 rounded-xl backdrop-blur-2xl z-50 shadow-[0_0_50px_rgba(0,0,0,0.5)] border border-cyan-500/30"
+      {...STOP_HUD_PROPS}
+      className="fd-debug-panel fd-panel-shell fd-surface-panel fd-panel-scroll fixed bottom-0 inset-x-0 sm:inset-x-auto sm:bottom-auto sm:top-20 sm:right-6 sm:w-80 fd-ink z-50"
     >
-      <div className="flex justify-between items-center mb-2">
-        <h2 className="text-sm font-bold flex items-center gap-2 text-cyan-300">
-          <Bug size={14} aria-hidden="true" /> Debug
-        </h2>
-        <div className="flex items-center gap-1">
+      <div aria-hidden="true" className="fd-drag-handle sm:hidden" />
+
+      <div className="fd-panel-head mb-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <Icon name="activity" size={14} className="fd-accent-text" />
+          <h2 className="font-serif text-base font-normal fd-ink truncate">Engine Telemetry</h2>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleResetOverrides}
             disabled={isReadOnly}
             aria-label="Reset performance overrides"
-            title="Reset performance overrides"
-            className="min-w-6 min-h-6 w-8 h-8 flex items-center justify-center rounded hover:bg-white/10 hover:text-cyan-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
+            title="Reset Auto"
+            className="fd-focus fd-close-btn min-h-8 px-2.5 gap-1 text-[11px] font-medium disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            <RotateCcw size={13} aria-hidden="true" />
+            <Icon name="reset" size={11} />
+            <span>Auto</span>
           </button>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close Debug Panel"
-            className="min-w-6 min-h-6 w-8 h-8 flex items-center justify-center rounded hover:bg-white/10 hover:text-cyan-300 cursor-pointer focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
+            className="fd-focus fd-close-btn min-w-6 min-h-6 w-8 h-8"
           >
-            <X size={16} aria-hidden="true" />
+            <Icon name="close" size={14} />
           </button>
         </div>
       </div>
-      <div className="text-xs font-mono space-y-1.5">
-        <p className="text-cyan-300 border-b border-white/15 pb-1 mb-1.5">CORE METRICS</p>
-        <div className="grid grid-cols-2 gap-x-2 gap-y-0.5">
-          <span>Fractal:</span> <span className="text-right">{fractalType}</span>
-          <span>FPS:</span> <span className="text-right">{values.fps} {spinner}</span>
-          <span>DPR:</span> <span className="text-right">{values.dpr.toFixed(2)}x</span>
-          <span>Tiles:</span> <span className="text-right">{values.tiles}x</span>
-          {gpuTierId && (
-            <>
-              <span>Tier:</span> <span className="text-right">{gpuTierId}</span>
-            </>
+
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="flex items-baseline gap-2">
+          <span aria-hidden="true" className={`w-2 h-2 rounded-full ${fpsDot} self-center`} />
+          <span className="font-mono text-2xl font-semibold tabular-nums leading-none">
+            {values.fps}
+          </span>
+          <span className="font-mono text-[11px] uppercase fd-muted">
+            FPS · {frameMs}ms {spinner}
+          </span>
+        </div>
+        <span className="px-2 py-0.5 rounded-xs border text-[10px] font-mono font-semibold fd-accent-pill">
+          {regime}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5 mb-3 font-mono text-[11px]">
+        <div className="fd-metric"><span className="fd-subtle">World</span><span className="truncate">{fractalName}</span></div>
+        <div className="fd-metric"><span className="fd-subtle">DPR</span><span className="tabular-nums">{values.dpr.toFixed(2)}×</span></div>
+        <div className="fd-metric"><span className="fd-subtle">Tiles</span><span className="tabular-nums">{values.tiles}×</span></div>
+        <div className="fd-metric">
+          <span className="fd-subtle">{gpuTierId ? 'Tier' : 'Buffer'}</span>
+          <span className="truncate tabular-nums">{gpuTierId ?? (physW && physH ? `${physW}×${physH}` : '—')}</span>
+        </div>
+      </div>
+
+      {gpuTierId && physW && physH && (
+        <div className="flex justify-between text-[11px] font-mono fd-subtle mb-2">
+          <span>Buffer</span>
+          <span className="tabular-nums fd-muted">{physW} × {physH} px</span>
+        </div>
+      )}
+
+      <div className="mb-3.5">
+        <div className="flex justify-between text-[11px] font-mono mb-1">
+          <span className="fd-muted uppercase tracking-wider">Settle</span>
+          <span className="fd-accent-text tabular-nums">{settlePct}%</span>
+        </div>
+        <div className="h-1 bg-white/12 overflow-hidden">
+          <div className="h-full fd-accent-bg transition-all" style={{ width: `${settlePct}%` }} />
+        </div>
+      </div>
+
+      <div className="pt-3 border-t">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-[10px] font-semibold uppercase tracking-widest fd-muted">
+            Quality Overrides
+          </span>
+          {isReadOnly && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-amber-400/15 border border-amber-400/35 text-[10px] font-medium text-amber-300">
+              <Icon name="lock" size={10} /> Locked
+            </span>
           )}
-          <span>Settle:</span> <span className="text-right">{(values.settleProgress * 100).toFixed(0)}%</span>
         </div>
 
-        <p className="text-cyan-300 border-b border-white/15 pb-1 mt-2.5 mb-1.5">EPSILON (PRECISION)</p>
-        <div className="space-y-1">
-          <div className="flex justify-between items-center">
-            <label htmlFor="dbg-int-eps">Interactive:</label>
-            <input
-              id="dbg-int-eps"
-              type="number"
-              min="0.000001"
-              max="0.1"
-              step="0.0001"
-              value={getFieldValue('dbg-int-eps', values.interactiveEpsilon.toFixed(5))}
-              readOnly={isReadOnly}
-              onFocus={() =>
-                handleFieldFocus('dbg-int-eps', values.interactiveEpsilon.toFixed(5))
-              }
-              onBlur={(e) => handleFloatBlur('dbg-int-eps', 'interactiveEpsilon', e.target.value)}
-              onKeyDown={(e) =>
-                handleKeyCommit(e, 'dbg-int-eps', () =>
-                  commitFloatKnob('dbg-int-eps', 'interactiveEpsilon', e.currentTarget.value),
-                )
-              }
-              onChange={(e) =>
-                handleFloatKnobChange('dbg-int-eps', 'interactiveEpsilon', e.target.value)
-              }
-              className={inputCls('w-20')}
-            />
-          </div>
-          <div className="flex justify-between items-center">
-            <label htmlFor="dbg-set-eps">Settled:</label>
-            <input
-              id="dbg-set-eps"
-              type="number"
-              min="0.000001"
-              max="0.1"
-              step="0.00001"
-              value={getFieldValue('dbg-set-eps', values.settledEpsilon.toFixed(6))}
-              readOnly={isReadOnly}
-              onFocus={() =>
-                handleFieldFocus('dbg-set-eps', values.settledEpsilon.toFixed(6))
-              }
-              onBlur={(e) => handleFloatBlur('dbg-set-eps', 'settledEpsilon', e.target.value)}
-              onKeyDown={(e) =>
-                handleKeyCommit(e, 'dbg-set-eps', () =>
-                  commitFloatKnob('dbg-set-eps', 'settledEpsilon', e.currentTarget.value),
-                )
-              }
-              onChange={(e) =>
-                handleFloatKnobChange('dbg-set-eps', 'settledEpsilon', e.target.value)
-              }
-              className={inputCls('w-20')}
-            />
-          </div>
-        </div>
-
-        <p className="text-cyan-300 border-b border-white/15 pb-1 mt-2.5 mb-1.5">ITERATIONS</p>
-        <div className="space-y-1">
-          <div className="flex justify-between items-center">
-            <label htmlFor="dbg-int-iter">Interactive:</label>
-            <input
-              id="dbg-int-iter"
-              type="number"
-              min="1"
-              max="250"
-              value={getFieldValue('dbg-int-iter', values.interactive.toFixed(0))}
-              readOnly={isReadOnly}
-              onFocus={() =>
-                handleFieldFocus('dbg-int-iter', values.interactive.toFixed(0))
-              }
-              onBlur={(e) =>
-                handleIntBlur(
-                  'dbg-int-iter',
-                  'interactiveIterations',
-                  'interactive',
-                  e.target.value,
-                  250,
-                )
-              }
-              onKeyDown={(e) =>
-                handleKeyCommit(e, 'dbg-int-iter', () =>
-                  commitIntKnob(
-                    'dbg-int-iter',
-                    'interactiveIterations',
-                    'interactive',
-                    e.currentTarget.value,
-                    250,
-                  ),
-                )
-              }
-              onChange={(e) =>
-                handleIntKnobChange(
-                  'dbg-int-iter',
-                  'interactiveIterations',
-                  'interactive',
-                  e.target.value,
-                  250,
-                )
-              }
-              className={inputCls('w-16')}
-            />
-          </div>
-          <div className="flex justify-between items-center">
-            <label htmlFor="dbg-set-iter">Settled:</label>
-            <input
-              id="dbg-set-iter"
-              type="number"
-              min="1"
-              max="250"
-              value={getFieldValue('dbg-set-iter', values.settled.toFixed(0))}
-              readOnly={isReadOnly}
-              onFocus={() =>
-                handleFieldFocus('dbg-set-iter', values.settled.toFixed(0))
-              }
-              onBlur={(e) =>
-                handleIntBlur(
-                  'dbg-set-iter',
-                  'settledIterations',
-                  'settled',
-                  e.target.value,
-                  250,
-                )
-              }
-              onKeyDown={(e) =>
-                handleKeyCommit(e, 'dbg-set-iter', () =>
-                  commitIntKnob(
-                    'dbg-set-iter',
-                    'settledIterations',
-                    'settled',
-                    e.currentTarget.value,
-                    250,
-                  ),
-                )
-              }
-              onChange={(e) =>
-                handleIntKnobChange(
-                  'dbg-set-iter',
-                  'settledIterations',
-                  'settled',
-                  e.target.value,
-                  250,
-                )
-              }
-              className={inputCls('w-16')}
-            />
-          </div>
-        </div>
-
-        <p className="text-cyan-300 border-b border-white/15 pb-1 mt-2.5 mb-1.5">RAYMARCHING</p>
-        <div className="space-y-1">
-          <div className="flex justify-between items-center">
-            <label htmlFor="dbg-int-steps">Int. Steps:</label>
-            <input
-              id="dbg-int-steps"
-              type="number"
-              min="1"
-              max="800"
-              value={getFieldValue('dbg-int-steps', String(values.interactiveSteps))}
-              readOnly={isReadOnly}
-              onFocus={() =>
-                handleFieldFocus('dbg-int-steps', String(values.interactiveSteps))
-              }
-              onBlur={(e) =>
-                handleIntBlur(
-                  'dbg-int-steps',
-                  'interactiveSteps',
-                  'interactiveSteps',
-                  e.target.value,
-                  800,
-                )
-              }
-              onKeyDown={(e) =>
-                handleKeyCommit(e, 'dbg-int-steps', () =>
-                  commitIntKnob(
-                    'dbg-int-steps',
-                    'interactiveSteps',
-                    'interactiveSteps',
-                    e.currentTarget.value,
-                    800,
-                  ),
-                )
-              }
-              onChange={(e) =>
-                handleIntKnobChange(
-                  'dbg-int-steps',
-                  'interactiveSteps',
-                  'interactiveSteps',
-                  e.target.value,
-                  800,
-                )
-              }
-              className={inputCls('w-16')}
-            />
-          </div>
-          <div className="flex justify-between items-center">
-            <label htmlFor="dbg-set-steps">Set. Steps:</label>
-            <input
-              id="dbg-set-steps"
-              type="number"
-              min="1"
-              max="800"
-              value={getFieldValue('dbg-set-steps', String(values.settledSteps))}
-              readOnly={isReadOnly}
-              onFocus={() =>
-                handleFieldFocus('dbg-set-steps', String(values.settledSteps))
-              }
-              onBlur={(e) =>
-                handleIntBlur(
-                  'dbg-set-steps',
-                  'settledSteps',
-                  'settledSteps',
-                  e.target.value,
-                  800,
-                )
-              }
-              onKeyDown={(e) =>
-                handleKeyCommit(e, 'dbg-set-steps', () =>
-                  commitIntKnob(
-                    'dbg-set-steps',
-                    'settledSteps',
-                    'settledSteps',
-                    e.currentTarget.value,
-                    800,
-                  ),
-                )
-              }
-              onChange={(e) =>
-                handleIntKnobChange(
-                  'dbg-set-steps',
-                  'settledSteps',
-                  'settledSteps',
-                  e.target.value,
-                  800,
-                )
-              }
-              className={inputCls('w-16')}
-            />
-          </div>
+        <div className="grid grid-cols-[72px_1fr_1fr] gap-2 items-center text-[11px]">
+          <span />
+          <span className="text-[10px] font-medium uppercase tracking-wider fd-subtle text-right">Interactive</span>
+          <span className="text-[10px] font-medium uppercase tracking-wider fd-subtle text-right">Settled</span>
+          {MATRIX_ROWS.map(([rowLabel, interactive, settled]) => (
+            <div key={rowLabel} className="contents">
+              <span className="fd-muted font-medium">{rowLabel}</span>
+              {renderInput(interactive)}
+              {renderInput(settled)}
+            </div>
+          ))}
         </div>
       </div>
     </div>

@@ -40,6 +40,12 @@ import {
   computeRecenteredPullback,
   computeSurfaceTarget,
   computeOverviewTarget,
+  computeZoomInTarget,
+  computeStrafeStep,
+  computeExitInteriorTarget,
+  computeFitEscapeTarget,
+  getCameraFocalLength,
+  INSPECT_FOCAL_LENGTH,
   type CameraState64,
 } from './cpuFractalDE';
 
@@ -691,6 +697,20 @@ describe('cpuFractalDE', () => {
           bulbCfg.slicer
         )
       ).toBeGreaterThan(0.03 * phaseRes!.cam.focusDist);
+
+      // 3b. With allowPhase=false (Inspect mode), close double-tap strictly dives to surface without crossing wall
+      const inspectOnlyRes = computeDiveTarget(
+        0,
+        nearCrustCam,
+        [0, 0, 1],
+        bulbCfg.parameters,
+        bulbCfg.defaultInteractiveIterations,
+        bulbCfg.slicer,
+        false
+      );
+      expect(inspectOnlyRes).not.toBeNull();
+      expect(inspectOnlyRes!.kind).toBe('dive');
+      expect(inspectOnlyRes!.cam.position[2]).toBeLessThan(-1.05);
 
       // 4. Solid Mandelbox interior behind wall triggers safe exterior standoff or null rather than burying camera in solid rock
       const mboxCfg = FRACTAL_CONFIGS['4'];
@@ -1677,6 +1697,109 @@ describe('cpuFractalDE', () => {
         const ref = evalApolUnshortcutted(pt[0], pt[1], pt[2], sc, tw, sh, it);
         expect(Math.abs(fast - ref)).toBeLessThan(1e-12);
       }
+    });
+
+    it('supports symmetric computeZoomInTarget, computeStrafeStep, computeExitInteriorTarget, and Apollonian computeFitEscapeTarget', () => {
+      const bulbParams = FRACTAL_CONFIGS['0'].parameters;
+      const homeD = getHomeFocusDist(0);
+      const homeCam: CameraState64 = {
+        position: [0, 0, -homeD],
+        focusDist: homeD,
+        rotation: new THREE.Quaternion(),
+      };
+
+      // 1. Symmetric Zoom In steps focusDist deeper while preserving rotation and wall clearance
+      const zoomed = computeZoomInTarget(0, homeCam, bulbParams, 10);
+      expect(zoomed).not.toBeNull();
+      expect(zoomed!.focusDist).toBeLessThan(homeD * 0.5);
+      expect(Math.abs(zoomed!.rotation.dot(homeCam.rotation))).toBeGreaterThan(0.999999);
+      expect(evalClearance64(0, zoomed!.position, zoomed!.focusDist, bulbParams, 10)).toBeGreaterThan(0);
+
+      // Precision floor returns null
+      const minD = getPrecisionMinFocusDist(0, homeCam.position);
+      expect(computeZoomInTarget(0, { ...homeCam, focusDist: minD }, bulbParams, 10)).toBeNull();
+
+      // 2. Lateral strafing translates cleanly along camera right (+1 / -1)
+      const strafeR = computeStrafeStep(0, homeCam, 1, 0.18, bulbParams, 10);
+      const strafeL = computeStrafeStep(0, homeCam, -1, 0.18, bulbParams, 10);
+      expect(strafeR).not.toBeNull();
+      expect(strafeL).not.toBeNull();
+      expect(strafeR!.cam.position[0]).toBeGreaterThan(homeCam.position[0]);
+      expect(strafeL!.cam.position[0]).toBeLessThan(homeCam.position[0]);
+
+      // 3. computeExitInteriorTarget pulls cleanly outside finite hollow interior preserving angle
+      const rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.25, -0.35, 0)).normalize();
+      const insideCam: CameraState64 = { position: [0, 0, -0.45], focusDist: 0.35, rotation: rot };
+      const exited = computeExitInteriorTarget(0, insideCam, bulbParams, 10);
+      expect(exited).not.toBeNull();
+      expect(exited!.restoreSlicer).toBeUndefined();
+      expect(Math.abs(exited!.cam.rotation.dot(rot))).toBeGreaterThan(0.999999);
+      expect(resolveOrbitSession(0, exited!.cam, bulbParams, 10).isInside).toBe(false);
+
+      // 4. computeFitEscapeTarget is strictly pure-camera across all fractals (never returns restoreSlicer)
+      expect(computeFitEscapeTarget(0, homeCam, bulbParams, 10)).toBeNull();
+      const apolParams = FRACTAL_CONFIGS['5'].parameters;
+      const apolLatticeCam: CameraState64 = {
+        position: [0.35, -0.25, 0.45],
+        focusDist: 0.4,
+        rotation: new THREE.Quaternion(),
+      };
+      const apolUnsliced = { enabled: false, axis: 2, offset: 0 };
+      const apolEscaped = computeFitEscapeTarget(5, apolLatticeCam, apolParams, 12, apolUnsliced);
+      expect(apolEscaped).not.toBeNull();
+      expect(apolEscaped!.restoreSlicer).toBeUndefined();
+      expect(apolEscaped!.cam.focusDist).toBeCloseTo(getHomeFocusDist(5), 6);
+      expect(
+        evalClearance64(5, apolEscaped!.cam.position, apolEscaped!.cam.focusDist, apolParams, 12, apolUnsliced),
+      ).toBeGreaterThan(0);
+
+      // 5. Camera-aligned View Peel (`axis === 3`) slices front layers at any scale and glides cleanly via computeFlyStep
+      const viewPeel = { enabled: true, axis: 3, offset: 0 };
+      const unslicedHit = probeRay64(0, homeCam.position, [0, 0, 1], homeCam.focusDist, bulbParams, 10);
+      const peeledHit = probeRay64(0, homeCam.position, [0, 0, 1], homeCam.focusDist, bulbParams, 10, viewPeel);
+      expect(unslicedHit.hit).toBe(true);
+      expect(peeledHit.hit).toBe(true);
+      expect(peeledHit.dist).toBeGreaterThan(unslicedHit.dist + 0.5);
+      expect(peeledHit.dist).toBeCloseTo(homeCam.focusDist, 1);
+
+      const flyPeel = computeFlyStep(0, homeCam, 1, 0.24, bulbParams, 10, viewPeel);
+      expect(flyPeel).not.toBeNull();
+      expect(flyPeel!.cam.position[2]).toBeGreaterThan(homeCam.position[2]);
+
+      // 6. World-sliced computeFlyStep on Apollonian advances into open chambers without disabling slicer
+      const apolSlicedCfg = FRACTAL_CONFIGS['5'].slicer;
+      const apolHomeD = getHomeFocusDist(5);
+      const apolHomeRot = new THREE.Quaternion().setFromEuler(FRACTAL_CONFIGS['5'].rotation).normalize();
+      const apolFwd = getCameraBasis(apolHomeRot).forward;
+      const apolHomeCam: CameraState64 = {
+        position: [-apolFwd.x * apolHomeD, -apolFwd.y * apolHomeD, -apolFwd.z * apolHomeD],
+        focusDist: apolHomeD,
+        rotation: apolHomeRot,
+      };
+      const apolFly = computeFlyStep(5, apolHomeCam, 1, 0.24, apolParams, 12, apolSlicedCfg);
+      expect(apolFly).not.toBeNull();
+      expect(
+        evalClearance64(5, apolFly!.cam.position, apolFly!.cam.focusDist, apolParams, 12, apolSlicedCfg),
+      ).toBeGreaterThan(0);
+
+      // 7. Wide-angle Fly lens focal lengths and open-space cruise speed ramp
+      expect(getCameraFocalLength('inspect', 1440, 900)).toBe(INSPECT_FOCAL_LENGTH);
+      expect(getCameraFocalLength('inspect', 390, 844)).toBe(INSPECT_FOCAL_LENGTH);
+      expect(getCameraFocalLength('fly', 1440, 900)).toBeCloseTo(0.9, 6);
+      expect(getCameraFocalLength('fly', 390, 844)).toBeCloseTo(0.7, 6);
+      expect(getCameraFocalLength('fly', 768, 1024)).toBeGreaterThan(0.7);
+      expect(getCameraFocalLength('fly', 768, 1024)).toBeLessThan(0.9);
+
+      // Flying forward out of deep microscopic focusDist into wide open space smoothly accelerates focusDist
+      const deepOpenCam: CameraState64 = {
+        position: [0, 0, -2.5],
+        focusDist: 0.02,
+        rotation: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI * 0.5),
+      };
+      const cruiseStep = computeFlyStep(0, deepOpenCam, 1, 0.25, bulbParams, 10);
+      expect(cruiseStep).not.toBeNull();
+      expect(cruiseStep!.cam.focusDist).toBeGreaterThan(deepOpenCam.focusDist);
+      expect(cruiseStep!.cam.focusDist).toBeLessThanOrEqual(getHomeFocusDist(0));
     });
   });
 });

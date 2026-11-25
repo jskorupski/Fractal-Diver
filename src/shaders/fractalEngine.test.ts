@@ -1938,6 +1938,36 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         1.0, 0.0, 2, vec4(0, 1.0, 0.0, 0.0), vec3(0.78, 0.7, 0.64), vec3(0.98, 0.6, 0.35)
       );
       expect(Math.abs(sliceDualPx.x - sliceDf64Px.x)).toBeLessThan(1e-5);
+
+      // 5. Camera-aligned View Peel (`slicerAxis == 3`) renders crisp cross-section identically across f32, df64, and dual regimes
+      const oBulb = splitOrigin3([0, 0, -5.0 / 1.2], vec3f);
+      const peelF32Px = runF32(
+        vec2f(0.5, 0.5), vec2f(800, 600), 0,
+        oBulb.hi, oBulb.lo, oBulb.sub,
+        1 / 1.2, Math.log2(1.2), idMatF, 0.0, 0, vec2f(0, 0), 0, 0.0, 0,
+        8, 10, 1.0, 120, 400, 0.0005, 0.0001,
+        1.0, 0.0, 3, vec4f(0, 8.0, 0.0, 0.0), vec3f(0.8, 0.63, 0.49), vec3f(0.7, 0.45, 0.16)
+      );
+      expect(Number.isFinite(peelF32Px.x)).toBe(true);
+      expect(peelF32Px.x + peelF32Px.y + peelF32Px.z).toBeGreaterThan(0.05);
+
+      const peelDf64Px = runDf64(
+        vec2d(0.5, 0.5), vec2d(800, 600), 5,
+        oApDeep.hi, oApDeep.lo, oApDeep.sub,
+        1 / zoomDeep, Math.log2(zoomDeep), idMatD, 0.0, 1, vec2d(0, 0), 0, 0.0, 0,
+        8, 14, 1.0, 96, 160, 0.0005, 0.0003,
+        1.0, 0.0, 3, vec4d(0, 1.0, 0.0, 0.0), vec3d(0.78, 0.7, 0.64), vec3d(0.98, 0.6, 0.35)
+      );
+      const peelDualPx = runFull(
+        vec2(0.5, 0.5), vec2(800, 600), 5,
+        vec3(...oApDeep.hi), vec3(...oApDeep.lo), vec3(...oApDeep.sub),
+        1 / zoomDeep, Math.log2(zoomDeep), idMat, 0.0, 1, vec2(0, 0), 0, 0.0, 0,
+        8, 14, 1.0, 96, 160, 0.0005, 0.0003,
+        1.0, 0.0, 3, vec4(0, 1.0, 0.0, 0.0), vec3(0.78, 0.7, 0.64), vec3(0.98, 0.6, 0.35)
+      );
+      expect(Number.isFinite(peelDf64Px.x)).toBe(true);
+      expect(peelDf64Px.x + peelDf64Px.y + peelDf64Px.z).toBeGreaterThan(0.05);
+      expect(Math.abs(peelDualPx.x - peelDf64Px.x)).toBeLessThan(1e-5);
     });
   });
 });

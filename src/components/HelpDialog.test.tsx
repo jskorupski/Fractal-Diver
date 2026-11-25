@@ -36,7 +36,13 @@ describe('HelpDialog', () => {
 
     const closeBtn = screen.getByRole('button', { name: /Close navigation guide/i });
     expect(document.activeElement).toBe(closeBtn);
-    expect(screen.getByText(/Bottom toolbar Camera icon/i)).toBeInTheDocument();
+    expect(screen.getByText(/Share & 4K Export/i)).toBeInTheDocument();
+
+    // Switching to Touch mode reveals touch gesture bindings
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Touch$/i }));
+    });
+    expect(screen.getByText(/2-finger pinch/i)).toBeInTheDocument();
 
     // Header stays sticky and scroll container is not stripped of scrollbars
     const dialog = screen.getByTestId('help-dialog') as HTMLDialogElement;

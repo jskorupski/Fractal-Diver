@@ -71,10 +71,42 @@ export function pwaAutoVersionPlugin(distDirOverride?: string): Plugin {
   };
 }
 
+const WGSL_PRIVATE_SYMS = [
+  'scaleFactor', 'iterFloat', 'orbitTrap', 'scaleLog2', 'derivative', 'coneWorld', 'dfBarrier',
+  'totalDist', 'POW2_NEG60', 'derivLog2', 'safeScale', 'safePower', 'prevScaleLog2', 'fractalType',
+  'effectiveSettle', 'zoomScale', 'coneRatio', 'prevScale', 'dfTwoProd', 'dfTwoSum', 'dfQuickTwoSum',
+  'dfFloorFrac', 'df3DotSelf', 'df3FromVec3', 'df3ToVec3', 'tfQuickTwoSum', 'tfTwoSum', 'tfTwoProd',
+  'getItersPerOctave', 'getColorPalette', 'f32ComplexPowInt',
+  'getMandelbulbF32', 'getMengerSpongeF32', 'getJuliaF32', 'getSierpinskiF32', 'getMandelboxF32', 'getApollonianF32',
+  'getMandelbulbDf64', 'getMengerSpongeDf64', 'getMengerSpongeTf', 'getJuliaDf64', 'getSierpinskiDf64', 'getMandelboxDf64', 'getApollonianDf64',
+  'rayDirection', 'signedDist', 'prevSigned', 'hasValidLastDist', 'lastValidDist', 'relaxCooldown', 'wasOverRelaxed', 'minHitDist', 'stepCount',
+  'log2Zoom', 'hasBlend', 'trapCurr', 'trapPrev', 'dfAddF32', 'dfMulF32', 'scaleBias', 'effectiveEpsilon', 'deltaFrac', 'interactiveDfSteps',
+  'clampedSettle', 'hitNormalConeWorld', 'mandelbulbFinalDist', 'df64MinConeWorld', 'settledDfSteps', 'hitDeltaFrac', 'originSub', 'derivBias',
+  'zeroGuard', 'dfBarrier3', 'originHi', 'originLo', 'slicerEnabled', 'precisionMode', 'derivWorld', 'slicerOffset', 'slicerAxis',
+  'normalEpsFrac', 'prevTrap', 'tfMengerFoldCoord', 'juliaFinalDist', 'hitIterFloat', 'evalDelta', 'safeMorph', 'clampedIter', 'axisCoord',
+  'hitOrbitTrap', 'thetaPow', 'prevStepRadius', 'prevStepLength', 'kEscape', 'basePhase', 'stepWeight', 'prevDist', 'stepIdx',
+  'startPlaneFrac', 'origAxisFrac', 'coneOctaves', 'hitNormal', 'camForward', 'peelDepthWorld', 'peelWorld',
+  'maxIterCap', 'interactiveTargetSteps', 'fixedRadius', 'dfComplexPowInt', 'epsFloorFrac', 'pixelScale', 'escapeDist',
+  'hitAoConeWorld', 'dfQuickTwoSum3', 'prevFolds', 'prevCount', 'stepsDone', 'cellShift', 'settledTargetSteps',
+  'aoDistScale', 'activeOmega', 'apexStretch', 'lastOrbitTrap', 'lastIterFloat', 'threshold', 'df3Length',
+  'minRadius', 'f32FloorFrac', 'hitConeWorld', 'unitNormal',
+  'dfMul', 'dfAdd', 'dfTwoSqr', 'dfSinCos', 'dfSub', 'dfSubF32', 'dfBoxFold1', 'dfSqr', 'dfTwoSum3',
+  'df64FloorFrac', 'df3MulDf', 'tfAddF32', 'df3MulF32', 'dfSplit', 'dfSqrt', 'dfFract', 'df3Add',
+  'dfInvSqrt', 'dfAtan2', 'tfMulF32', 'focalLength',
+  'blendW', 'params', 'radius', 'resolution', 'evalCone', 'hasTwist', 'r2Approx', 'prevZy', 'hasPrev',
+  'maxSteps', 'lastDist', 'absMorph', 'phiPow', 'coneFade', 'phaseShift', 'canPeriod2', 'planeWorld',
+  'fixOverMin', 'mainLightDir', 'diffSC', 'ambientOcclusion', 'fixR2Raw', 'hitGeomInit', 'tPlane',
+  'rawNormal', 'rawDist', 'invRho', 'safeMinR2', 'didIter', 'maxFolded', 'kConeMbox', 'itersPerOctave',
+  'pixelFootprint', 'normalEpsWorld', 'lastSigned', 'dirAxis', 'hitSign', 'loopIter',
+] as const;
+const WGSL_SYM_MAP = new Map<string, string>(WGSL_PRIVATE_SYMS.map((s, i) => [s, `w${i.toString(36)}`]));
+const WGSL_SYM_RE = new RegExp(`(?<![.\\w$])(?:${WGSL_PRIVATE_SYMS.join('|')})(?![\\w$])`, 'g');
+
 /**
  * Compacts static WGSL template string segments in `src/shaders/fractalEngine.ts` during
- * production builds by trimming horizontal/line whitespace and full-line `//` comments while
- * preserving template interpolation boundaries and keeping all non-template TS syntax untouched.
+ * production builds by trimming horizontal/line whitespace, full-line `//` comments, and
+ * private internal WGSL helper/local names while preserving entry points, uniforms, and
+ * template interpolation boundaries untouched.
  */
 export function wgslCompactPlugin(): Plugin {
   return {
@@ -102,7 +134,8 @@ export function wgslCompactPlugin(): Plugin {
             .replace(/(?<=[0-9)\]]) *([+\-]) *(?=[a-zA-Z0-9_(])/g, '$1')
             .replace(/ ([+\-]) /g, '$1')
             .replace(/\bvec([234])<f32>/g, 'vec$1f')
-            .replace(/\bmat3x3<f32>/g, 'mat3x3f');
+            .replace(/\bmat3x3<f32>/g, 'mat3x3f')
+            .replace(WGSL_SYM_RE, (m) => WGSL_SYM_MAP.get(m) ?? m);
           if (!cleaned) return hadLead || hadTrail ? ' ' : '';
           return `${hadLead ? ' ' : ''}${cleaned}${hadTrail ? ' ' : ''}`;
         });

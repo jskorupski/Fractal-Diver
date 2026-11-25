@@ -32,7 +32,7 @@ describe('App Component', () => {
   });
   it('renders the application title', () => {
     render(<App />);
-    expect(screen.getByText(/Fractal Diver/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: /Fractal Diver/i })).toBeInTheDocument();
   });
 
   it('renders the fractal selection dropdown', () => {
@@ -42,24 +42,24 @@ describe('App Component', () => {
 
   it('renders the parameters toggle button', () => {
     render(<App />);
-    expect(screen.getByRole('button', { name: /settings/i })).toBeInTheDocument();
+    expect(screen.getByTestId('sculpt-toggle')).toBeInTheDocument();
   });
 
   it('toggles the parameters panel', () => {
     render(<App />);
-    const toggleButton = screen.getByRole('button', { name: /settings/i });
+    const toggleButton = screen.getByTestId('sculpt-toggle');
     
     fireEvent.click(toggleButton);
-    expect(screen.getByText(/Fractal Parameters/i)).toBeInTheDocument();
+    expect(screen.getByTestId('parameters-panel')).toBeInTheDocument();
   });
 
-  it('resets the view when the reset button is clicked', () => {
+  it('resets the view when the reset button is clicked from the overflow menu', () => {
     render(<App />);
-    const resetButton = screen.getByRole('button', { name: /reset/i });
+    fireEvent.click(screen.getByTestId('more-menu-button'));
+    const resetButton = screen.getByRole('button', { name: /reset view/i });
     
-    // We can't easily check the internal state of App, but we can verify the button exists and is clickable
     fireEvent.click(resetButton);
-    expect(resetButton).toBeInTheDocument();
+    expect(screen.queryByTestId('overflow-menu')).not.toBeInTheDocument();
   });
 
   it('toggles the slicer when the slicer toggle is clicked', () => {
@@ -67,33 +67,65 @@ describe('App Component', () => {
     const slicerToggle = screen.getByTestId('slicer-toggle');
     
     fireEvent.click(slicerToggle);
-    // When slicer is enabled, "Slicer Controls" should appear if expanded
-    expect(screen.getByText(/Slicer Controls/i)).toBeInTheDocument();
+    const panel = screen.getByTestId('slicer-panel');
+    expect(panel).toBeInTheDocument();
+    expect(panel.textContent).toContain('Cross-Section');
+  });
+
+  it('supports unified world/panel/clean-view hotkeys (1-6, X, P, H, Shift+R, Escape)', async () => {
+    render(<App />);
+    const bridge = window.__FRACTAL_DIVER_DEBUG__!;
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '3' });
+    });
+    expect(bridge.getState().fractalType).toBe(2);
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'x' });
+    });
+    expect(screen.getByTestId('slicer-panel')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'p' });
+    });
+    expect(screen.queryByTestId('slicer-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('parameters-panel')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'h' });
+    });
+    expect(screen.getByTestId('restore-ui-btn')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    expect(screen.queryByTestId('restore-ui-btn')).not.toBeInTheDocument();
   });
 
   it('changes the fractal when a new one is selected', async () => {
     render(<App />);
     const selectTrigger = screen.getByRole('combobox');
     
-    // Click the trigger to open the menu
+    // Click the trigger to open the gallery
     await act(async () => {
       fireEvent.click(selectTrigger);
     });
     
     // Find and click "Menger Sponge" (fractal type 1)
-    const mengerSpongeOption = screen.getByText(/Menger Sponge/i);
+    const mengerSpongeOption = screen.getByRole('option', { name: /Menger Sponge/i });
     await act(async () => {
       fireEvent.click(mengerSpongeOption);
     });
     
     // Check if the trigger now shows "Menger Sponge"
-    expect(screen.getByText(/Menger Sponge/i)).toBeInTheDocument();
+    expect(selectTrigger.textContent).toContain('Menger Sponge');
   });
 
   it('updates parameters when a slider is moved', () => {
     render(<App />);
-    // Open settings panel
-    fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+    // Open sculpt panel
+    fireEvent.click(screen.getByTestId('sculpt-toggle'));
     
     // Find the param1 slider (Power for Mandelbulb)
     const paramSlider = screen.getByLabelText(/Power/i);
@@ -107,8 +139,8 @@ describe('App Component', () => {
 
   it('updates opacity when a parameter or canvas interaction is active', () => {
     render(<App />);
-    // Open settings panel
-    fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+    // Open sculpt panel
+    fireEvent.click(screen.getByTestId('sculpt-toggle'));
 
     const paramSlider = screen.getByLabelText(/Power/i);
     const settingsPanel = screen.getByTestId('parameters-panel');
@@ -132,10 +164,10 @@ describe('App Component', () => {
     expect(topRight).toHaveClass('opacity-100');
     expect(scaleReadout).toHaveClass('opacity-100');
 
-    // Canvas drag fades UI controls & top-right to 0 while gently ghosting scale-readout to 30%
+    // Canvas drag fades top-right and disables overlay pointer events while gently ghosting scale-readout to 30%
     const canvas = screen.getByTestId('fractal-canvas');
     fireEvent.mouseDown(canvas, { button: 0, clientX: 400, clientY: 300 });
-    expect(screen.getByTestId('ui-controls-overlay')).toHaveClass('opacity-0');
+    expect(screen.getByTestId('ui-controls-overlay')).toHaveClass('pointer-events-none');
     expect(topRight).toHaveClass('opacity-0');
     expect(scaleReadout).toHaveClass('opacity-30');
     fireEvent.mouseUp(canvas);
@@ -146,8 +178,8 @@ describe('App Component', () => {
 
   it('verifies default fractal parameters are rendered', () => {
     render(<App />);
-    // Open settings panel
-    fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+    // Open sculpt panel
+    fireEvent.click(screen.getByTestId('sculpt-toggle'));
     
     // Mandelbulb is default, power should be 8.00
     expect(screen.getByText('8.00')).toBeInTheDocument();
@@ -168,7 +200,7 @@ describe('App Component', () => {
     expect(screen.getByRole('heading', { name: /Navigation Guide/i })).toBeInTheDocument();
     expect(screen.getByText(/Orbit \/ Rotate/i)).toBeInTheDocument();
     expect(screen.getByText(/Barrel Roll/i)).toBeInTheDocument();
-    expect(screen.getByText(/Look in Place/i)).toBeInTheDocument();
+    expect(screen.getByText(/Toggle Fly Mode/i)).toBeInTheDocument();
 
     // Camera hotkeys ('w', 'q') are suppressed while the modal Help dialog is open
     const bridge = window.__FRACTAL_DIVER_DEBUG__!;
@@ -236,7 +268,8 @@ describe('App Component', () => {
     fireEvent.touchEnd(canvas);
     
     // Reset view to ensure we start from default state
-    const resetButton = screen.getByRole('button', { name: /Reset/i });
+    fireEvent.click(screen.getByTestId('more-menu-button'));
+    const resetButton = screen.getByRole('button', { name: /Reset View/i });
     await act(async () => {
       fireEvent.click(resetButton);
     });
@@ -553,7 +586,7 @@ describe('App Component', () => {
     fireEvent.click(screen.getByTestId('slicer-toggle'));
     expect(screen.getByRole('slider', { name: /Slicer Offset/i })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('Slicer Controls'));
+    fireEvent.click(screen.getByTestId('slicer-toggle'));
     expect(screen.queryByRole('slider', { name: /Slicer Offset/i })).not.toBeInTheDocument();
   });
 
@@ -663,9 +696,12 @@ describe('App Component', () => {
     latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     expect(latestProps.isSettledQualityLocked).toBe(true);
 
-    // Clicking Reset View also enters smooth interactive transition mode cleanly
+    // Clicking Reset View from overflow menu also enters smooth interactive transition mode cleanly
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /reset/i }));
+      fireEvent.click(screen.getByTestId('more-menu-button'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /reset view/i }));
     });
     latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     expect(latestProps.isInteracting).toBe(true);
@@ -809,11 +845,15 @@ describe('App Component', () => {
 
     const surfaceOneBtn = screen.getByTestId('surface-one-btn');
     const surfaceOverviewBtn = screen.getByTestId('surface-overview-btn');
+    const zoomInBtn = screen.getByTestId('zoom-in-btn');
+    expect(zoomInBtn).not.toBeDisabled();
     expect(surfaceOneBtn).not.toBeDisabled();
     expect(surfaceOverviewBtn).toBeDisabled();
 
-    const stepBackBtn = screen.getByRole('button', { name: /step back/i });
-    expect(stepBackBtn).toHaveAttribute('aria-disabled', 'true');
+    const undoBtn = screen.getByTestId('undo-btn');
+    const redoBtn = screen.getByTestId('redo-btn');
+    expect(undoBtn).toHaveAttribute('aria-disabled', 'true');
+    expect(redoBtn).toHaveAttribute('aria-disabled', 'true');
 
     // Double-click center of canvas dives deeper into Mandelbulb and pushes prior view to history
     const canvas = screen.getByTestId('fractal-canvas');
@@ -821,7 +861,7 @@ describe('App Component', () => {
       fireEvent.doubleClick(canvas, { button: 0, clientX: 640, clientY: 360 });
     });
 
-    expect(stepBackBtn).toHaveAttribute('aria-disabled', 'false');
+    expect(undoBtn).toHaveAttribute('aria-disabled', 'false');
     const zoomedProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     expect(zoomedProps.zoom).toBeGreaterThan(2.5);
     expect(screen.getByTestId('scale-readout').textContent).not.toContain('1.2×');
@@ -840,7 +880,7 @@ describe('App Component', () => {
 
     // Backspace inside an input (Parameter/Debug input) must NOT step back
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByTestId('sculpt-toggle'));
     });
     const slider = screen.getByLabelText(/Scale/i);
     await act(async () => {
@@ -850,13 +890,30 @@ describe('App Component', () => {
       mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].fractalType
     ).toBe(1);
 
-    // Clicking Step Back pops back across fractals onto zoomed Mandelbulb (not old Menger!)
+    // Clicking Undo pops back across fractals onto zoomed Mandelbulb and enables Redo
     await act(async () => {
-      fireEvent.click(stepBackBtn);
+      fireEvent.click(undoBtn);
     });
     const afterCrossBack = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     expect(afterCrossBack.fractalType).toBe(0);
     expect(afterCrossBack.zoom).toBeCloseTo(zoomedProps.zoom, 5);
+    expect(redoBtn).toHaveAttribute('aria-disabled', 'false');
+
+    // Redo via Cmd+Shift+Z restores Menger Sponge; Cmd+Z steps back again
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'z', metaKey: true, shiftKey: true });
+    });
+    expect(
+      mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].fractalType
+    ).toBe(1);
+    expect(redoBtn).toHaveAttribute('aria-disabled', 'true');
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'z', metaKey: true });
+    });
+    expect(
+      mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].fractalType
+    ).toBe(0);
 
     // Window Backspace returns all the way back to initial 1.2x Mandelbulb
     await act(async () => {
@@ -864,7 +921,16 @@ describe('App Component', () => {
     });
     const afterKeyBack = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     expect(afterKeyBack.zoom).toBeCloseTo(1.2, 6);
-    expect(stepBackBtn).toHaveAttribute('aria-disabled', 'true');
+    expect(undoBtn).toHaveAttribute('aria-disabled', 'true');
+    expect(redoBtn).toHaveAttribute('aria-disabled', 'false');
+
+    // Symmetric '+' zooms in cleanly and clears the forward Redo branch
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '+', shiftKey: true });
+    });
+    const afterZoomIn = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(afterZoomIn.zoom).toBeGreaterThan(2.0);
+    expect(redoBtn).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('boots synchronously from #v= URL hash with non-default params, handles Share affordance (desktop, mobile native share, standalone PWA, clipboard failure), and handles hashchange', async () => {
@@ -945,7 +1011,7 @@ describe('App Component', () => {
       expect(initialProps.slicerAxis).toBe(1);
       expect(initialProps.slicerOffset).toBe(-0.25);
       const scaleReadout = screen.getByTestId('scale-readout');
-      expect(scaleReadout.textContent).toContain('1.0 × 10');
+      expect(scaleReadout.textContent).toContain('1.0×10');
       expect(scaleReadout.querySelector('sup')?.textContent).toBe('7');
 
       // Browser desktop share strips ?utm_source=test, copies clean link, and shows visible opacity bubble
@@ -999,12 +1065,9 @@ describe('App Component', () => {
           param3: 0.31,
         }),
       );
-      expect(screen.getByRole('button', { name: /step back/i })).toHaveAttribute(
-        'aria-disabled',
-        'false',
-      );
+      expect(screen.getByTestId('undo-btn')).toHaveAttribute('aria-disabled', 'false');
 
-      // Booting directly into Mandelbulb hollow interior via #v= immediately displays 'Inside' badge
+      // Booting directly into Mandelbulb hollow interior via #v= immediately displays Inside caption in header
       unmount();
       const insideHash = encodeViewHash(0, {
         position: [0, 0, -0.5],
@@ -1015,7 +1078,7 @@ describe('App Component', () => {
       });
       window.history.replaceState(null, '', `/${insideHash}`);
       const secondMount = render(<App />);
-      expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
+      expect(screen.getByRole('banner').textContent).toContain('Inside');
 
       // Standalone PWA mode copies share URL without mutating window.location.hash
       window.history.replaceState(null, '', '/');
@@ -1171,7 +1234,7 @@ describe('App Component', () => {
     });
     expect(bridge.getState().fractalType).toBe(0);
 
-    // Move camera inside Mandelbulb hollow cavity via debugBridge + mouse orbit -> 'Inside' badge shows
+    // Move camera inside Mandelbulb hollow cavity via debugBridge + mouse orbit -> header caption shows Inside
     await act(async () => {
       bridge.setView({ position: [0, 0, -0.5], focusDist: 1.0 });
     });
@@ -1185,13 +1248,13 @@ describe('App Component', () => {
     await act(async () => {
       fireEvent.mouseUp(canvas);
     });
-    expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
+    expect(screen.getByRole('banner').textContent).toContain('Inside');
 
-    // Moving back outside via debugBridge.setView syncs Interior indicator directly without dragging
+    // Moving back outside via debugBridge.setView clears Inside caption directly without dragging
     await act(async () => {
       bridge.setView({ position: [0, 0, -5], focusDist: 5 });
     });
-    expect(screen.getByTestId('scale-readout').textContent).not.toContain('Inside');
+    expect(screen.getByRole('banner').textContent).not.toContain('Inside');
 
     // SlicerPanel data-testid, slider drag dimming + chrome dissolve, and window blur drag cleanup
     fireEvent.click(screen.getByTestId('slicer-toggle'));
@@ -1219,8 +1282,12 @@ describe('App Component', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('option', { name: /^Mandelbulb$/i }));
     });
-    expect(screen.getByTestId('slicer-toggle')).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByTestId('slicer-panel')).toBeInTheDocument();
+    expect(bridge.getState().view?.slicer.enabled).toBe(true);
+    expect(screen.getByTestId('slicer-toggle')).toHaveAttribute(
+      'aria-label',
+      'Cross-Section Slicer (active)',
+    );
+    expect(screen.queryByTestId('slicer-panel')).not.toBeInTheDocument();
 
     // Compact Surface controls (↑ / ⇈) and -, [, 0 shortcuts preserve angle & recenter cleanly
     const halfAngle = 0.35;
@@ -1232,14 +1299,14 @@ describe('App Component', () => {
         rotation: [0, Math.sin(halfAngle), 0, Math.cos(halfAngle)],
       });
     });
-    const ovBtn = screen.getByRole('button', { name: 'Zoom out to overview' });
+    const ovBtn = screen.getByRole('button', { name: 'Fit view' });
     const oneBtn = screen.getByRole('button', { name: 'Zoom out one level' });
     expect(ovBtn).toHaveAttribute('data-testid', 'surface-overview-btn');
     expect(oneBtn).toHaveAttribute('data-testid', 'surface-one-btn');
     expect(oneBtn.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     expect(ovBtn.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
-    expect(oneBtn.className).toContain('min-w-11 min-h-11 sm:min-w-9 sm:min-h-9');
-    expect(ovBtn.className).toContain('min-w-11 min-h-11 sm:min-w-9 sm:min-h-9');
+    expect(oneBtn.className).toContain('fd-rail-btn');
+    expect(ovBtn.className).toContain('fd-rail-btn');
     expect(ovBtn).not.toBeDisabled();
     expect(oneBtn).not.toBeDisabled();
 
@@ -1270,7 +1337,7 @@ describe('App Component', () => {
 
     // Pressing '0' surfaces back to home overview (while typing in inputs ignores hotkeys)
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Settings/i }));
+      fireEvent.click(screen.getByTestId('sculpt-toggle'));
     });
     const sliderAfterOv = screen.getByRole('slider', { name: /Power/i });
     await act(async () => {
@@ -1283,7 +1350,7 @@ describe('App Component', () => {
     expect(bridge.getState().view!.focusDist).toBeCloseTo(5.0 / 1.2, 4);
   });
 
-  it('supports one-tap Step Inside, Slicer-as-Doorway, I & Shift+Double-Click interior entry, and W/S free-flight shortcuts', async () => {
+  it('supports continuous Fly button, orthogonal Slicer/View Peel, pure-camera Fit across Apollonian, and WASD free-flight shortcuts', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
       () =>
         ({
@@ -1303,53 +1370,122 @@ describe('App Component', () => {
     const bridge = window.__FRACTAL_DIVER_DEBUG__!;
     const canvas = screen.getByTestId('fractal-canvas');
 
-    const insideBtn = screen.getByTestId('step-inside-btn');
-    expect(insideBtn).toHaveAttribute('aria-label', 'Step inside fractal');
-    expect(insideBtn.className).toContain('min-w-11 min-h-11 sm:min-w-9 sm:min-h-9');
-    expect(insideBtn.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    // 0. Default Inspect mode shows calm +/− zoom buttons and muted Fly mode toggle
+    const flyModeBtn = screen.getByTestId('fly-mode-btn');
+    expect(flyModeBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(flyModeBtn.className).not.toContain('fd-rail-cta');
+    expect(screen.getByTestId('zoom-in-btn')).toBeInTheDocument();
+    expect(screen.queryByTestId('fly-forward-btn')).not.toBeInTheDocument();
 
-    // 1. Clicking Step Inside enters hollow Mandelbulb cavity, lights Inside badge, updates label & Step Back
+    // Toggling Fly mode activates brass mode toggle, header Fly badge, 360° stationary look drag, and Fwd/Back thrusters
     await act(async () => {
-      fireEvent.click(insideBtn);
+      fireEvent.click(flyModeBtn);
     });
-    expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
-    expect(insideBtn).toHaveAttribute('aria-label', 'Step to next chamber');
-    const reticle = screen.getByTestId('anchor-reticle');
-    expect(reticle.style.borderStyle).toBe('dashed');
-    expect(screen.getByRole('button', { name: /step back/i })).toHaveAttribute(
-      'aria-disabled',
-      'false',
-    );
+    expect(flyModeBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(flyModeBtn.className).toContain('fd-rail-cta');
+    expect(screen.getByRole('banner').textContent).toContain('Fly');
+    expect(screen.queryByTestId('zoom-in-btn')).not.toBeInTheDocument();
 
-    // Step Back pops back outside
+    const flyBtn = screen.getByTestId('fly-forward-btn');
+    const flyBackBtn = screen.getByTestId('fly-back-btn');
+    expect(flyBtn).toHaveAttribute('aria-label', 'Fly forward');
+    expect(flyBackBtn).toHaveAttribute('aria-label', 'Fly backward');
+    expect(flyBtn.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+
+    // Dragging canvas in Fly mode performs stationary 360° look (scene tracks finger/cursor 1:1: +dx -> yaw left, +dy -> pitch up)
+    const lookPosBefore = [...bridge.getState().view!.position];
+    await act(async () => {
+      fireEvent.mouseDown(canvas, { button: 0, clientX: 640, clientY: 360 });
+    });
+    await act(async () => {
+      fireEvent.mouseMove(canvas, { buttons: 1, clientX: 740, clientY: 420 });
+    });
+    await act(async () => {
+      fireEvent.mouseUp(canvas);
+    });
+    expect(bridge.getState().view!.position[0]).toBeCloseTo(lookPosBefore[0], 5);
+    expect(bridge.getState().view!.position[2]).toBeCloseTo(lookPosBefore[2], 5);
+    const [rx, ry, rz, rw] = bridge.getState().view!.rotation;
+    const lookFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(new THREE.Quaternion(rx, ry, rz, rw));
+    expect(lookFwd.x).toBeLessThan(-0.02);
+    expect(lookFwd.y).toBeGreaterThan(0.01);
+    await act(async () => {
+      bridge.resetView(0);
+    });
+
+    // 1. Clicking Fly forward & back translates camera smoothly along view, records Undo, and never mutates Slicer
+    const initZ = bridge.getState().view!.position[2];
+    await act(async () => {
+      fireEvent.click(flyBtn);
+    });
+    const afterFwdZ = bridge.getState().view!.position[2];
+    expect(afterFwdZ).toBeGreaterThan(initZ);
+    expect(bridge.getState().view!.slicer.enabled).toBe(false);
+    expect(screen.getByTestId('undo-btn')).toHaveAttribute('aria-disabled', 'false');
+
+    await act(async () => {
+      fireEvent.click(flyBackBtn);
+    });
+    expect(bridge.getState().view!.position[2]).toBeLessThan(afterFwdZ);
+
+    // Undo restores previous camera position cleanly
     await act(async () => {
       fireEvent.keyDown(window, { key: 'Backspace' });
     });
-    expect(screen.getByTestId('scale-readout').textContent).not.toContain('Inside');
-    expect(insideBtn).toHaveAttribute('aria-label', 'Step inside fractal');
+    expect(bridge.getState().view!.position[2]).toBeCloseTo(initZ, 5);
 
-    // 2. Slicer-as-Doorway on Mandelbox: pressing 'I' disables Slicer, enters vault, and Backspace restores Slicer=true
-    await act(async () => {
-      bridge.resetView(4);
-    });
+    // 2. Slicer stays strictly user-controlled (including View Peel axis=3 and header Peel badge)
     await act(async () => {
       fireEvent.click(screen.getByTestId('slicer-toggle'));
     });
     expect(bridge.getState().view!.slicer.enabled).toBe(true);
-
     await act(async () => {
-      fireEvent.keyDown(window, { key: 'i' });
+      fireEvent.click(screen.getByRole('button', { name: 'View' }));
     });
-    expect(bridge.getState().view!.slicer.enabled).toBe(false);
-    expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
+    expect(bridge.getState().view!.slicer.axis).toBe(3);
+    expect(screen.getByRole('banner').textContent).toContain('Peel');
 
+    // Flying forward while View Peel is active keeps Slicer ON & axis=3
+    const peelZ = bridge.getState().view!.position[2];
     await act(async () => {
-      fireEvent.keyDown(window, { key: 'Backspace' });
+      fireEvent.click(flyBtn);
+    });
+    expect(bridge.getState().view!.position[2]).toBeGreaterThan(peelZ);
+    expect(bridge.getState().view!.slicer.enabled).toBe(true);
+    expect(bridge.getState().view!.slicer.axis).toBe(3);
+
+    // Escape closes Slicer popover first, then exits Fly mode back to Inspect
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    expect(screen.queryByTestId('slicer-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('fly-mode-btn')).toHaveAttribute('aria-pressed', 'true');
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    expect(screen.getByTestId('fly-mode-btn')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('zoom-in-btn')).toBeInTheDocument();
+
+    // 2b. Apollonian orthogonal contract: disabling Slicer shows Lattice, and Fit stays pure-camera (never turns Slicer back on)
+    await act(async () => {
+      bridge.resetView(5);
     });
     expect(bridge.getState().view!.slicer.enabled).toBe(true);
-    expect(screen.getByTestId('scale-readout').textContent).not.toContain('Inside');
+    await act(async () => {
+      bridge.setView({ position: [0.35, -0.25, 0.45], focusDist: 0.4, slicer: { enabled: false } });
+    });
+    expect(bridge.getState().view!.slicer.enabled).toBe(false);
+    expect(screen.getByRole('banner').textContent).toContain('Lattice');
+    const fitBtn = screen.getByTestId('surface-overview-btn');
+    expect(fitBtn).toHaveAttribute('aria-label', 'Fit view');
+    expect(fitBtn).not.toBeDisabled();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'f' });
+    });
+    expect(bridge.getState().view!.slicer.enabled).toBe(false);
+    expect(bridge.getState().view!.focusDist).toBeCloseTo(5.0 / 1.5, 4);
 
-    // 3. Shift+Drag must pan WITHOUT firing Shift+Double-Click interior jump
+    // 3. Shift+Drag pans cleanly without toggling Slicer
     await act(async () => {
       bridge.resetView(4);
     });
@@ -1361,33 +1497,24 @@ describe('App Component', () => {
       fireEvent.mouseMove(canvas, { clientX: 700, clientY: 360, buttons: 1, shiftKey: true });
     });
     await act(async () => {
-      fireEvent.doubleClick(canvas, { button: 0, clientX: 700, clientY: 360, shiftKey: true });
-    });
-    await act(async () => {
       fireEvent.mouseUp(canvas);
     });
-    expect(screen.getByTestId('scale-readout').textContent).not.toContain('Inside');
     expect(bridge.getState().view!.position[0]).not.toBeCloseTo(beforePanPos[0], 5);
 
-    // 4. Clean Shift+Double-Click on center Mandelbox enters interior and shows dashed phase reticle
-    await act(async () => {
-      bridge.resetView(4);
-    });
-    await act(async () => {
-      fireEvent.mouseDown(canvas, { button: 0, clientX: 640, clientY: 360, shiftKey: true });
-      fireEvent.mouseUp(canvas);
-      fireEvent.mouseDown(canvas, { button: 0, clientX: 640, clientY: 360, shiftKey: true });
-      fireEvent.mouseUp(canvas);
-      fireEvent.doubleClick(canvas, { button: 0, clientX: 640, clientY: 360, shiftKey: true });
-    });
-    expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
-    expect(reticle.style.borderStyle).toBe('dashed');
-
-    // 5. W / S & ArrowUp / ArrowDown free-flight + throttled history + combobox/listbox/slider guards
+    // 5. W / S / A / D & Arrow keys fly & strafe + throttled history + combobox/listbox/slider guards
     await act(async () => {
       bridge.resetView(0);
     });
+    const startX = bridge.getState().view!.position[0];
     const startZ = bridge.getState().view!.position[2];
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'd' });
+    });
+    expect(bridge.getState().view!.position[0]).toBeGreaterThan(startX);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'a', repeat: true });
+    });
+    expect(bridge.getState().view!.position[0]).toBeCloseTo(startX, 5);
     await act(async () => {
       fireEvent.keyDown(window, { key: 'w' });
     });
@@ -1430,7 +1557,7 @@ describe('App Component', () => {
 
     // Focused range slider must ignore hotkeys
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByTestId('sculpt-toggle'));
     });
     const powerSlider = screen.getByRole('slider', { name: /Power/i });
     await act(async () => {
@@ -1477,11 +1604,12 @@ describe('App Component', () => {
     expect(bridge.getState().fractalType).toBe(4);
     expect(window.sessionStorage.getItem(PWA_RELOAD_VIEW_STORAGE_KEY)).toBeNull();
 
-    // 2. Wheel over ParameterPanel or while HelpDialog is open must NOT zoom canvas
-    fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+    // 2. Wheel over ParameterPanel, Camera Rail, or while HelpDialog is open must NOT zoom canvas
+    fireEvent.click(screen.getByTestId('sculpt-toggle'));
     const paramsPanel = screen.getByTestId('parameters-panel');
     const zoomBeforePanelWheel = bridge.getState().view!.zoom;
     fireEvent.wheel(paramsPanel, { deltaY: -400 });
+    fireEvent.wheel(screen.getByTestId('camera-rail'), { deltaY: -400 });
     expect(bridge.getState().view!.zoom).toBeCloseTo(zoomBeforePanelWheel, 8);
 
     await act(async () => {
@@ -1539,16 +1667,16 @@ describe('App Component', () => {
     expect(afterChord.position[2]).toBeGreaterThan(beforeChordPos[2]);
     expect(afterChord.rotation[2]).toBeGreaterThan(beforeChordRot[2]);
 
-    // 6. Switching away from an interior view and returning preserves Inside badge; debugBridge sanitizes bad inputs
+    // 6. Switching away from an interior view and returning preserves Inside header caption; debugBridge sanitizes bad inputs
     await act(async () => {
       bridge.setView({ position: [0, 0, -0.5], focusDist: 1.0 });
     });
-    expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
+    expect(screen.getByRole('banner').textContent).toContain('Inside');
 
     await act(async () => {
       bridge.setFractalType(1);
     });
-    expect(screen.getByTestId('scale-readout').textContent).not.toContain('Inside');
+    expect(screen.getByRole('banner').textContent).not.toContain('Inside');
 
     await act(async () => {
       fireEvent.click(screen.getByRole('combobox'));
@@ -1556,7 +1684,7 @@ describe('App Component', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('option', { name: /^Mandelbulb$/i }));
     });
-    expect(screen.getByTestId('scale-readout').textContent).toContain('Inside');
+    expect(screen.getByRole('banner').textContent).toContain('Inside');
 
     await act(async () => {
       bridge.setView({
@@ -1570,7 +1698,7 @@ describe('App Component', () => {
     expect(sanitized.parameters.param1).toBe(24.0);
     expect(sanitized.parameters.baseColor).not.toBe('invalid-color');
     expect(sanitized.slicer.offset).toBe(2);
-    expect([0, 1, 2]).toContain(sanitized.slicer.axis);
+    expect([0, 1, 2, 3]).toContain(sanitized.slicer.axis);
 
     // 7. onPrecisionModeChange holds deep-zoom DPR budget & post-idle frame avoids 0 FPS dip
     let nowMs = 50_000;
@@ -1602,9 +1730,9 @@ describe('App Component', () => {
     render(<App />);
     const bridge = window.__FRACTAL_DIVER_DEBUG__!;
 
-    // Slicer-aligned Overview enables button when looking at world origin (z = 0) instead of slice plane (z = 1.5),
+    // Slicer-aligned Fit enables button when looking at world origin (z = 0) instead of slice plane (z = 1.5),
     // centers on z = 1.5, disables once aligned, and preserves ?utm_source=audit while clearing stale #v= hash
-    const overviewBtn = screen.getByRole('button', { name: /overview/i });
+    const overviewBtn = screen.getByTestId('surface-overview-btn');
     expect(overviewBtn).not.toBeDisabled();
     await act(async () => {
       fireEvent.click(overviewBtn);

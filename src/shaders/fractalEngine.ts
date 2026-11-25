@@ -123,7 +123,10 @@ function buildRenderFractalEntry(
     let uvCoords = (jitteredUv - 0.5) * vec2<f32>(resolution.x / resolution.y, 1.0);
 
     let zoomScale = exp2(uniformLog2Zoom);
-    let rayDirection = uniformRotation * normalize(vec3<f32>(uvCoords, 1.5));
+    let camForward = uniformRotation * vec3<f32>(0.0, 0.0, 1.0);
+    let peelDepthWorld = max(0.42, 5.0 + uniformSlicerOffset * 2.5);
+    let focalLength = select(1.5, clamp(uniformParameters.x, 0.5, 3.0), uniformParameters.x > 0.1);
+    let rayDirection = uniformRotation * normalize(vec3<f32>(uvCoords, focalLength));
 
     var totalDist = 0.25;
     var prevDist = 0.25;
@@ -151,7 +154,7 @@ function buildRenderFractalEntry(
     let baseSteps = mix(interactiveTargetSteps, settledTargetSteps, clampedSettle);
     var maxSteps = i32(baseSteps);${df64StepCapBlock}
 
-    let pixelScale = 1.0 / max(300.0, resolution.y * 1.5);
+    let pixelScale = 1.0 / max(300.0, resolution.y * focalLength);
     let effectiveEpsilon = max(pixelScale * 0.35, mix(uniformInteractiveEpsilon, uniformSettledEpsilon, clampedSettle));
     let effectiveSettle = select(clampedSettle, 0.0, uniformInteracting > 0.5);${df64IterCapBlock}
     let baseIter = mix(uniformAdaptiveIterations, uniformAdaptiveSettledIterations, effectiveSettle);
@@ -180,22 +183,39 @@ function buildRenderFractalEntry(
     let k4 = vec3<f32>( 1.0,  1.0,  1.0);
     let minHitDist = select(0.38, 0.0, uniformSlicerEnabled > 0.5);
     if (uniformSlicerEnabled > 0.5) {
-      ${slicerOriginBlock}
-      let startPlaneFrac = origAxisFrac + dirAxis * (totalDist * uniformWorldScale);
-      if (startPlaneFrac < 0.0) {
-        if (dirAxis <= 1e-12) {
-          return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+      if (uniformSlicerAxis == 3) {
+        let dirFwd = dot(rayDirection, camForward);
+        if (dirFwd > 1e-6) {
+          let tPlane = peelDepthWorld / dirFwd;
+          if (tPlane > escapeDist) {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+          }
+          let safeGap = max(0.005, (effectiveEpsilon * tPlane * 4.0) / max(0.05, dirFwd));
+          let safeT = tPlane - safeGap;
+          if (safeT > totalDist) {
+            totalDist = safeT;
+            prevDist = safeT;
+            lastValidDist = safeT;
+          }
         }
-        let tPlane = (-origAxisFrac * zoomScale) / dirAxis;
-        if (tPlane > escapeDist) {
-          return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        }
-        let safeGap = max(0.005, (effectiveEpsilon * tPlane * 4.0) / max(0.05, dirAxis));
-        let safeT = tPlane - safeGap;
-        if (safeT > totalDist) {
-          totalDist = safeT;
-          prevDist = safeT;
-          lastValidDist = safeT;
+      } else {
+        ${slicerOriginBlock}
+        let startPlaneFrac = origAxisFrac + dirAxis * (totalDist * uniformWorldScale);
+        if (startPlaneFrac < 0.0) {
+          if (dirAxis <= 1e-12) {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+          }
+          let tPlane = (-origAxisFrac * zoomScale) / dirAxis;
+          if (tPlane > escapeDist) {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+          }
+          let safeGap = max(0.005, (effectiveEpsilon * tPlane * 4.0) / max(0.05, dirAxis));
+          let safeT = tPlane - safeGap;
+          if (safeT > totalDist) {
+            totalDist = safeT;
+            prevDist = safeT;
+            lastValidDist = safeT;
+          }
         }
       }
     }
@@ -264,7 +284,7 @@ function buildRenderFractalEntry(
         }
       }
 
-      let data = ${fractalDataFnName}(
+      var data = ${fractalDataFnName}(
         uniformOriginHi,
         uniformOriginLo,
         uniformOriginSub,
@@ -274,13 +294,17 @@ function buildRenderFractalEntry(
         iterFloat,
         evalCone,
         effectiveSettle,
-        uniformSlicerEnabled,
+        select(uniformSlicerEnabled, 0.0, uniformSlicerAxis == 3),
         uniformSlicerOffset,
         uniformSlicerAxis,
         uniformLog2Zoom,
         uniformZeroGuard,
         uniformPrecisionMode
       );
+      if (uniformSlicerEnabled > 0.5 && uniformSlicerAxis == 3) {
+        let peelWorld = dot(evalDelta, camForward) * zoomScale - peelDepthWorld;
+        data.x = max(data.x, -peelWorld);
+      }
 
       if (phase == 0) {
         let signedDist = data.x;

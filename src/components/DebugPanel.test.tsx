@@ -34,7 +34,7 @@ describe('DebugPanel', () => {
     const onClose = vi.fn();
     const { rerender } = render(<DebugPanel {...baseProps} onClose={onClose} />);
 
-    expect(screen.getByRole('heading', { level: 2, name: /debug/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: /engine telemetry/i })).toBeInTheDocument();
     const closeBtn = screen.getByRole('button', { name: 'Close Debug Panel' });
     expect(closeBtn.className).toContain('min-w-6');
     expect(closeBtn.className).toContain('min-h-6');
@@ -60,7 +60,7 @@ describe('DebugPanel', () => {
     const { rerender } = render(
       <DebugPanel {...baseProps} expanded={false} onUpdateKnobs={onUpdateKnobs} />,
     );
-    expect(screen.queryByRole('heading', { level: 2, name: /debug/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 2, name: /engine telemetry/i })).not.toBeInTheDocument();
 
     rerender(<DebugPanel {...baseProps} expanded={true} onUpdateKnobs={onUpdateKnobs} />);
     const intSteps = screen.getByLabelText('Int. Steps:') as HTMLInputElement;

@@ -63,7 +63,7 @@ The harness (`scripts/lib/agent-harness.ts`) and `scripts/ui-probe.ts` automatic
 
 ## 4. Icon Suite & Social OG Card (`scripts/generate-icons.ts`)
 
-Generates the complete asset suite in `public/` from `scripts/assets/logo.svg` + `scripts/assets/og-hero-source.jpg` (or live WebGPU capture via `--capture-live-og`):
+Generates the complete asset suite in `public/` using pure geometric brushed-gold octagram SVG icons plus warm sandstone/bronze-gold color-mapped `scripts/assets/og-hero-source.jpg` (or live WebGPU capture via `--capture-live-og`):
 
 ```bash
 npm run generate:icons -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/icons
@@ -72,10 +72,10 @@ npm run generate:icons -- --capture-live-og --out-dir <appDataDir>/brain/<conver
 ```
 
 Outputs in `public/`:
-- `favicon.svg` & `icon-maskable.svg` (`< 45 KB`, cropped diamond mark with collinear `C`->`L` simplification and consecutive-fill grouping; wordmark excluded; maskable stays within W3C `80%` safe zone).
+- `favicon.svg` & `icon-maskable.svg` (`< 2 KB`, pure geometric warm-brass-rimmed 8-point brushed-gold octagram emblem on `#0E0D10`; maskable stays cleanly within W3C `80%` safe zone).
 - `favicon.ico` (3-entry multi-resolution `16x16`, `32x32`, `48x48` PNG-in-ICO).
-- `favicon-32x32.png`, `favicon-48x48.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-192.png`, `icon-maskable-512.png`, and opaque `#000000` `apple-touch-icon.png` (`180x180`).
-- `og-image.jpg` (`1200x630` JPEG, encoded `<= 240 KB` cleanly under WhatsApp's `300 KB` limit).
+- `favicon-32x32.png`, `favicon-48x48.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-192.png`, `icon-maskable-512.png`, and opaque `#0E0D10` `apple-touch-icon.png` (`180x180`).
+- `og-image.jpg` (`1200x630` JPEG, encoded `<= 240 KB` cleanly under WhatsApp's `300 KB` limit, showing the warm sandstone/bronze-gold Julia spiral macro framed with Copperplate Folio double-hairline borders, corner registration marks, Title Lockup A `Fractal` *`Diver`* wordmark, sharp capability tags, and bottom-right mini toolbar preview).
 - `<out-dir>/launcher-and-og-preview.png` verification contact sheet for visual inspection.
 
 After regenerating assets, rebuild `dist/` (`npm run build`) and verify with `npm test` (`src/seo.test.ts` checks HTML/OG/Twitter/JSON-LD, `manifest.webmanifest`, binary ICO/PNG/JPEG dimensions & size limits, and `REPO-PORTABILITY-01`).

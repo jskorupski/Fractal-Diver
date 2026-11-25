@@ -292,11 +292,11 @@ async function applyScene(
       });
     });
   } else if (scene === 'parameters') {
-    await page.getByRole('button', { name: /settings/i }).click();
+    await page.getByTestId('sculpt-toggle').click();
     await page.locator('[data-testid="parameters-panel"]').waitFor({ state: 'visible', timeout: 5000 });
   } else if (scene === 'slicer') {
     await page.getByTestId('slicer-toggle').click();
-    await page.getByText(/Slicer Controls/i).waitFor({ state: 'visible', timeout: 5000 });
+    await page.locator('[data-testid="slicer-panel"]').waitFor({ state: 'visible', timeout: 5000 });
     const axisBtn = page.getByRole('button', { name: 'Y', exact: true });
     if (await axisBtn.isVisible()) {
       await axisBtn.click();
@@ -308,7 +308,7 @@ async function applyScene(
       }).__FRACTAL_DIVER_DEBUG__;
       dbg.setPanels({ debugExpanded: true });
     });
-    await page.getByText(/CORE METRICS/i).waitFor({ state: 'visible', timeout: 5000 });
+    await page.getByText(/Engine Telemetry/i).waitFor({ state: 'visible', timeout: 5000 });
   } else if (scene === 'hud-hidden') {
     await page.evaluate(() => {
       const dbg = (window as unknown as {

@@ -9,50 +9,37 @@ import { FractalSelector } from './FractalSelector';
 import { FRACTAL_NAMES } from '../constants/fractals';
 
 describe('FractalSelector', () => {
-  it('renders and calls onResetView', () => {
-    const onFractalChange = vi.fn();
-    const onResetView = vi.fn();
-
-    render(
-      <FractalSelector
-        fractalType={0}
-        onFractalChange={onFractalChange}
-        onResetView={onResetView}
-      />,
-    );
-
-    const resetButton = screen.getByTitle(/reset view/i);
-    expect(resetButton).toBeInTheDocument();
-    fireEvent.click(resetButton);
-    expect(onResetView).toHaveBeenCalledTimes(1);
-  });
-
-  it('displays the current fractal name', () => {
-    const onFractalChange = vi.fn();
-    const onResetView = vi.fn();
-
+  it('displays the current fractal name and dynamically colored SVG specimen', async () => {
     render(
       <FractalSelector
         fractalType={1}
-        onFractalChange={onFractalChange}
-        onResetView={onResetView}
+        onFractalChange={vi.fn()}
+        paletteStates={{ 1: ['#ff6600', '#112233'], 2: ['#00e5ff', '#102030'] }}
       />,
     );
-
     expect(screen.getByText(FRACTAL_NAMES['1'])).toBeInTheDocument();
+    const trigger = screen.getByRole('combobox', { name: /select fractal/i });
+    const triggerGlyph = trigger.querySelector('svg[data-fractal-specimen="1"]');
+    expect(triggerGlyph).not.toBeNull();
+    expect(triggerGlyph).toHaveAttribute('data-base-color', '#ff6600');
+    expect(triggerGlyph).toHaveAttribute('data-accent-color', '#112233');
+    expect(trigger.querySelector('img')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+    const juliaOption = screen.getByRole('option', { name: FRACTAL_NAMES['2'] });
+    const juliaGlyph = juliaOption.querySelector('svg[data-fractal-specimen="2"]');
+    expect(juliaGlyph).not.toBeNull();
+    expect(juliaGlyph).toHaveAttribute('data-base-color', '#00e5ff');
+    expect(juliaGlyph).toHaveAttribute('data-accent-color', '#102030');
+    expect(juliaOption.querySelector('img')).toBeNull();
   });
 
-  it('selects another fractal type from the dropdown menu', async () => {
+  it('selects another fractal type from the visual world gallery', async () => {
     const onFractalChange = vi.fn();
-    const onResetView = vi.fn();
 
-    render(
-      <FractalSelector
-        fractalType={0}
-        onFractalChange={onFractalChange}
-        onResetView={onResetView}
-      />,
-    );
+    render(<FractalSelector fractalType={0} onFractalChange={onFractalChange} />);
 
     const trigger = screen.getByRole('combobox');
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
@@ -68,10 +55,6 @@ describe('FractalSelector', () => {
     const juliaOption = screen.getByRole('option', { name: FRACTAL_NAMES['2'] });
     expect(juliaOption).toHaveAttribute('aria-selected', 'false');
     await act(async () => {
-      fireEvent.focus(juliaOption);
-      fireEvent.mouseMove(juliaOption);
-    });
-    await act(async () => {
       fireEvent.click(juliaOption);
     });
 
@@ -80,22 +63,14 @@ describe('FractalSelector', () => {
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('supports keyboard navigation (ArrowDown/ArrowUp/Home/End/Enter/Space) without Space keyup self-close', async () => {
+  it('supports keyboard navigation (Arrow/Home/End/Enter/Space) without Space keyup self-close', async () => {
     const onFractalChange = vi.fn();
-    const onResetView = vi.fn();
 
-    render(
-      <FractalSelector
-        fractalType={1}
-        onFractalChange={onFractalChange}
-        onResetView={onResetView}
-      />,
-    );
+    render(<FractalSelector fractalType={1} onFractalChange={onFractalChange} />);
 
     const trigger = screen.getByRole('combobox');
     trigger.focus();
 
-    // Opening via Space must keep listbox open even when the Space keyup fires inside the listbox
     await act(async () => {
       fireEvent.keyDown(trigger, { key: ' ' });
     });
@@ -106,7 +81,6 @@ describe('FractalSelector', () => {
     });
     expect(screen.getByRole('listbox')).toBeInTheDocument();
 
-    // Navigate Home -> End -> ArrowUp -> ArrowDown -> Enter
     await act(async () => {
       fireEvent.keyDown(listbox, { key: 'End' });
     });
@@ -126,7 +100,6 @@ describe('FractalSelector', () => {
     expect(onFractalChange).toHaveBeenCalledWith(1);
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
 
-    // Open with ArrowDown, move down, and commit with Space keydown + keyup
     await act(async () => {
       fireEvent.keyDown(trigger, { key: 'ArrowDown' });
     });
@@ -136,7 +109,6 @@ describe('FractalSelector', () => {
       fireEvent.keyDown(reopenedList, { key: 'ArrowDown' });
       fireEvent.keyDown(reopenedList, { key: ' ' });
     });
-    // Still open until keyup (native button activation contract)
     expect(screen.getByRole('listbox')).toBeInTheDocument();
     await act(async () => {
       fireEvent.keyUp(reopenedList, { key: ' ' });
@@ -145,18 +117,13 @@ describe('FractalSelector', () => {
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
   });
 
-  it('closes cleanly on Escape and outside pointerdown without changing selection', async () => {
+  it('closes cleanly on Escape, Tab, and outside pointerdown without changing selection', async () => {
     const onFractalChange = vi.fn();
-    const onResetView = vi.fn();
 
     render(
       <div>
         <div data-testid="outside">Outside</div>
-        <FractalSelector
-          fractalType={0}
-          onFractalChange={onFractalChange}
-          onResetView={onResetView}
-        />
+        <FractalSelector fractalType={0} onFractalChange={onFractalChange} />
       </div>,
     );
 
@@ -172,66 +139,11 @@ describe('FractalSelector', () => {
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
     expect(document.activeElement).toBe(trigger);
 
-    // Reopen and dismiss via outside pointerdown
     await act(async () => {
       fireEvent.click(trigger);
     });
-    expect(screen.getByRole('listbox')).toBeInTheDocument();
-
     await act(async () => {
-      fireEvent.pointerDown(screen.getByTestId('outside'));
-    });
-    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
-    expect(onFractalChange).not.toHaveBeenCalled();
-  });
-
-  it('renders optional Step Back button with aria-disabled guard when onStepBack is provided', () => {
-    const onStepBack = vi.fn();
-    const { rerender } = render(
-      <FractalSelector
-        fractalType={0}
-        onFractalChange={vi.fn()}
-        onResetView={vi.fn()}
-        canStepBack={false}
-        onStepBack={onStepBack}
-      />,
-    );
-
-    const backBtn = screen.getByRole('button', { name: /step back/i });
-    expect(backBtn).toHaveAttribute('aria-disabled', 'true');
-    fireEvent.click(backBtn);
-    expect(onStepBack).not.toHaveBeenCalled();
-
-    rerender(
-      <FractalSelector
-        fractalType={0}
-        onFractalChange={vi.fn()}
-        onResetView={vi.fn()}
-        canStepBack={true}
-        onStepBack={onStepBack}
-      />,
-    );
-    expect(backBtn).toHaveAttribute('aria-disabled', 'false');
-    fireEvent.click(backBtn);
-    expect(onStepBack).toHaveBeenCalledTimes(1);
-  });
-
-  it('restores focus to trigger on Tab and closes via Escape pressed on trigger', async () => {
-    render(
-      <FractalSelector
-        fractalType={0}
-        onFractalChange={vi.fn()}
-        onResetView={vi.fn()}
-      />,
-    );
-
-    const trigger = screen.getByRole('combobox', { name: /select fractal/i });
-    await act(async () => {
-      fireEvent.click(trigger);
-    });
-    const listbox = screen.getByRole('listbox');
-    await act(async () => {
-      fireEvent.keyDown(listbox, { key: 'Tab' });
+      fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Tab' });
     });
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
     expect(document.activeElement).toBe(trigger);
@@ -239,10 +151,10 @@ describe('FractalSelector', () => {
     await act(async () => {
       fireEvent.click(trigger);
     });
-    expect(screen.getByRole('listbox')).toBeInTheDocument();
     await act(async () => {
-      fireEvent.keyDown(trigger, { key: 'Escape' });
+      fireEvent.pointerDown(screen.getByTestId('outside'));
     });
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(onFractalChange).not.toHaveBeenCalled();
   });
 });

@@ -120,6 +120,7 @@ interface FractalCanvasProps {
   onDoubleClick?: (e: React.MouseEvent) => void;
   cameraJumpId?: number;
   wallSlideId?: number;
+  focalLength?: number;
 }
 
 const tempMat4 = new THREE.Matrix4();
@@ -313,6 +314,11 @@ export default function FractalCanvas(props: FractalCanvasProps) {
   const smoothedPosition = useRef<Vec3Tuple>([...initialCamera.position]);
   const smoothedFocusDist = useRef<number>(initialCamera.focusDist);
   const smoothedRotation = useRef<THREE.Quaternion>(initialCamera.rotation.clone());
+  const smoothedFocalLength = useRef<number>(
+    typeof props.focalLength === 'number' && Number.isFinite(props.focalLength) && props.focalLength > 0.1
+      ? props.focalLength
+      : 1.5,
+  );
   const precisionModeRef = useRef<0 | 1>(
     computePrecisionMode(initialCamera.position, 5.0 / initialCamera.focusDist, 0),
   );
@@ -408,7 +414,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       uniformSlicerAxis: intUniform(Math.floor(propsRef.current.slicerAxis)),
       uniformParameters: uniform(
         new THREE.Vector4(
-          propsRef.current.parameters.qualityOffset,
+          smoothedFocalLength.current,
           propsRef.current.parameters.param1,
           propsRef.current.parameters.param2,
           propsRef.current.parameters.param3,
@@ -724,14 +730,24 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         }
       }
 
+      const targetFocalLength =
+        typeof p.focalLength === 'number' && Number.isFinite(p.focalLength) && p.focalLength > 0.1
+          ? p.focalLength
+          : 1.5;
+      const focalDiff = Math.abs(targetFocalLength - smoothedFocalLength.current);
+      const focalConverged = focalDiff <= 1e-4;
+
       const isStillSmoothing =
-        !posConverged || logScaleDiff > SMOOTH_EPSILON || rotDiff > SMOOTH_EPSILON;
+        !posConverged || logScaleDiff > SMOOTH_EPSILON || rotDiff > SMOOTH_EPSILON || !focalConverged;
       isStillSmoothingRef.current = isStillSmoothing;
 
       const lerpFactor =
         p.isInteracting && p.interactionType === 1
           ? 1.0 - Math.exp(-22 * rawDelta)
           : 1.0 - Math.exp(-12 * rawDelta);
+      smoothedFocalLength.current = focalConverged
+        ? targetFocalLength
+        : THREE.MathUtils.lerp(smoothedFocalLength.current, targetFocalLength, lerpFactor);
       const zoomLerpFactor =
         logScaleDiff > 8.0 || relPosDiff > 3000 ? 1.0 - Math.exp(-28 * rawDelta) : lerpFactor;
 
@@ -957,7 +973,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       uniforms.uniformSlicerOffset.value = p.slicerOffset;
       uniforms.uniformSlicerAxis.value = Math.floor(p.slicerAxis);
       uniforms.uniformParameters.value.set(
-        p.parameters.qualityOffset,
+        smoothedFocalLength.current,
         p.parameters.param1,
         p.parameters.param2,
         p.parameters.param3,
@@ -1144,7 +1160,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         p.slicerEnabled ? 1 : 0,
         p.slicerOffset,
         Math.floor(p.slicerAxis),
-        p.parameters.qualityOffset,
+        smoothedFocalLength.current,
         p.parameters.param1,
         p.parameters.param2,
         p.parameters.param3,
@@ -2127,6 +2143,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     props.slicerOffset,
     props.slicerAxis,
     props.isVisible,
+    props.focalLength,
     props.parameters.qualityOffset,
     props.parameters.param1,
     props.parameters.param2,
@@ -2177,7 +2194,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         <div
           role={isErrorStatus ? 'alert' : 'status'}
           aria-live={isErrorStatus ? 'assertive' : 'polite'}
-          className="absolute inset-0 flex items-center justify-center text-white/50 text-sm font-mono tracking-widest animate-pulse motion-reduce:animate-none text-center px-4"
+          className="absolute inset-0 flex items-center justify-center text-white/55 text-sm font-sans tracking-widest animate-pulse motion-reduce:animate-none text-center px-4"
         >
           {statusMessage}
         </div>

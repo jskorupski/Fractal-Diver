@@ -4,57 +4,49 @@
  */
 
 import React from 'react';
-import { ChevronRight, ChevronDown } from 'lucide-react';
+import { STOP_HUD_PROPS } from '../utils/theme';
+import { Icon } from './Icons';
 
 interface SlicerToggleProps {
   enabled: boolean;
+  panelOpen?: boolean;
   onToggle: () => void;
 }
 
-/**
- * SlicerToggle Component.
- * Accessible switch rendered in the main toolbar.
- */
-export const SlicerToggle: React.FC<SlicerToggleProps> = ({ enabled, onToggle }) => {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={enabled}
-      aria-label="Slicer"
-      data-testid="slicer-toggle"
-      onClick={onToggle}
-      className="flex-none flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-3 px-1.5 sm:px-3 border-l border-cyan-500/20 h-11 shrink-0 cursor-pointer hover:bg-cyan-500/15 transition-colors focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
-    >
+export const SlicerToggle: React.FC<SlicerToggleProps> = ({
+  enabled,
+  panelOpen = false,
+  onToggle,
+}) => (
+  <button
+    type="button"
+    data-testid="slicer-toggle"
+    onClick={onToggle}
+    aria-label={enabled ? 'Cross-Section Slicer (active)' : 'Cross-Section Slicer'}
+    aria-expanded={panelOpen}
+    title="Cross-Section Slicer (X)"
+    className={`fd-focus fd-pill-btn fd-dock-pill relative ${
+      panelOpen ? 'fd-accent-pill' : enabled ? 'fd-accent-soft' : ''
+    }`}
+  >
+    <Icon name="slice" size={15} className={enabled ? 'fd-accent-text' : undefined} />
+    <span className="fd-dock-label leading-none">Slice</span>
+    {enabled && (
       <span
         aria-hidden="true"
-        className={`w-7 sm:w-10 h-3.5 sm:h-5 rounded-full relative transition-colors duration-300 ${
-          enabled ? 'bg-cyan-500' : 'bg-gray-700'
-        }`}
-      >
-        <span
-          className={`block absolute top-0.5 left-0.5 w-2.5 sm:w-4 h-2.5 sm:h-4 rounded-full bg-white transition-transform motion-reduce:transition-none duration-300 ${
-            enabled ? 'translate-x-3.5 sm:translate-x-5' : 'translate-x-0'
-          }`}
-        />
-      </span>
-      <span
-        className={`text-[10px] sm:text-[11px] font-mono leading-none uppercase tracking-tight ${
-          enabled ? 'text-cyan-300' : 'text-gray-200'
-        }`}
-      >
-        Slicer
-      </span>
-    </button>
-  );
-};
+        className="w-1.5 h-1.5 rotate-45 fd-accent-bg sm:static absolute top-1.5 right-1.5"
+      />
+    )}
+  </button>
+);
 
 interface SlicerPanelProps {
+  open: boolean;
   enabled: boolean;
   offset: number;
   axis: number;
-  expanded: boolean;
-  onExpandToggle: () => void;
+  onToggleEnabled: () => void;
+  onClose?: () => void;
   onUpdate: (updates: { offset?: number; axis?: number }) => void;
   isDragging: boolean;
   draggingParam: string | null;
@@ -62,139 +54,150 @@ interface SlicerPanelProps {
   setDraggingParam: (param: string | null) => void;
 }
 
-/**
- * SlicerPanel Component.
- * The detailed parameter panel for the slicer.
- */
 export const SlicerPanel: React.FC<SlicerPanelProps> = ({
+  open,
   enabled,
   offset,
   axis,
-  expanded,
-  onExpandToggle,
+  onToggleEnabled,
+  onClose,
   onUpdate,
   isDragging,
   draggingParam,
   setIsDragging,
   setDraggingParam,
 }) => {
-  if (!enabled) return null;
+  if (!open) return null;
 
   const stopSliderDrag = () => {
     setIsDragging(false);
     setDraggingParam(null);
   };
 
-  const isSlicerSliderDragging = draggingParam === 'slicer';
-  const dragShadowCls = isSlicerSliderDragging ? '[text-shadow:0_1px_5px_rgba(0,0,0,0.95)]' : '';
+  const isViewPeel = axis === 3;
+  const isSlicerDrag = draggingParam === 'slicer';
+  const fadeOthers = isSlicerDrag ? 'opacity-0 pointer-events-none' : 'opacity-100';
+  const pct = Math.max(0, Math.min(100, ((offset + 2) / 4) * 100));
+  const fillLeft = isViewPeel ? 0 : Math.min(50, pct);
+  const fillWidth = isViewPeel ? pct : Math.abs(pct - 50);
 
   return (
     <div
       data-testid="slicer-panel"
-      className={`fd-slicer-panel fd-panel-scroll w-full border rounded-xl animate-in fade-in slide-in-from-bottom-4 duration-500 overflow-hidden transition-opacity max-h-[34dvh] sm:max-h-[36dvh] overflow-y-auto ${
-        isSlicerSliderDragging
-          ? 'bg-transparent border-transparent'
-          : 'bg-black/80 backdrop-blur-3xl border-cyan-500/40 shadow-[0_0_40px_rgba(6,182,212,0.25)]'
-      } ${isDragging && !isSlicerSliderDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+      {...STOP_HUD_PROPS}
+      className={`fd-dock-panel-host fd-panel-shell fd-panel-scroll sm:w-[352px] animate-in fade-in slide-in-from-bottom-4 ${
+        isSlicerDrag ? 'bg-transparent border-transparent fd-ghost-bg' : 'fd-surface-panel'
+      } ${isDragging && !isSlicerDrag ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
     >
-      <button
-        type="button"
-        onClick={onExpandToggle}
-        aria-expanded={expanded}
-        className={`fd-slicer-header w-full flex items-center justify-between px-4 py-2.5 border-b border-cyan-500/15 cursor-pointer hover:bg-cyan-500/10 transition-all text-left duration-300 focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400 ${
-          isSlicerSliderDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'
-        }`}
-      >
-        <span className="flex items-center gap-2">
-          <span
-            aria-hidden="true"
-            className={`w-1.5 h-1.5 rounded-full bg-cyan-400 ${
-              enabled ? 'animate-pulse motion-reduce:animate-none' : ''
-            }`}
-          />
-          <span className="text-[10px] font-mono uppercase text-cyan-300 tracking-[0.2em]">
-            Slicer Controls
-          </span>
-        </span>
-        {expanded ? (
-          <ChevronDown className="w-4 h-4 text-cyan-400" aria-hidden="true" />
-        ) : (
-          <ChevronRight className="w-4 h-4 text-cyan-400" aria-hidden="true" />
-        )}
-      </button>
+      <div aria-hidden="true" className={`fd-drag-handle sm:hidden ${fadeOthers}`} />
 
-      {expanded && (
-        <div className="fd-slicer-body p-4 flex flex-col gap-3.5">
-          {/* Axis Selection */}
-          <div
-            className={`fd-slicer-axis flex flex-col gap-1.5 transition-opacity duration-300 ${
-              isSlicerSliderDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'
-            }`}
-          >
-            <span className="text-[10px] font-mono uppercase text-cyan-300 tracking-[0.2em]">
-              Axis
-            </span>
-            <div role="group" aria-label="Slicer axis" className="flex gap-1.5">
-              {[
-                { id: 0, label: 'X' },
-                { id: 1, label: 'Y' },
-                { id: 2, label: 'Z' },
-              ].map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  aria-pressed={axis === a.id}
-                  onClick={() => onUpdate({ axis: a.id })}
-                  className={`flex-1 py-1.5 min-h-9 rounded-lg font-mono text-[10px] sm:text-[11px] uppercase transition-all duration-300 border cursor-pointer focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400 ${
-                    axis === a.id
-                      ? 'bg-cyan-500/30 border-cyan-400 text-cyan-200 shadow-[0_0_15px_rgba(6,182,212,0.4)]'
-                      : 'bg-transparent border-cyan-500/20 text-gray-200 hover:border-cyan-400/50'
-                  }`}
-                >
-                  {a.label}
-                </button>
-              ))}
-            </div>
+      <div className="flex flex-col gap-3.5">
+        <div className={`fd-panel-head transition-opacity ${fadeOthers}`}>
+          <div className="flex flex-col">
+            <span className="fd-kicker">Section Plane</span>
+            <span className="font-serif text-lg fd-ink leading-tight">Cross-Section</span>
           </div>
-
-          {/* Offset Slider */}
-          <div className="fd-slicer-offset flex flex-col gap-1.5">
-            <div className={`flex justify-between items-center ${dragShadowCls}`}>
-              <span className="text-[10px] font-mono uppercase text-cyan-300 tracking-[0.2em]">
-                Offset
-              </span>
-              <span className="text-[11px] font-mono text-cyan-200 tabular-nums">
-                {offset.toFixed(2)}
-              </span>
-            </div>
-            <div className="relative h-7 flex items-center">
-              <div className="absolute w-full h-[2px] bg-cyan-500/30" />
-              <input
-                type="range"
-                aria-label="Slicer Offset"
-                min="-2"
-                max="2"
-                step="0.01"
-                value={offset}
-                onMouseDown={(e) => {
-                  if (e.button !== 0) return;
-                  setIsDragging(true);
-                  setDraggingParam('slicer');
-                }}
-                onMouseUp={stopSliderDrag}
-                onTouchStart={() => {
-                  setIsDragging(true);
-                  setDraggingParam('slicer');
-                }}
-                onTouchEnd={stopSliderDrag}
-                onTouchCancel={stopSliderDrag}
-                onChange={(e) => onUpdate({ offset: parseFloat(e.target.value) })}
-                className="fd-range w-full h-7 bg-transparent appearance-none cursor-pointer accent-cyan-400 relative z-10 focus-visible:outline-none"
-              />
-            </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={enabled}
+              aria-label="Enable cross-section slicer"
+              data-testid="slicer-power-switch"
+              onClick={onToggleEnabled}
+              className={`fd-focus min-h-11 sm:min-h-8 px-3 rounded-xs border text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
+                enabled ? 'fd-accent-pill' : 'bg-white/5 fd-subtle hover:text-white'
+              }`}
+            >
+              {enabled ? 'On' : 'Off'}
+            </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close slicer panel"
+                className="fd-focus fd-close-btn fd-close-sq"
+              >
+                <Icon name="close" size={14} />
+              </button>
+            )}
           </div>
         </div>
-      )}
+
+        <div className={`flex items-center justify-between gap-3 transition-opacity ${fadeOthers}`}>
+          <span className="text-xs font-medium fd-muted">Cut Plane</span>
+          <div role="group" aria-label="Slicer axis" className="fd-seg grid grid-cols-4 w-52">
+            {(['X', 'Y', 'Z', 'View'] as const).map((label, id) => (
+              <button
+                key={label}
+                type="button"
+                aria-pressed={axis === id}
+                title={id === 3 ? 'Camera-aligned front depth peel' : `World ${label}-axis plane`}
+                onClick={() => onUpdate({ axis: id })}
+                className={`fd-focus min-h-9 sm:min-h-7 text-[11px] font-medium transition-colors cursor-pointer ${
+                  axis === id ? 'fd-accent-pill font-semibold' : 'fd-muted hover:text-white hover:bg-white/5'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <div className={`flex justify-between items-center ${isSlicerDrag ? 'fd-drag-shadow' : ''}`}>
+            <span className="text-xs font-medium fd-ink">{isViewPeel ? 'Peel Depth' : 'Offset'}</span>
+            <div className="flex items-center gap-2">
+              {Math.abs(offset) > 1e-4 && !isSlicerDrag && (
+                <button
+                  type="button"
+                  onClick={() => onUpdate({ offset: 0 })}
+                  className="fd-focus fd-close-btn text-[11px] font-medium px-2.5 py-0.5 fd-muted"
+                >
+                  Center
+                </button>
+              )}
+              <span className="text-xs font-mono font-medium fd-accent-text tabular-nums">
+                {offset >= 0 ? `+${offset.toFixed(2)}` : offset.toFixed(2)}
+              </span>
+            </div>
+          </div>
+          <div className="fd-slider-box">
+            <div aria-hidden="true" className="fd-rail">
+              <div className="fd-rail-fill" style={{ left: `${fillLeft}%`, width: `${fillWidth}%` }} />
+              <span className="fd-rail-tick left-1/2" />
+            </div>
+            <input
+              type="range"
+              aria-label={isViewPeel ? 'Peel Depth' : 'Slicer Offset'}
+              min="-2"
+              max="2"
+              step="0.01"
+              value={offset}
+              onDoubleClick={() => onUpdate({ offset: 0 })}
+              onMouseDown={(e) => {
+                if (e.button !== 0) return;
+                setIsDragging(true);
+                setDraggingParam('slicer');
+              }}
+              onMouseUp={stopSliderDrag}
+              onTouchStart={() => {
+                setIsDragging(true);
+                setDraggingParam('slicer');
+              }}
+              onTouchEnd={stopSliderDrag}
+              onTouchCancel={stopSliderDrag}
+              onChange={(e) => onUpdate({ offset: parseFloat(e.target.value) })}
+              className="fd-range w-full h-9 sm:h-7 cursor-pointer relative z-10 focus-visible:outline-none"
+            />
+          </div>
+          {isViewPeel && (
+            <p className={`text-[11px] fd-subtle leading-snug mt-0.5 transition-opacity ${fadeOthers}`}>
+              Peels open front layers along your view at any magnification.
+            </p>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

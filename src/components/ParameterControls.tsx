@@ -4,41 +4,33 @@
  */
 
 import React from 'react';
-import { Settings2 } from 'lucide-react';
-import { FRACTAL_PARAM_SPECS } from '../constants/fractals';
+import { FRACTAL_CONFIGS, FRACTAL_NAMES, FRACTAL_PARAM_SPECS } from '../constants/fractals';
+import { STOP_HUD_PROPS } from '../utils/theme';
+import { Icon } from './Icons';
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-
-function safeHexColor(val: string | undefined, fallback: string): string {
-  return typeof val === 'string' && HEX_COLOR_RE.test(val) ? val : fallback;
-}
+const safeHexColor = (val: string | undefined, fallback: string) =>
+  typeof val === 'string' && HEX_COLOR_RE.test(val) ? val : fallback;
 
 interface ParameterToggleProps {
   enabled: boolean;
   onToggle: () => void;
 }
 
-/**
- * ParameterToggle Component.
- * The settings button rendered in the main toolbar.
- */
-export const ParameterToggle: React.FC<ParameterToggleProps> = ({ enabled, onToggle }) => {
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-label="Settings"
-      aria-expanded={enabled}
-      className={`w-9 min-[380px]:w-10 sm:w-11 h-11 p-0 flex items-center justify-center border-l border-cyan-500/20 rounded-none transition-colors shrink-0 cursor-pointer focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400 ${
-        enabled
-          ? 'text-cyan-200 bg-cyan-500/25'
-          : 'text-cyan-300 hover:text-cyan-200 hover:bg-cyan-500/15'
-      }`}
-    >
-      <Settings2 className="w-4 h-4" aria-hidden="true" />
-    </button>
-  );
-};
+export const ParameterToggle: React.FC<ParameterToggleProps> = ({ enabled, onToggle }) => (
+  <button
+    type="button"
+    data-testid="sculpt-toggle"
+    onClick={onToggle}
+    aria-label="Sculpt parameters"
+    aria-expanded={enabled}
+    title="Sculpt Parameters (P)"
+    className={`fd-focus fd-pill-btn fd-dock-pill ${enabled ? 'fd-accent-pill' : ''}`}
+  >
+    <Icon name="sculpt" size={15} />
+    <span className="fd-dock-label leading-none">Sculpt</span>
+  </button>
+);
 
 interface ParameterPanelProps {
   fractalType: number;
@@ -57,21 +49,21 @@ interface ParameterPanelProps {
     baseColor?: string;
     accentColor?: string;
   }) => void;
+  onResetParams?: () => void;
+  onClose?: () => void;
   isDragging: boolean;
   draggingParam: string | null;
   setIsDragging: (dragging: boolean) => void;
   setDraggingParam: (param: string | null) => void;
 }
 
-/**
- * ParameterPanel Component.
- * Data-driven sliders driven by `FRACTAL_PARAM_SPECS` plus primary/accent color pickers.
- */
 export const ParameterPanel: React.FC<ParameterPanelProps> = ({
   fractalType,
   parameters,
   enabled,
   onUpdate,
+  onResetParams,
+  onClose,
   isDragging,
   draggingParam,
   setIsDragging,
@@ -84,55 +76,98 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
     setDraggingParam(null);
   };
 
-  const specs = FRACTAL_PARAM_SPECS[String(fractalType)] ?? FRACTAL_PARAM_SPECS['0'];
-  const isParamSliderDragging = draggingParam !== null && draggingParam !== 'slicer';
-  const safeBaseColor = safeHexColor(parameters.baseColor, '#6699ff');
-  const safeAccentColor = safeHexColor(parameters.accentColor, '#3366cc');
-  const dragShadowCls = isParamSliderDragging ? '[text-shadow:0_1px_5px_rgba(0,0,0,0.95)]' : '';
+  const key = String(fractalType);
+  const specs = FRACTAL_PARAM_SPECS[key] ?? FRACTAL_PARAM_SPECS['0'];
+  const cfg = FRACTAL_CONFIGS[key] ?? FRACTAL_CONFIGS['0'];
+  const fractalName = FRACTAL_NAMES[key] ?? 'Mandelbulb';
+  const isParamDrag = draggingParam !== null && draggingParam !== 'slicer';
+  const safeBase = safeHexColor(parameters.baseColor, '#6699ff');
+  const safeAccent = safeHexColor(parameters.accentColor, '#3366cc');
+  const fadeOthers = isParamDrag ? 'opacity-0 pointer-events-none' : 'opacity-100';
+
+  const handleReset = () => {
+    if (onResetParams) onResetParams();
+    else {
+      onUpdate({
+        param1: cfg.parameters.param1,
+        param2: cfg.parameters.param2,
+        param3: cfg.parameters.param3,
+        baseColor: cfg.parameters.baseColor,
+        accentColor: cfg.parameters.accentColor,
+      });
+    }
+  };
 
   return (
     <div
       data-testid="parameters-panel"
-      className={`fd-params-panel fd-panel-scroll w-full p-3.5 sm:p-4 border rounded-xl animate-in fade-in slide-in-from-bottom-4 duration-500 transition-opacity max-h-[45dvh] sm:max-h-[42dvh] overflow-y-auto ${
-        isParamSliderDragging
-          ? 'bg-transparent border-transparent'
-          : 'bg-black/80 backdrop-blur-3xl border-cyan-500/40 shadow-[0_0_40px_rgba(6,182,212,0.25)]'
-      } ${isDragging && !isParamSliderDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+      {...STOP_HUD_PROPS}
+      className={`fd-dock-panel-host fd-panel-shell fd-panel-scroll sm:w-[368px] animate-in fade-in slide-in-from-bottom-4 ${
+        isParamDrag ? 'bg-transparent border-transparent fd-ghost-bg' : 'fd-surface-panel'
+      } ${isDragging && !isParamDrag ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
     >
-      <div className="fd-params-body flex flex-col gap-3 sm:gap-3.5">
-        <div
-          className={`fd-params-header flex items-center gap-2 border-b border-cyan-500/20 pb-2.5 transition-opacity duration-300 ${
-            isParamSliderDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'
-          }`}
-        >
-          <Settings2 className="w-3 h-3 text-cyan-400" aria-hidden="true" />
-          <span className="text-[10px] font-mono uppercase text-cyan-300 tracking-[0.2em]">
-            Fractal Parameters
-          </span>
+      <div aria-hidden="true" className={`fd-drag-handle sm:hidden ${fadeOthers}`} />
+
+      <div className="flex flex-col gap-3">
+        <div className={`fd-panel-head transition-opacity ${fadeOthers}`}>
+          <div className="flex flex-col min-w-0">
+            <span className="fd-kicker truncate">{fractalName}</span>
+            <span className="font-serif text-lg fd-ink leading-tight">Sculpt</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleReset}
+              aria-label="Reset fractal parameters"
+              title="Reset parameters to defaults (keeps camera)"
+              className="fd-focus fd-close-btn min-h-11 sm:min-h-8 px-3 sm:px-2.5 gap-1.5 text-[11px] font-medium"
+            >
+              <Icon name="reset" size={12} />
+              <span>Reset</span>
+            </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close sculpt panel"
+                className="fd-focus fd-close-btn fd-close-sq"
+              >
+                <Icon name="close" size={14} />
+              </button>
+            )}
+          </div>
         </div>
 
         {specs.map((spec) => {
           const val = parameters[spec.key];
+          const defVal = cfg.parameters[spec.key];
           const decimals = spec.step < 0.01 ? 3 : 2;
+          const span = Math.max(1e-6, spec.max - spec.min);
+          const pct = Math.max(0, Math.min(100, ((val - spec.min) / span) * 100));
+          const defPct = Math.max(0, Math.min(100, ((defVal - spec.min) / span) * 100));
+          const isBipolar = spec.min < 0 && spec.max > 0;
+          const zeroPct = isBipolar ? ((0 - spec.min) / span) * 100 : 0;
+          const fillLeft = isBipolar ? Math.min(zeroPct, pct) : 0;
+          const fillWidth = isBipolar ? Math.abs(pct - zeroPct) : pct;
+
           return (
             <div
               key={spec.key}
-              className={`flex flex-col gap-0.5 transition-opacity duration-300 ${
-                draggingParam && draggingParam !== spec.key
-                  ? 'opacity-0 pointer-events-none'
-                  : 'opacity-100'
+              className={`flex flex-col gap-0.5 transition-opacity ${
+                draggingParam && draggingParam !== spec.key ? 'opacity-0 pointer-events-none' : 'opacity-100'
               }`}
             >
-              <div className={`flex justify-between items-center ${dragShadowCls}`}>
-                <span className="text-[10px] font-mono uppercase text-cyan-300">
-                  {spec.label}
-                </span>
-                <span className="text-[10px] font-mono text-cyan-200 tabular-nums">
+              <div className={`flex justify-between items-baseline ${isParamDrag ? 'fd-drag-shadow' : ''}`}>
+                <span className="text-xs font-medium fd-ink">{spec.label}</span>
+                <span className="text-xs font-mono font-medium fd-accent-text tabular-nums">
                   {val.toFixed(decimals)}
                 </span>
               </div>
-              <div className="relative h-7 flex items-center">
-                <div className="absolute w-full h-[2px] bg-cyan-500/30" />
+              <div className="fd-slider-box">
+                <div aria-hidden="true" className="fd-rail">
+                  <div className="fd-rail-fill" style={{ left: `${fillLeft}%`, width: `${fillWidth}%` }} />
+                  <span className="fd-rail-tick" style={{ left: `${defPct}%` }} />
+                </div>
                 <input
                   type="range"
                   aria-label={spec.label}
@@ -140,6 +175,7 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
                   max={spec.max}
                   step={spec.step}
                   value={val}
+                  onDoubleClick={() => onUpdate({ [spec.key]: defVal })}
                   onMouseDown={(e) => {
                     if (e.button !== 0) return;
                     setIsDragging(true);
@@ -153,53 +189,51 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
                   onTouchEnd={stopSliderDrag}
                   onTouchCancel={stopSliderDrag}
                   onChange={(e) => onUpdate({ [spec.key]: parseFloat(e.target.value) })}
-                  className="fd-range w-full h-7 bg-transparent appearance-none cursor-pointer accent-cyan-400 relative z-10 focus-visible:outline-none"
+                  className="fd-range w-full h-9 sm:h-7 cursor-pointer relative z-10 focus-visible:outline-none"
                 />
               </div>
             </div>
           );
         })}
 
-        <div
-          className={`fd-params-colors flex flex-row gap-4 sm:gap-6 mt-0.5 transition-opacity duration-300 ${
-            isParamSliderDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'
-          }`}
-        >
-          <div className="flex flex-col gap-1.5 flex-1">
-            <div className="flex justify-between items-center">
-              <span className="text-[10px] font-mono uppercase text-cyan-300">Primary Tone</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <input
-                type="color"
-                aria-label="Primary Tone"
-                value={safeBaseColor}
-                onChange={(e) => onUpdate({ baseColor: e.target.value })}
-                className="w-8 h-8 rounded cursor-pointer bg-transparent border border-cyan-500/30 p-0 focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
-              />
-              <span className="text-[10px] font-mono text-cyan-200">
-                {safeBaseColor}
-              </span>
-            </div>
-          </div>
+        <div className={`flex items-center gap-2 pt-2.5 border-t transition-opacity ${fadeOthers}`}>
+          <label className="fd-color-well">
+            <input
+              type="color"
+              aria-label="Primary Tone"
+              value={safeBase}
+              onChange={(e) => onUpdate({ baseColor: e.target.value })}
+              className="fd-color-input fd-focus-out w-7 h-7 rounded-xs cursor-pointer shrink-0"
+            />
+            <span className="flex flex-col min-w-0">
+              <span className="text-[10px] fd-muted leading-tight">Primary</span>
+              <span className="text-[11px] font-mono uppercase fd-ink tabular-nums truncate">{safeBase}</span>
+            </span>
+          </label>
 
-          <div className="flex flex-col gap-1.5 flex-1">
-            <div className="flex justify-between items-center">
-              <span className="text-[10px] font-mono uppercase text-cyan-300">Accent Tone</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <input
-                type="color"
-                aria-label="Accent Tone"
-                value={safeAccentColor}
-                onChange={(e) => onUpdate({ accentColor: e.target.value })}
-                className="w-8 h-8 rounded cursor-pointer bg-transparent border border-cyan-500/30 p-0 focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
-              />
-              <span className="text-[10px] font-mono text-cyan-200">
-                {safeAccentColor}
-              </span>
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => onUpdate({ baseColor: safeAccent, accentColor: safeBase })}
+            aria-label="Swap primary and accent colors"
+            title="Swap Primary & Accent colors"
+            className="fd-focus fd-close-btn min-w-11 min-h-11 sm:min-w-9 sm:min-h-9 fd-muted"
+          >
+            <Icon name="swap" size={14} />
+          </button>
+
+          <label className="fd-color-well">
+            <input
+              type="color"
+              aria-label="Accent Tone"
+              value={safeAccent}
+              onChange={(e) => onUpdate({ accentColor: e.target.value })}
+              className="fd-color-input fd-focus-out w-7 h-7 rounded-xs cursor-pointer shrink-0"
+            />
+            <span className="flex flex-col min-w-0">
+              <span className="text-[10px] fd-muted leading-tight">Accent</span>
+              <span className="text-[11px] font-mono uppercase fd-ink tabular-nums truncate">{safeAccent}</span>
+            </span>
+          </label>
         </div>
       </div>
     </div>

@@ -11,15 +11,6 @@ import {
   type PreviewServerHandle,
 } from './lib/agent-harness.js';
 
-interface ParsedPath {
-  d: string;
-  fill: string;
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-}
-
 interface CliOptions {
   outDir: string;
   port: number;
@@ -74,216 +65,55 @@ function parseArgs(argv: string[]): CliOptions {
   return { outDir, port, skipDistCheck, ogSource, captureLiveOg };
 }
 
-function parseLogoPaths(svgSource: string): {
-  diamondPaths: ParsedPath[];
-  bounds: { minX: number; maxX: number; minY: number; maxY: number };
-} {
-  const pathTagRegex = /<path\b([^>]*)\/>/gi;
-  const parsed: ParsedPath[] = [];
-  let match: RegExpExecArray | null;
-
-  while ((match = pathTagRegex.exec(svgSource)) !== null) {
-    const attrs = match[1];
-    const dMatch = /\bd="([^"]+)"/i.exec(attrs);
-    const fillMatch = /\bfill="([^"]+)"/i.exec(attrs);
-    if (!dMatch || !fillMatch) continue;
-
-    const d = dMatch[1];
-    const fill = fillMatch[1];
-    const nums = d.match(/-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi);
-    if (!nums || nums.length < 2) continue;
-
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i + 1 < nums.length; i += 2) {
-      const x = Number(nums[i]);
-      const y = Number(nums[i + 1]);
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-    }
-    parsed.push({ d, fill, minX, maxX, minY, maxY });
-  }
-
-  // Filter out index 0 background rect mask (spans nearly entire 1024x1024 viewBox)
-  // and bottom wordmark glyphs ("FRACTAL DIVER" at y >= 740).
-  const diamondPaths = parsed.filter((p) => {
-    const spanW = p.maxX - p.minX;
-    const spanH = p.maxY - p.minY;
-    if (spanW > 900 && spanH > 900) return false;
-    if (p.minY >= 740) return false;
-    return true;
-  });
-
-  if (diamondPaths.length === 0) {
-    throw new Error('Could not isolate diamond mark paths from scripts/assets/logo.svg');
-  }
-
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const p of diamondPaths) {
-    if (p.minX < minX) minX = p.minX;
-    if (p.maxX > maxX) maxX = p.maxX;
-    if (p.minY < minY) minY = p.minY;
-    if (p.maxY > maxY) maxY = p.maxY;
-  }
-
-  return { diamondPaths, bounds: { minX, maxX, minY, maxY } };
-}
-
-function pointToLineDist(
-  px: number,
-  py: number,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-): { dist: number; t: number } {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq < 1e-6) {
-    return { dist: Math.hypot(px - ax, py - ay), t: 0 };
-  }
-  const t = ((px - ax) * dx + (py - ay) * dy) / lenSq;
-  const projX = ax + t * dx;
-  const projY = ay + t * dy;
-  return { dist: Math.hypot(px - projX, py - projY), t };
-}
-
-function quantizeHexColor(hex: string): string {
-  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
-  if (!m) return hex;
-  const r = parseInt(m[1].slice(0, 2), 16);
-  const g = parseInt(m[1].slice(2, 4), 16);
-  const b = parseInt(m[1].slice(4, 6), 16);
-  // Dark interior cavity voids map cleanly to pure #000000 against the black badge background
-  if (r < 16 && g < 22 && b < 22) return '#000000';
-  // Collapse minor SVG auto-trace RGB jitter (e.g. #57F3EE vs #58F3EF)
-  const snap = (v: number) => Math.min(255, Math.round(v / 8) * 8);
-  return `#${[snap(r), snap(g), snap(b)]
-    .map((v) => v.toString(16).padStart(2, '0'))
-    .join('')}`;
-}
-
-function convertAndSimplifyPath(
-  d: string,
-  cx: number,
-  cy: number,
-  scale: number,
-  size: number,
-): string {
-  const mapX = (v: number) => Math.round((v - cx) * scale + size / 2);
-  const mapY = (v: number) => Math.round((v - cy) * scale + size / 2);
-  const tokens = d.match(/[MCz]|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi) ?? [];
-
-  const out: string[] = [];
-  let i = 0;
-  let curX = 0;
-  let curY = 0;
-  let startX = 0;
-  let startY = 0;
-  let lastCmd = '';
-
-  while (i < tokens.length) {
-    const tok = tokens[i];
-    if (tok === 'z' || tok === 'Z') {
-      out.push('z');
-      curX = startX;
-      curY = startY;
-      lastCmd = 'z';
-      i += 1;
-      continue;
-    }
-    if (tok === 'M' && i + 2 < tokens.length) {
-      const x = mapX(Number(tokens[i + 1]));
-      const y = mapY(Number(tokens[i + 2]));
-      out.push(`M${x} ${y}`);
-      curX = x;
-      curY = y;
-      startX = x;
-      startY = y;
-      lastCmd = 'M';
-      i += 3;
-      continue;
-    }
-    if (tok === 'C' && i + 6 < tokens.length) {
-      const x1 = mapX(Number(tokens[i + 1]));
-      const y1 = mapY(Number(tokens[i + 2]));
-      const x2 = mapX(Number(tokens[i + 3]));
-      const y2 = mapY(Number(tokens[i + 4]));
-      const x3 = mapX(Number(tokens[i + 5]));
-      const y3 = mapY(Number(tokens[i + 6]));
-
-      const d1 = pointToLineDist(x1, y1, curX, curY, x3, y3);
-      const d2 = pointToLineDist(x2, y2, curX, curY, x3, y3);
-      if (d1.dist <= 0.85 && d2.dist <= 0.85 && d1.t >= -0.05 && d1.t <= 1.05 && d2.t >= -0.05 && d2.t <= 1.05) {
-        if (x3 !== curX || y3 !== curY) {
-          out.push(lastCmd === 'L' ? `${x3} ${y3}` : `L${x3} ${y3}`);
-          lastCmd = 'L';
-        }
-      } else {
-        const coords = `${x1} ${y1} ${x2} ${y2} ${x3} ${y3}`;
-        out.push(lastCmd === 'C' ? coords : `C${coords}`);
-        lastCmd = 'C';
-      }
-      curX = x3;
-      curY = y3;
-      i += 7;
-      continue;
-    }
-    i += 1;
-  }
-
-  return out.join(' ').replace(/ z/g, 'z');
-}
-
-function buildCompactMarkSvg(
-  diamondPaths: ParsedPath[],
-  bounds: { minX: number; maxX: number; minY: number; maxY: number },
-  options: {
-    targetRatio: number;
-    roundedBadge: boolean;
-    transparentBackground?: boolean;
-  },
-): string {
+/**
+ * Generates the pure geometric Obsidian Octagram brand mark (Mark 1) in brushed warm gold
+ * across favicon, app icon, W3C 80%-safe maskable icon, and transparent overlay variants.
+ * Crisp at 16px browser tabs through 512px launchers with < 2 KB vector output.
+ */
+function buildMark1Svg(options: {
+  scale: number;
+  roundedBadge: boolean;
+  transparentBackground?: boolean;
+}): string {
   const size = 512;
-  const cx = (bounds.minX + bounds.maxX) / 2;
-  const cy = (bounds.minY + bounds.maxY) / 2;
-  const span = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
-  const scale = (size * options.targetRatio) / span;
+  const bg = '#0E0D10';
+  const s = options.scale;
+  const half = size / 2;
 
-  // Group in paint order cleanly: coalesce consecutive paths that share quantized fill color
-  const coalesced: Array<{ fill: string; dParts: string[] }> = [];
-  for (const p of diamondPaths) {
-    const fill = quantizeHexColor(p.fill);
-    if (fill === 'none') continue;
-    const compactD = convertAndSimplifyPath(p.d, cx, cy, scale, size);
-    if (!compactD) continue;
-    const prev = coalesced[coalesced.length - 1];
-    if (prev && prev.fill === fill) {
-      prev.dParts.push(compactD);
-    } else {
-      coalesced.push({ fill, dParts: [compactD] });
-    }
-  }
-
-  const pathsMarkup = coalesced
-    .map((group) => `<path fill="${group.fill}" d="${group.dParts.join('')}"/>`)
-    .join('');
-
-  const bgMarkup = options.transparentBackground
+  const badgeBg = options.transparentBackground
     ? ''
     : options.roundedBadge
-      ? `<rect width="${size}" height="${size}" rx="112" fill="#000000"/><rect x="4" y="4" width="${size - 8}" height="${size - 8}" rx="108" fill="none" stroke="#22d3ee" stroke-opacity="0.35" stroke-width="6"/>`
-      : `<rect width="${size}" height="${size}" fill="#000000"/>`;
+      ? `<rect x="8" y="8" width="496" height="496" rx="112" fill="${bg}"/>` +
+        `<rect x="8" y="8" width="496" height="496" rx="112" fill="url(#fd_glow)"/>` +
+        `<rect x="11" y="11" width="490" height="490" rx="109" fill="none" stroke="#E2B887" stroke-opacity="0.28" stroke-width="6"/>`
+      : `<rect width="512" height="512" fill="${bg}"/>` +
+        `<rect width="512" height="512" fill="url(#fd_glow)"/>`;
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">${bgMarkup}${pathsMarkup}</svg>\n`;
+  const octagram =
+    `<g transform="translate(${half} ${half}) scale(${s}) translate(-50 -50)">` +
+    `<rect x="24" y="24" width="52" height="52" rx="3" fill="none" stroke="url(#fd_gold)" stroke-width="6.2" stroke-linejoin="round"/>` +
+    `<rect x="24" y="24" width="52" height="52" rx="3" transform="rotate(45 50 50)" fill="none" stroke="url(#fd_gold)" stroke-width="6.2" stroke-linejoin="round" opacity="0.88"/>` +
+    `<rect x="39" y="39" width="22" height="22" rx="2" transform="rotate(45 50 50)" fill="#F5E1C3" fill-opacity="0.14" stroke="url(#fd_gold)" stroke-width="5.2" stroke-linejoin="round"/>` +
+    `<circle cx="50" cy="50" r="4.6" fill="#D4A36A"/>` +
+    `</g>`;
+
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">` +
+    `<defs>` +
+    `<linearGradient id="fd_gold" x1="15%" y1="10%" x2="85%" y2="90%">` +
+    `<stop offset="0%" stop-color="#F7E6CA"/>` +
+    `<stop offset="52%" stop-color="#E2B887"/>` +
+    `<stop offset="100%" stop-color="#C89359"/>` +
+    `</linearGradient>` +
+    `<radialGradient id="fd_glow" cx="50%" cy="22%" r="72%">` +
+    `<stop offset="0%" stop-color="#F5E1C3" stop-opacity="0.16"/>` +
+    `<stop offset="68%" stop-color="${bg}" stop-opacity="0"/>` +
+    `</radialGradient>` +
+    `</defs>` +
+    badgeBg +
+    octagram +
+    `</svg>\n`
+  );
 }
 
 /**
@@ -292,8 +122,8 @@ function buildCompactMarkSvg(
 function buildMultiSizeIco(entries: Array<{ size: number; png: Buffer }>): Buffer {
   const count = entries.length;
   const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); // reserved
-  header.writeUInt16LE(1, 2); // type = ICO
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2);
   header.writeUInt16LE(count, 4);
 
   const dirEntries: Buffer[] = [];
@@ -303,10 +133,10 @@ function buildMultiSizeIco(entries: Array<{ size: number; png: Buffer }>): Buffe
     const dir = Buffer.alloc(16);
     dir.writeUInt8(size >= 256 ? 0 : size, 0);
     dir.writeUInt8(size >= 256 ? 0 : size, 1);
-    dir.writeUInt8(0, 2); // color palette
-    dir.writeUInt8(0, 3); // reserved
-    dir.writeUInt16LE(1, 4); // planes
-    dir.writeUInt16LE(32, 6); // bits per pixel
+    dir.writeUInt8(0, 2);
+    dir.writeUInt8(0, 3);
+    dir.writeUInt16LE(1, 4);
+    dir.writeUInt16LE(32, 6);
     dir.writeUInt32LE(png.length, 8);
     dir.writeUInt32LE(offset, 12);
     dirEntries.push(dir);
@@ -398,8 +228,8 @@ async function captureMandelboxMaster(browser: Browser, url: string): Promise<Bu
           param1: 1.92,
           param2: 0.22,
           param3: 1.0,
-          baseColor: '#ec4899',
-          accentColor: '#22d3ee',
+          baseColor: '#cba17c',
+          accentColor: '#b37229',
         },
       });
       const style = document.createElement('style');
@@ -421,10 +251,15 @@ async function captureMandelboxMaster(browser: Browser, url: string): Promise<Bu
   }
 }
 
+/**
+ * Composes the 1200x630 Open Graph preview card (Card C layout + Mark 1 emblem):
+ * preserves the exact Julia fractal spiral geometry from `og-hero-source.jpg` while remapping
+ * its palette into warm sandstone & antique bronze-gold to harmonize with the classic editorial UI.
+ */
 async function composeOgImage(
   browser: Browser,
   bgImageBuf: Buffer,
-  transparentMarkSvg: string,
+  badgeSvg: string,
 ): Promise<Buffer> {
   const context = await createConfiguredContext(browser, {
     viewport: { width: 1200, height: 630 },
@@ -435,21 +270,12 @@ async function composeOgImage(
     const mimeType =
       bgImageBuf[0] === 0xff && bgImageBuf[1] === 0xd8 ? 'image/jpeg' : 'image/png';
     const masterUrl = `data:${mimeType};base64,${bgImageBuf.toString('base64')}`;
-    const markUrl = `data:image/svg+xml;base64,${Buffer.from(transparentMarkSvg, 'utf8').toString('base64')}`;
+    const badgeUrl = `data:image/svg+xml;base64,${Buffer.from(badgeSvg, 'utf8').toString('base64')}`;
 
     await page.setContent(`
       <!doctype html>
       <html>
-        <body style="margin:0;background:#000000;overflow:hidden;">
-          <svg width="0" height="0" style="position:absolute;">
-            <filter id="og-crisp">
-              <feConvolveMatrix
-                order="3"
-                kernelMatrix="0 -0.16 0 -0.16 1.64 -0.16 0 -0.16 0"
-                preserveAlpha="true"
-              />
-            </filter>
-          </svg>
+        <body style="margin:0;background:#080709;overflow:hidden;">
           <canvas id="og" width="1200" height="630" style="width:1200px;height:630px;display:block;"></canvas>
         </body>
       </html>
@@ -466,140 +292,242 @@ async function composeOgImage(
           });
 
         const [bgImg, logoImg] = await Promise.all([loadImg(bgSrc), loadImg(logoSrc)]);
+
         const canvas = document.getElementById('og') as HTMLCanvasElement;
         const ctx = canvas.getContext('2d');
         if (!ctx) throw new Error('2D context unavailable');
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
 
-        // 1. Pure #000000 backdrop + hero fractal background
-        ctx.fillStyle = '#000000';
+        // 1. Deep warm obsidian backdrop
+        ctx.fillStyle = '#080709';
         ctx.fillRect(0, 0, 1200, 630);
 
+        // 2. Render original Julia spiral into an offscreen buffer and remap its palette cleanly
+        // into warm gilded sandstone / bronze-ochre while keeping 100% of its sculptural shading.
+        const heroCanvas = document.createElement('canvas');
+        heroCanvas.width = 1200;
+        heroCanvas.height = 630;
+        const hctx = heroCanvas.getContext('2d');
+        if (!hctx) throw new Error('Offscreen 2D context unavailable');
+        hctx.imageSmoothingEnabled = true;
+        hctx.imageSmoothingQuality = 'high';
+
         if (bgImg.height > bgImg.width) {
-          // Rotate 90deg CW so 472x1024 portrait becomes 1024x472 widescreen seamlessly on the right
-          const scale = 630 / bgImg.width;
-          const dx = 36;
-          const dy = 0;
-          ctx.save();
-          ctx.filter = 'url(#og-crisp) contrast(1.04) saturate(1.06)';
-          ctx.setTransform(0, scale, -scale, 0, dx + bgImg.height * scale, dy);
-          ctx.drawImage(bgImg, 0, 0);
-          ctx.restore();
+          // Cover-crop portrait spiral on the right side (matching Card C composition)
+          const targetW = 790;
+          const targetH = 630;
+          const scale = Math.max(targetW / bgImg.width, targetH / bgImg.height);
+          const drawW = bgImg.width * scale;
+          const drawH = bgImg.height * scale;
+          const dx = 1200 - targetW + (targetW - drawW) * 0.5;
+          const dy = (targetH - drawH) * 0.44;
+          hctx.save();
+          hctx.beginPath();
+          hctx.rect(1200 - targetW, 0, targetW, targetH);
+          hctx.clip();
+          hctx.drawImage(bgImg, dx, dy, drawW, drawH);
+          hctx.restore();
         } else {
-          // Cover-fit landscape source across 1200x630
           const scale = Math.max(1200 / bgImg.width, 630 / bgImg.height);
           const w = bgImg.width * scale;
           const h = bgImg.height * scale;
-          ctx.drawImage(bgImg, (1200 - w) / 2, (630 - h) / 2, w, h);
+          hctx.drawImage(bgImg, (1200 - w) / 2, (630 - h) / 2, w, h);
         }
 
-        // 2. Left readability & seam-feather scrim in pure black alpha stops
-        const leftScrim = ctx.createLinearGradient(0, 0, 640, 0);
-        leftScrim.addColorStop(0.0, 'rgba(0, 0, 0, 0.98)');
-        leftScrim.addColorStop(0.14, 'rgba(0, 0, 0, 0.92)');
-        leftScrim.addColorStop(0.42, 'rgba(0, 0, 0, 0.78)');
-        leftScrim.addColorStop(0.72, 'rgba(0, 0, 0, 0.34)');
-        leftScrim.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
-        ctx.fillStyle = leftScrim;
+        const imgData = hctx.getImageData(0, 0, 1200, 630);
+        const px = imgData.data;
+        for (let i = 0; i < px.length; i += 4) {
+          const r = px[i] / 255;
+          const g = px[i + 1] / 255;
+          const b = px[i + 2] / 255;
+          const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          if (luma < 0.012) continue;
+
+          // Subtle contrast curve & warm sandstone/bronze/parchment ramp preserving pink edge highlights
+          const t = Math.pow(Math.min(1, luma * 1.14), 0.94);
+          const warmBias = Math.max(0, r - g * 0.55); // original lilac/rose rim highlights
+
+          let outR: number;
+          let outG: number;
+          let outB: number;
+          if (t < 0.45) {
+            const u = t / 0.45;
+            outR = 26 + u * (152 - 26);
+            outG = 17 + u * (104 - 17);
+            outB = 11 + u * (60 - 11);
+          } else {
+            const u = (t - 0.45) / 0.55;
+            outR = 152 + u * (244 - 152);
+            outG = 104 + u * (212 - 104);
+            outB = 60 + u * (164 - 60);
+          }
+
+          // Gently tint original warm rim fringes toward antique terracotta-copper
+          if (warmBias > 0.04) {
+            const wMix = Math.min(0.42, warmBias * 1.2);
+            outR = outR * (1 - wMix) + 234 * wMix;
+            outG = outG * (1 - wMix) + 158 * wMix;
+            outB = outB * (1 - wMix) + 122 * wMix;
+          }
+
+          px[i] = Math.max(0, Math.min(255, Math.round(outR)));
+          px[i + 1] = Math.max(0, Math.min(255, Math.round(outG)));
+          px[i + 2] = Math.max(0, Math.min(255, Math.round(outB)));
+        }
+        hctx.putImageData(imgData, 0, 0);
+        ctx.drawImage(heroCanvas, 0, 0);
+
+        // 3. Seamless left obsidian editorial fade + warm candlelight aura behind emblem
+        const leftFade = ctx.createLinearGradient(0, 0, 920, 0);
+        leftFade.addColorStop(0.0, '#080709');
+        leftFade.addColorStop(0.42, '#080709');
+        leftFade.addColorStop(0.58, 'rgba(8, 7, 9, 0.86)');
+        leftFade.addColorStop(0.80, 'rgba(8, 7, 9, 0.14)');
+        leftFade.addColorStop(1.0, 'rgba(8, 7, 9, 0.0)');
+        ctx.fillStyle = leftFade;
         ctx.fillRect(0, 0, 1200, 630);
 
-        // Gentle vertical frame vignette
-        const vertVignette = ctx.createLinearGradient(0, 0, 0, 630);
-        vertVignette.addColorStop(0.0, 'rgba(0, 0, 0, 0.28)');
-        vertVignette.addColorStop(0.12, 'rgba(0, 0, 0, 0.0)');
-        vertVignette.addColorStop(0.88, 'rgba(0, 0, 0, 0.0)');
-        vertVignette.addColorStop(1.0, 'rgba(0, 0, 0, 0.34)');
-        ctx.fillStyle = vertVignette;
+        const warmAura = ctx.createRadialGradient(132, 134, 10, 132, 134, 240);
+        warmAura.addColorStop(0, 'rgba(226, 184, 135, 0.14)');
+        warmAura.addColorStop(1, 'rgba(226, 184, 135, 0)');
+        ctx.fillStyle = warmAura;
+        ctx.fillRect(0, 0, 520, 420);
+
+        const vertVig = ctx.createLinearGradient(0, 0, 0, 630);
+        vertVig.addColorStop(0.0, 'rgba(8, 7, 9, 0.30)');
+        vertVig.addColorStop(0.14, 'rgba(8, 7, 9, 0)');
+        vertVig.addColorStop(0.84, 'rgba(8, 7, 9, 0)');
+        vertVig.addColorStop(1.0, 'rgba(8, 7, 9, 0.42)');
+        ctx.fillStyle = vertVig;
         ctx.fillRect(0, 0, 1200, 630);
 
-        // 3. Harmonized seafoam-jade aura behind brand badge
-        const cyanAura = ctx.createRadialGradient(132, 162, 10, 132, 162, 190);
-        cyanAura.addColorStop(0, 'rgba(45, 212, 191, 0.20)');
-        cyanAura.addColorStop(1, 'rgba(45, 212, 191, 0)');
-        ctx.fillStyle = cyanAura;
-        ctx.fillRect(0, 0, 420, 420);
+        // 4. Top-left: Mark 1 emblem + technical eyebrow (ZERO theme-naming copy)
+        const bx = 72;
+        const by = 60;
+        const bs = 66;
+        ctx.drawImage(logoImg, bx, by, bs, bs);
 
-        // 4. Framed dark glass badge + diamond mark
-        const bx = 68;
-        const by = 88;
-        const bs = 104;
-        ctx.save();
-        ctx.beginPath();
-        ctx.roundRect(bx, by, bs, bs, 24);
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.92)';
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = 'rgba(45, 212, 191, 0.45)';
-        ctx.stroke();
-        ctx.restore();
-        ctx.drawImage(logoImg, bx + 10, by + 10, bs - 20, bs - 20);
+        ctx.fillStyle = '#E2B887';
+        ctx.font = '600 13.5px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.fillText('WEBGPU  ·  WGSL RAYMARCHER', bx + bs + 18, by + 38);
 
-        // Eyebrow badge next to mark
-        const tagX = bx + bs + 22;
-        const tagY = by + 35;
-        ctx.font = '600 15px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-        const tagText = 'WEBGPU • WGSL RAYMARCHER';
-        ctx.fillStyle = 'rgba(45, 212, 191, 0.14)';
-        const tagW = ctx.measureText(tagText).width + 28;
-        ctx.beginPath();
-        ctx.roundRect(tagX, tagY, tagW, 32, 999);
-        ctx.fill();
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = 'rgba(45, 212, 191, 0.45)';
-        ctx.stroke();
-        ctx.fillStyle = '#5eead4';
-        ctx.fillText(tagText, tagX + 14, tagY + 21);
+        // 5. Center-left: Title Lockup A (Roman `Fractal` + italic brass `Diver`) + hairline rule + functional copy
+        ctx.font = '400 76px "Baskerville", "Hoefler Text", Georgia, serif';
+        ctx.fillStyle = '#F6F1E8';
+        ctx.fillText('Fractal', bx, 296);
+        const fractalW = ctx.measureText('Fractal ').width;
+        ctx.font = 'italic 400 76px "Baskerville", "Hoefler Text", Georgia, serif';
+        ctx.fillStyle = '#E8C391';
+        ctx.fillText('Diver', bx + fractalW, 296);
 
-        // 5. Title & subtitle
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = '800 66px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-        ctx.fillText('Fractal Diver', bx, 276);
-
-        const ruleGrad = ctx.createLinearGradient(bx, 0, bx + 180, 0);
-        ruleGrad.addColorStop(0, '#2dd4bf');
-        ruleGrad.addColorStop(0.55, '#22d3ee');
-        ruleGrad.addColorStop(1, '#d8b4fe');
+        const ruleGrad = ctx.createLinearGradient(bx, 0, bx + 150, 0);
+        ruleGrad.addColorStop(0, '#E2B887');
+        ruleGrad.addColorStop(1, 'rgba(226, 184, 135, 0.12)');
         ctx.fillStyle = ruleGrad;
-        ctx.fillRect(bx, 298, 180, 4);
+        ctx.fillRect(bx, 318, 150, 1.5);
 
-        ctx.fillStyle = 'rgba(226, 232, 240, 0.92)';
-        ctx.font = '500 28px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-        ctx.fillText('Real-time 3D fractals in your browser.', bx, 354);
+        ctx.fillStyle = '#EDE8DF';
+        ctx.font = '400 25px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.fillText('Real-time 3D fractals in your browser.', bx, 368);
 
-        ctx.fillStyle = 'rgba(203, 213, 225, 0.94)';
-        ctx.font = '400 21px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-        ctx.fillText('Interactive raymarching, CSG slicing & 4K export.', bx, 392);
+        ctx.fillStyle = '#B5AFA4';
+        ctx.font = '400 19px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.fillText('64-bit deep zoom, CSG slicing, interior flight & 4K export.', bx, 406);
 
-        // 6. Fractal pills + live domain footer
-        const pills = ['Julia', 'Mandelbulb', 'Mandelbox', 'Menger', 'Apollonian'];
-        let px = bx;
-        const py = 446;
-        ctx.font = '600 15px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-        for (let i = 0; i < pills.length; i++) {
-          const label = pills[i];
-          const pw = ctx.measureText(label).width + 24;
-          const isHighlight = i === 0;
-          ctx.beginPath();
-          ctx.roundRect(px, py, pw, 34, 8);
-          ctx.fillStyle = isHighlight ? 'rgba(45, 212, 191, 0.18)' : 'rgba(15, 23, 42, 0.80)';
-          ctx.fill();
+        // Functional capability plates (sharp 2px double-hairline Copperplate Folio tags)
+        const tags = ['10¹³× Zoom', '6 Worlds', 'CSG Slicer', '4K Export'];
+        let tx = bx;
+        const ty = 446;
+        ctx.font = '500 13.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        for (const tag of tags) {
+          const tw = ctx.measureText(tag).width + 22;
+          ctx.fillStyle = 'rgba(15, 14, 16, 0.92)';
+          ctx.fillRect(tx, ty, tw, 30);
           ctx.lineWidth = 1;
-          ctx.strokeStyle = isHighlight ? 'rgba(94, 234, 212, 0.55)' : 'rgba(45, 212, 191, 0.28)';
-          ctx.stroke();
-          ctx.fillStyle = isHighlight ? '#99f6e4' : '#cbd5e1';
-          ctx.fillText(label, px + 12, py + 22);
-          px += pw + 10;
+          ctx.strokeStyle = 'rgba(226, 184, 135, 0.38)';
+          ctx.strokeRect(tx + 0.5, ty + 0.5, tw - 1, 29);
+          ctx.strokeStyle = 'rgba(246, 241, 232, 0.09)';
+          ctx.strokeRect(tx + 3.5, ty + 3.5, tw - 7, 23);
+          ctx.fillStyle = '#E2B887';
+          ctx.fillText(tag, tx + 11, ty + 20);
+          tx += tw + 9;
         }
 
-        ctx.fillStyle = 'rgba(94, 234, 212, 0.82)';
-        ctx.font = '600 16px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-        ctx.fillText('fractal.skorupski.org', bx, 560);
+        // Bottom-left domain
+        ctx.fillStyle = '#9B958C';
+        ctx.font = '500 16px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText('fractal.skorupski.org', bx, 566);
 
-        // Subtle outer border hairline
-        ctx.strokeStyle = 'rgba(45, 212, 191, 0.22)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(1, 1, 1198, 628);
+        // 6. Bottom-right: Sharp Copperplate Folio Mini Toolbar inset
+        const dockW = 358;
+        const dockH = 46;
+        const dockX = 1200 - dockW - 40;
+        const dockY = 630 - dockH - 36;
+
+        ctx.save();
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+        ctx.shadowBlur = 28;
+        ctx.shadowOffsetY = 10;
+        ctx.fillStyle = 'rgba(15, 14, 16, 0.92)';
+        ctx.fillRect(dockX, dockY, dockW, dockH);
+        ctx.restore();
+
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(226, 184, 135, 0.40)';
+        ctx.strokeRect(dockX + 0.5, dockY + 0.5, dockW - 1, dockH - 1);
+        ctx.strokeStyle = 'rgba(246, 241, 232, 0.10)';
+        ctx.strokeRect(dockX + 3.5, dockY + 3.5, dockW - 7, dockH - 7);
+
+        // Sharp square-cropped golden Julia thumbnail inside mini bar
+        const thumbX = dockX + 10;
+        const thumbY = dockY + 9;
+        ctx.drawImage(heroCanvas, 580, 145, 340, 340, thumbX, thumbY, 28, 28);
+        ctx.strokeStyle = 'rgba(226, 184, 135, 0.42)';
+        ctx.strokeRect(thumbX + 0.5, thumbY + 0.5, 27, 27);
+
+        ctx.fillStyle = '#F6F1E8';
+        ctx.font = '400 14.5px "Baskerville", Georgia, serif';
+        ctx.fillText('Julia Set', dockX + 47, dockY + 28);
+
+        // Full-height tabular hairline dividers + scale + Slice | Sculpt
+        ctx.fillStyle = 'rgba(226, 184, 135, 0.22)';
+        ctx.fillRect(dockX + 114, dockY + 4, 1, dockH - 8);
+
+        ctx.fillStyle = '#E2B887';
+        ctx.font = '500 12.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText('4.1×10⁷×', dockX + 127, dockY + 27);
+
+        ctx.fillStyle = 'rgba(226, 184, 135, 0.22)';
+        ctx.fillRect(dockX + 206, dockY + 4, 1, dockH - 8);
+
+        ctx.fillStyle = '#E2B887';
+        ctx.font = '500 12.5px "Avenir Next", -apple-system, sans-serif';
+        ctx.fillText('Slice', dockX + 225, dockY + 27);
+        ctx.fillRect(dockX + 210, dockY + dockH - 6, 58, 2);
+
+        ctx.fillStyle = 'rgba(226, 184, 135, 0.22)';
+        ctx.fillRect(dockX + 272, dockY + 4, 1, dockH - 8);
+
+        ctx.fillStyle = '#B5AFA4';
+        ctx.fillText('Sculpt', dockX + 292, dockY + 27);
+
+        // Outer Copperplate Folio double-hairline frame + corner registration brackets
+        ctx.strokeStyle = 'rgba(226, 184, 135, 0.30)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(10.5, 10.5, 1179, 609);
+        ctx.strokeStyle = 'rgba(246, 241, 232, 0.09)';
+        ctx.strokeRect(16.5, 16.5, 1167, 597);
+        ctx.fillStyle = 'rgba(226, 184, 135, 0.72)';
+        for (const [cx0, cy0, dx, dy] of [
+          [22, 22, 1, 1],
+          [1178, 22, -1, 1],
+          [22, 608, 1, -1],
+          [1178, 608, -1, -1],
+        ]) {
+          ctx.fillRect(dx > 0 ? cx0 : cx0 - 14, cy0, 14, 1.5);
+          ctx.fillRect(cx0, dy > 0 ? cy0 : cy0 - 14, 1.5, 14);
+        }
 
         // Encode JPEG under 240 KB cleanly (WhatsApp limit is 300 KB)
         for (const q of [0.90, 0.86, 0.82, 0.78]) {
@@ -611,7 +539,7 @@ async function composeOgImage(
         }
         return canvas.toDataURL('image/jpeg', 0.82);
       },
-      { bgSrc: masterUrl, logoSrc: markUrl },
+      { bgSrc: masterUrl, logoSrc: badgeUrl },
     );
 
     const b64 = jpegDataUrl.replace(/^data:image\/jpeg;base64,/, '');
@@ -645,47 +573,47 @@ async function renderVerificationSheet(
     await page.setContent(`
       <!doctype html>
       <html>
-        <body style="margin:0;padding:32px;background:#090d16;color:#e2e8f0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">
-          <h2 style="margin:0 0 18px;font-size:18px;color:#67e8f9;letter-spacing:0.08em;">
+        <body style="margin:0;padding:32px;background:#0A090C;color:#F5F3EF;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">
+          <h2 style="margin:0 0 18px;font-size:18px;color:#E2B887;letter-spacing:0.08em;">
             FRACTAL DIVER — LAUNCHER & SOCIAL PREVIEW VERIFICATION
           </h2>
           <div style="display:flex;gap:28px;align-items:flex-start;">
             <div>
-              <div style="margin-bottom:8px;font-size:12px;color:#94a3b8;">
+              <div style="margin-bottom:8px;font-size:12px;color:#B4B0A8;">
                 og-image.jpg (1200x630, ${(assets.ogBytes / 1024).toFixed(1)} KB)
               </div>
-              <img src="${toUrl(assets.ogJpg, 'image/jpeg')}" style="width:760px;height:399px;border:1px solid rgba(34,211,238,0.35);border-radius:10px;display:block;" />
+              <img src="${toUrl(assets.ogJpg, 'image/jpeg')}" style="width:760px;height:399px;border:1px solid rgba(226,184,135,0.32);border-radius:10px;display:block;" />
             </div>
             <div style="display:flex;flex-direction:column;gap:18px;flex:1;">
-              <div style="padding:14px;background:#0f172a;border-radius:10px;border:1px solid #1e293b;">
-                <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
+              <div style="padding:14px;background:#141316;border-radius:10px;border:1px solid rgba(255,255,255,0.10);">
+                <div style="font-size:11px;color:#B4B0A8;margin-bottom:10px;">
                   favicon.svg (${(assets.faviconSvgBytes / 1024).toFixed(1)} KB) — Dark & Light Tab Chrome
                 </div>
                 <div style="display:flex;gap:14px;align-items:center;">
-                  <div style="padding:8px 14px;background:#1e293b;border-radius:8px;display:flex;align-items:center;gap:8px;">
+                  <div style="padding:8px 14px;background:#1E1D21;border-radius:8px;display:flex;align-items:center;gap:8px;">
                     <img src="${toUrl(assets.faviconPng32, 'image/png')}" width="16" height="16"/>
                     <span style="font-size:12px;">Fractal Diver</span>
                   </div>
-                  <div style="padding:8px 14px;background:#f8fafc;color:#0f172a;border-radius:8px;display:flex;align-items:center;gap:8px;">
+                  <div style="padding:8px 14px;background:#F5F3EF;color:#141316;border-radius:8px;display:flex;align-items:center;gap:8px;">
                     <img src="${toUrl(assets.faviconPng32, 'image/png')}" width="16" height="16"/>
                     <span style="font-size:12px;">Fractal Diver</span>
                   </div>
                 </div>
               </div>
               <div style="display:flex;gap:18px;">
-                <div style="padding:14px;background:#0f172a;border-radius:10px;border:1px solid #1e293b;">
-                  <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">icon-512 (any)</div>
+                <div style="padding:14px;background:#141316;border-radius:10px;border:1px solid rgba(255,255,255,0.10);">
+                  <div style="font-size:11px;color:#B4B0A8;margin-bottom:8px;">icon-512 (any)</div>
                   <img src="${toUrl(assets.icon512, 'image/png')}" width="120" height="120" style="border-radius:24px;display:block;"/>
                 </div>
-                <div style="padding:14px;background:#0f172a;border-radius:10px;border:1px solid #1e293b;">
-                  <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">apple-touch (180)</div>
+                <div style="padding:14px;background:#141316;border-radius:10px;border:1px solid rgba(255,255,255,0.10);">
+                  <div style="font-size:11px;color:#B4B0A8;margin-bottom:8px;">apple-touch (180)</div>
                   <img src="${toUrl(assets.appleTouch180, 'image/png')}" width="120" height="120" style="border-radius:27px;display:block;"/>
                 </div>
-                <div style="padding:14px;background:#0f172a;border-radius:10px;border:1px solid #1e293b;position:relative;">
-                  <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">maskable (80% safe)</div>
+                <div style="padding:14px;background:#141316;border-radius:10px;border:1px solid rgba(255,255,255,0.10);position:relative;">
+                  <div style="font-size:11px;color:#B4B0A8;margin-bottom:8px;">maskable (80% safe)</div>
                   <div style="position:relative;width:120px;height:120px;">
                     <img src="${toUrl(assets.maskable512, 'image/png')}" width="120" height="120" style="display:block;"/>
-                    <div style="position:absolute;inset:12px;border:2px dashed #f472b6;border-radius:9999px;pointer-events:none;"></div>
+                    <div style="position:absolute;inset:12px;border:2px dashed #E2B887;border-radius:9999px;pointer-events:none;"></div>
                   </div>
                 </div>
               </div>
@@ -704,35 +632,12 @@ async function renderVerificationSheet(
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   const publicDir = path.join(REPO_ROOT, 'public');
-  const logoPath = path.join(REPO_ROOT, 'scripts', 'assets', 'logo.svg');
-  const logoSource = fs.readFileSync(logoPath, 'utf8');
 
-  const { diamondPaths, bounds } = parseLogoPaths(logoSource);
-  console.log(
-    `[generate-icons] Parsed ${diamondPaths.length} diamond mark paths (bounds: x=${bounds.minX.toFixed(1)}..${bounds.maxX.toFixed(1)}, y=${bounds.minY.toFixed(1)}..${bounds.maxY.toFixed(1)})`,
-  );
+  // 1. Build crisp Mark 1 SVG variants (< 2 KB each, viewBox="0 0 512 512")
+  const faviconSvg = buildMark1Svg({ scale: 4.15, roundedBadge: true });
+  const maskableSvg = buildMark1Svg({ scale: 3.15, roundedBadge: false }); // Safely inside W3C 80% safe circle
+  const appleSvg = buildMark1Svg({ scale: 3.9, roundedBadge: false });
 
-  // 1. Write compact SVGs
-  const faviconSvg = buildCompactMarkSvg(diamondPaths, bounds, {
-    targetRatio: 0.78,
-    roundedBadge: true,
-  });
-  const maskableSvg = buildCompactMarkSvg(diamondPaths, bounds, {
-    targetRatio: 0.56, // Safely inside W3C 80% safe circle including star tips
-    roundedBadge: false,
-  });
-  const appleSvg = buildCompactMarkSvg(diamondPaths, bounds, {
-    targetRatio: 0.72,
-    roundedBadge: false,
-  });
-  const transparentMarkSvg = buildCompactMarkSvg(diamondPaths, bounds, {
-    targetRatio: 0.86,
-    roundedBadge: false,
-    transparentBackground: true,
-  });
-
-  // 2. Rasterize PNGs, build ICO, and prepare hero background for OG social card
-  // (Write public/* files after any capture so dist/ freshness check isn't invalidated mid-run)
   if (!opts.captureLiveOg && !fs.existsSync(opts.ogSource)) {
     throw new Error(
       `OG source image not found at ${opts.ogSource}. Pass --og-source <path> or --capture-live-og.`,
@@ -765,15 +670,15 @@ async function main(): Promise<void> {
       rasterizeSvgToPng(browser, faviconSvg, 48),
       rasterizeSvgToPng(browser, faviconSvg, 192),
       rasterizeSvgToPng(browser, faviconSvg, 512),
-      rasterizeSvgToPng(browser, maskableSvg, 192, { background: '#000000' }),
-      rasterizeSvgToPng(browser, maskableSvg, 512, { background: '#000000' }),
-      rasterizeSvgToPng(browser, appleSvg, 180, { background: '#000000' }),
+      rasterizeSvgToPng(browser, maskableSvg, 192, { background: '#0E0D10' }),
+      rasterizeSvgToPng(browser, maskableSvg, 512, { background: '#0E0D10' }),
+      rasterizeSvgToPng(browser, appleSvg, 180, { background: '#0E0D10' }),
       opts.captureLiveOg && server
         ? captureMandelboxMaster(browser, server.url)
         : Promise.resolve(fs.readFileSync(opts.ogSource)),
     ]);
 
-    const ogJpg = await composeOgImage(browser, ogBgBuffer, transparentMarkSvg);
+    const ogJpg = await composeOgImage(browser, ogBgBuffer, faviconSvg);
 
     fs.writeFileSync(path.join(publicDir, 'favicon.svg'), faviconSvg, 'utf8');
     fs.writeFileSync(path.join(publicDir, 'icon-maskable.svg'), maskableSvg, 'utf8');
@@ -808,7 +713,7 @@ async function main(): Promise<void> {
     fs.writeFileSync(sheetPath, contactSheet);
 
     console.log(`[generate-icons] Wrote public/og-image.jpg (${(ogJpg.length / 1024).toFixed(1)} KB)`);
-    console.log(`[generate-icons] Wrote public/favicon.ico (16/32/48) & PNG icons`);
+    console.log(`[generate-icons] Wrote public/favicon.ico (16/32/48) & PNG/SVG icons (${Buffer.byteLength(faviconSvg, 'utf8')} B)`);
     console.log(`[generate-icons] Wrote verification sheet -> ${sheetPath}`);
   } finally {
     await browser.close().catch(() => {});

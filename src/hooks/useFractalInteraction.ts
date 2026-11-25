@@ -20,11 +20,13 @@ import {
   computeRecenteredPullback,
   evalFractalDE64,
   getCameraBasis,
+  getCameraFocalLength,
   getMaxFocusDist,
   getPrecisionMinFocusDist,
   legacyToCamera,
   probeRay64,
   resolveOrbitSession,
+  resolveSlicerForCamera,
   rotateCameraHorizonStabilized,
   slideOrbitStepWithinClearance,
 } from '../utils/cpuFractalDE';
@@ -33,6 +35,7 @@ export interface InteractionProps {
   fractalType: number;
   isInteracting: boolean;
   isInside?: boolean;
+  navMode?: 'inspect' | 'fly';
   setIsInteracting: (interacting: boolean) => void;
   setInteractionType: (type: number) => void;
   updateCurrentView: (updates: any) => void;
@@ -48,7 +51,6 @@ export interface InteractionProps {
   onStartTransition?: () => void;
   onReticleCue?: (x: number, y: number, kind: 'dive' | 'phase' | 'surface') => void;
   onSurfaceOneLevel?: (screenX: number, screenY: number) => void;
-  onStepInsideAt?: (screenX: number, screenY: number, dRay: THREE.Vector3) => void;
   onInteriorChange?: (isInside: boolean) => void;
 }
 
@@ -149,7 +151,8 @@ function computeOrbitSensitivity(
   session: OrbitSessionResult,
   viewport: ViewportBounds,
   inputKind: 'mouse' | 'touch',
-  rotSensMultiplier: number
+  rotSensMultiplier: number,
+  focalLength = 1.5
 ): number {
   const safeH = Math.max(
     240,
@@ -159,7 +162,7 @@ function computeOrbitSensitivity(
     240,
     Math.min(4096, Number.isFinite(viewport.width) ? viewport.width : 1280)
   );
-  const fPx = 1.5 * safeH;
+  const fPx = focalLength * safeH;
   const isTouch = inputKind === 'touch';
   const sMacro = isTouch
     ? Math.max(0.0045, Math.min(0.0095, 3.2 / Math.min(safeW, safeH)))
@@ -196,6 +199,7 @@ export function useFractalInteraction({
   fractalType,
   isInteracting,
   isInside,
+  navMode = 'inspect',
   setIsInteracting,
   setInteractionType,
   updateCurrentView: _updateCurrentView,
@@ -211,7 +215,6 @@ export function useFractalInteraction({
   onStartTransition,
   onReticleCue,
   onSurfaceOneLevel,
-  onStepInsideAt,
   onInteriorChange,
 }: InteractionProps) {
   const lastTouchRef = useRef<{ x: number; y: number } | null>(null);
@@ -270,6 +273,8 @@ export function useFractalInteraction({
   const sessionUpSignRef = useRef<1 | -1>(1);
   const adaptiveIterationsRef = useRef<number | undefined>(adaptiveIterations);
   adaptiveIterationsRef.current = adaptiveIterations;
+  const navModeRef = useRef<'inspect' | 'fly'>(navMode);
+  navModeRef.current = navMode;
 
   const ownViewsRef = useRef<WeakSet<object>>(new WeakSet());
   const currentViewRef = useRef<any>(currentView);
@@ -298,8 +303,6 @@ export function useFractalInteraction({
   onReticleCueRef.current = onReticleCue;
   const onSurfaceOneLevelRef = useRef(onSurfaceOneLevel);
   onSurfaceOneLevelRef.current = onSurfaceOneLevel;
-  const onStepInsideAtRef = useRef(onStepInsideAt);
-  onStepInsideAtRef.current = onStepInsideAt;
   const onInteriorChangeRef = useRef(onInteriorChange);
   onInteriorChangeRef.current = onInteriorChange;
 
@@ -381,7 +384,7 @@ export function useFractalInteraction({
     twoFingerTapRef.current = null;
     lastTapRef.current = null;
     clearPendingWheelFlush();
-  }, [fractalType, cameraJumpId, clearPendingWheelFlush]);
+  }, [fractalType, cameraJumpId, navMode, clearPendingWheelFlush]);
 
   const getViewportBounds = useCallback(
     (fallbackTarget?: EventTarget | null): ViewportBounds => {
@@ -460,8 +463,9 @@ export function useFractalInteraction({
       const aspect = rect.width / rect.height;
       const uvX = (u - 0.5) * aspect;
       const uvY = v - 0.5;
+      const focal = getCameraFocalLength(navModeRef.current, rect.width, rect.height);
       const unitRot = rotation.clone().normalize();
-      return new THREE.Vector3(uvX, uvY, 1.5).normalize().applyQuaternion(unitRot).normalize();
+      return new THREE.Vector3(uvX, uvY, focal).normalize().applyQuaternion(unitRot).normalize();
     },
     [getViewportBounds]
   );
@@ -514,7 +518,8 @@ export function useFractalInteraction({
 
       const defaultConfig = FRACTAL_CONFIGS[fractalType.toString()];
       const params = current?.parameters ?? defaultConfig.parameters;
-      const slicer = current?.slicer ?? defaultConfig.slicer;
+      const rawSlicer = current?.slicer ?? defaultConfig.slicer;
+      const slicer = resolveSlicerForCamera(rawSlicer, cam);
       const baseIterations =
         adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations;
 
@@ -559,13 +564,15 @@ export function useFractalInteraction({
           } else {
             let bestCrossDist = Infinity;
             const unitRot = cam.rotation.clone().normalize();
+            const zoomRect = getViewportBounds(fallbackTarget);
+            const zoomFocal = getCameraFocalLength(navModeRef.current, zoomRect.width, zoomRect.height);
             for (const [ox, oy] of [
               [0.24, 0],
               [-0.24, 0],
               [0, 0.24],
               [0, -0.24],
             ] as const) {
-              const crossDir = new THREE.Vector3(ox, oy, 1.5)
+              const crossDir = new THREE.Vector3(ox, oy, zoomFocal)
                 .normalize()
                 .applyQuaternion(unitRot)
                 .normalize();
@@ -645,12 +652,17 @@ export function useFractalInteraction({
         let cy = C[1] + moveDir.y * stepDist;
         let cz = C[2] + moveDir.z * stepDist;
 
+        const candSlicer = resolveSlicerForCamera(rawSlicer, {
+          position: [cx, cy, cz],
+          rotation: cam.rotation,
+          focusDist: DNext,
+        });
         const deCand = evalFractalDE64(
           fractalType,
           [cx, cy, cz],
           params,
           candIter,
-          slicer
+          candSlicer
         );
 
         if (!hasForwardHit) {
@@ -662,6 +674,7 @@ export function useFractalInteraction({
 
         if (
           rawDEAtEye > 0 &&
+          !(slicer.enabled && slicer.axis === 3) &&
           ((!hit.hit && Math.abs(deCand) < 0.05 * D && dLocal > 0.05 * D) ||
             (Math.abs(deCand) < 0.06 * DNext && dLocal > 0.06 * DNext))
         ) {
@@ -671,7 +684,7 @@ export function useFractalInteraction({
           cz = C[2] + moveDir.z * stepDist;
         }
 
-        if (slicer.enabled) {
+        if (slicer.enabled && slicer.axis !== 3) {
           const checkDE = evalFractalDE64(
             fractalType,
             [cx, cy, cz],
@@ -741,7 +754,7 @@ export function useFractalInteraction({
               cam.rotation,
               params,
               baseIterations,
-              slicer
+              rawSlicer
             )
           : rawNextPos;
 
@@ -767,7 +780,8 @@ export function useFractalInteraction({
       const cam = readCameraState(current);
       const defaultConfig = FRACTAL_CONFIGS[fractalType.toString()];
       const params = current?.parameters ?? defaultConfig.parameters;
-      const slicer = current?.slicer ?? defaultConfig.slicer;
+      const rawSlicer = current?.slicer ?? defaultConfig.slicer;
+      const slicer = resolveSlicerForCamera(rawSlicer, cam);
       const baseIterations =
         adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations;
 
@@ -811,7 +825,8 @@ export function useFractalInteraction({
 
       const rect = getViewportBounds(fallbackTarget);
       const Hcss = Math.max(1, rect.height);
-      const stepPerPx = panDepthRef.current / (1.5 * Hcss);
+      const panFocal = getCameraFocalLength(navModeRef.current, rect.width, rect.height);
+      const stepPerPx = panDepthRef.current / (panFocal * Hcss);
       const { right, up } = getCameraBasis(cam.rotation);
 
       const candidatePos: Vec3Tuple = [
@@ -819,15 +834,18 @@ export function useFractalInteraction({
         cam.position[1] + right.y * (-dx * stepPerPx) + up.y * (dy * stepPerPx),
         cam.position[2] + right.z * (-dx * stepPerPx) + up.z * (dy * stepPerPx),
       ];
-      const nextPos = applyClearanceCushion(
-        fractalType,
-        cam.position,
-        candidatePos,
-        cam.focusDist,
-        params,
-        baseIterations,
-        slicer
-      );
+      const nextPos =
+        slicer.enabled && slicer.axis === 3
+          ? candidatePos
+          : applyClearanceCushion(
+              fractalType,
+              cam.position,
+              candidatePos,
+              cam.focusDist,
+              params,
+              baseIterations,
+              slicer
+            );
 
       return writeSyncedCamera(current, {
         position: nextPos,
@@ -852,7 +870,8 @@ export function useFractalInteraction({
       const cam = readCameraState(current);
       const defaultConfig = FRACTAL_CONFIGS[fractalType.toString()];
       const params = current?.parameters ?? defaultConfig.parameters;
-      const slicer = current?.slicer ?? defaultConfig.slicer;
+      const rawSlicer = current?.slicer ?? defaultConfig.slicer;
+      const slicer = resolveSlicerForCamera(rawSlicer, cam);
       const baseIterations =
         adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations;
 
@@ -861,12 +880,11 @@ export function useFractalInteraction({
         orbitSessionRef.current ??
         resolveOrbitSession(fractalType, cam, params, baseIterations, slicer);
 
-      if (session.isInside && forceStationaryLook) {
+      if (navModeRef.current === 'fly' || (session.isInside && forceStationaryLook)) {
         session = {
           ...session,
           mode: 'look',
           anchor: cam.position,
-          isInside: true,
           pivotDist: 0,
           macroWeight: 0,
         };
@@ -875,16 +893,19 @@ export function useFractalInteraction({
       orbitSessionRef.current = session;
 
       const viewport = getViewportBounds(fallbackTarget);
+      const lookFocal = getCameraFocalLength(navModeRef.current, viewport.width, viewport.height);
       const sensitivity = computeOrbitSensitivity(
         session,
         viewport,
         inputKind,
-        defaultConfig.rotSensitivityMultiplier
+        defaultConfig.rotSensitivityMultiplier,
+        lookFocal
       );
+      const lookSign = session.mode === 'look' || session.pivotDist <= 1e-30 ? -1 : 1;
       const nextRot = rotateCameraHorizonStabilized(
         cam.rotation,
-        dx,
-        dy,
+        dx * lookSign,
+        dy * lookSign,
         sensitivity,
         sessionUpSignRef.current
       );
@@ -931,7 +952,7 @@ export function useFractalInteraction({
       }
 
       const nextPos =
-        session.mode === 'cavity' || session.mode === 'surface'
+        (session.mode === 'cavity' || session.mode === 'surface') && !(slicer.enabled && slicer.axis === 3)
           ? slideOrbitStepWithinClearance(
               fractalType,
               cam.position,
@@ -994,7 +1015,8 @@ export function useFractalInteraction({
           dRay,
           params,
           baseIterations,
-          slicer
+          slicer,
+          navModeRef.current === 'fly'
         );
         if (!dive) return null;
         const postOrbit = resolveOrbitSession(
@@ -1822,22 +1844,11 @@ export function useFractalInteraction({
         onSurfaceOneLevelRef.current?.(e.clientX, e.clientY);
         return;
       }
-      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
-        orbitSessionRef.current = null;
-        panDepthRef.current = null;
-        const rot = currentViewRef.current
-          ? readCameraState(currentViewRef.current).rotation
-          : new THREE.Quaternion();
-        const dRay = screenToRay(e.clientX, e.clientY, rot, false, e.currentTarget);
-        onStepInsideAtRef.current?.(e.clientX, e.clientY, dRay);
-        return;
-      }
       if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
       lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
       executeDiveAt(e.clientX, e.clientY, e.currentTarget);
     },
-    [executeDiveAt, screenToRay]
+    [executeDiveAt]
   );
 
   useEffect(() => {

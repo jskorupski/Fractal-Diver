@@ -4,218 +4,103 @@
  */
 
 import React from 'react';
-import { formatScaleReadout } from '../utils/viewHistory';
+import { FRACTAL_NAMES } from '../constants/fractals';
+import { isFiniteFractal } from '../utils/cpuFractalDE';
+import { FRACTAL_VISUAL_META } from '../utils/theme';
 
 interface InteractionInstructionsProps {
   isDragging: boolean;
-  isSliderDragging?: boolean;
-  focusDist?: number;
-  isInside?: boolean;
-  isAtPrecisionLimit?: boolean;
+  isHidden?: boolean;
+  fractalType?: number;
   slicerEnabled?: boolean;
-  navNotice?: string | null;
-  canSurface?: boolean;
-  canOverview?: boolean;
-  onStepInside?: () => void;
-  onSurfaceOneLevel?: () => void;
-  onSurfaceToOverview?: () => void;
+  slicerAxis?: number;
+  isInside?: boolean;
+  flyMode?: boolean;
 }
-
-const stopPropagation = (e: React.SyntheticEvent) => {
-  e.stopPropagation();
-};
-
-const ZOOM_BTN_CLS =
-  'min-w-11 min-h-11 sm:min-w-9 sm:min-h-9 max-[379px]:min-w-9 max-[379px]:min-h-9 flex items-center justify-center rounded-lg text-cyan-200 hover:bg-cyan-500/20 active:bg-cyan-500/30 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400';
-
-interface ZoomOutBtnProps {
-  testId: string;
-  onClick: () => void;
-  disabled: boolean;
-  label: string;
-  hint: string;
-  children: React.ReactNode;
-}
-
-const ZoomOutBtn: React.FC<ZoomOutBtnProps> = ({
-  testId,
-  onClick,
-  disabled,
-  label,
-  hint,
-  children,
-}) => (
-  <button
-    type="button"
-    data-testid={testId}
-    onClick={onClick}
-    disabled={disabled}
-    aria-label={label}
-    title={`${label} ${hint}`}
-    className={ZOOM_BTN_CLS}
-  >
-    <svg
-      aria-hidden="true"
-      width={18}
-      height={18}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="shrink-0 pointer-events-none"
-    >
-      {children}
-    </svg>
-  </button>
-);
 
 /**
- * InteractionInstructions Component.
- * Displays navigation hints and a compact interactive Powers-of-Ten magnification & Surface capsule.
+ * Engraved octagram brand lockup (Title Lockup A + Color Direction 1): fixed brushed-brass
+ * octagram emblem and two-voice Baskerville wordmark (`Fractal Diver`) over a hairline tick
+ * and adaptive world specimen caption.
  */
 export const InteractionInstructions: React.FC<InteractionInstructionsProps> = React.memo(
   ({
     isDragging,
-    isSliderDragging = false,
-    focusDist,
-    isInside,
-    isAtPrecisionLimit = false,
+    isHidden = false,
+    fractalType = 0,
     slicerEnabled = false,
-    navNotice = null,
-    canSurface = true,
-    canOverview = true,
-    onStepInside,
-    onSurfaceOneLevel,
-    onSurfaceToOverview,
+    slicerAxis = 2,
+    isInside = false,
+    flyMode = false,
   }) => {
-    const readout =
-      typeof focusDist === 'number' && Number.isFinite(focusDist)
-        ? formatScaleReadout(focusDist)
-        : null;
-
-    const readoutFadeClass = isSliderDragging
-      ? 'opacity-0 pointer-events-none'
-      : isDragging
-        ? 'opacity-30 pointer-events-none'
-        : 'opacity-100 pointer-events-auto';
-
-    const stepInsideLabel = slicerEnabled
-      ? 'Step inside through slicer'
-      : isInside
-        ? 'Step to next chamber'
-        : 'Step inside fractal';
-    const stepInsideHint = slicerEnabled
-      ? '(I / Shift+Dbl-Click — turns off slicer)'
-      : '(I / Shift+Dbl-Click)';
+    const key = String(fractalType);
+    const meta = FRACTAL_VISUAL_META[key] ?? FRACTAL_VISUAL_META['0'];
+    const name = FRACTAL_NAMES[key] ?? 'Mandelbulb';
+    const fade = isDragging || isHidden ? 'opacity-0' : 'opacity-100';
+    const finite = isFiniteFractal(fractalType);
+    const modeTag = slicerEnabled
+      ? slicerAxis === 3
+        ? 'Peel'
+        : 'Sliced'
+      : !finite
+        ? 'Lattice'
+        : isInside
+          ? 'Inside'
+          : null;
 
     return (
-      <header className="fd-hud-header absolute top-4 left-4 right-4 max-[379px]:top-3 max-[379px]:left-3 max-[379px]:right-3 sm:right-auto sm:top-6 sm:left-8 z-10 flex flex-col gap-2 pointer-events-none">
+      <>
         <div
-          className={`fd-hud-title inline-flex flex-col self-start justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-black/65 backdrop-blur-md border border-cyan-500/30 shadow-md transition-opacity duration-300 ${
-            isDragging ? 'opacity-0' : 'opacity-100'
-          }`}
+          aria-hidden="true"
+          className={`fd-brand-scrim fixed top-0 left-0 w-96 h-36 pointer-events-none z-[5] transition-opacity duration-300 ${fade}`}
+        />
+        <header
+          className={`fd-hud-header fixed z-10 flex flex-col items-start gap-1 pointer-events-none transition-opacity duration-200 ${fade}`}
         >
-          <h1 className="text-cyan-300 font-mono font-bold uppercase tracking-[0.2em] max-[379px]:text-[11px] max-[379px]:tracking-[0.12em] sm:tracking-[0.35em] text-xs sm:text-sm [text-shadow:0_1px_6px_rgba(0,0,0,0.9)]">
-            Fractal Diver
-          </h1>
-          <div className="h-[1px] w-10 bg-cyan-400/60" />
-        </div>
-        {readout && (
-          <div
-            data-testid="scale-readout"
-            onPointerDown={stopPropagation}
-            onMouseDown={stopPropagation}
-            onTouchStart={stopPropagation}
-            onDoubleClick={stopPropagation}
-            className={`inline-flex items-center gap-1.5 max-[379px]:gap-1 sm:gap-2 self-start max-w-[calc(100vw-1.5rem)] sm:max-w-none pl-2.5 max-[379px]:pl-2 pr-1 py-0.5 rounded-xl bg-black/75 backdrop-blur-md border border-cyan-500/35 font-mono text-xs sm:text-[11px] text-cyan-200 shadow-lg transition-opacity duration-300 ${readoutFadeClass}`}
-          >
-            <span className="font-bold tracking-wider tabular-nums whitespace-nowrap">
-              {readout.exponent !== undefined ? (
-                <>
-                  {readout.mantissa} × 10<sup className="text-[9px]">{readout.exponent}</sup>×
-                </>
-              ) : (
-                readout.zoomLabel
-              )}
-            </span>
-            <span
+          <div className="flex items-center gap-2 sm:gap-2.5">
+            <svg
               aria-hidden="true"
-              className="hidden sm:inline-block w-12 h-1 rounded-full bg-cyan-500/15 overflow-hidden"
+              viewBox="0 0 100 100"
+              className="w-6 h-6 sm:w-7 sm:h-7 shrink-0"
+              style={{ filter: 'drop-shadow(0 2px 6px rgba(0,0,0,0.75))' }}
+              fill="none"
             >
-              <span
-                className="block h-full bg-cyan-400"
-                style={{ width: `${Math.round(readout.progress * 100)}%` }}
-              />
-            </span>
-            {isInside && (
-              <span className="text-[10px] uppercase tracking-wider text-cyan-200 border-l border-cyan-500/25 pl-1.5">
-                Inside
-              </span>
-            )}
-            {isAtPrecisionLimit && (
-              <span
-                data-testid="precision-limit-badge"
-                title="Precision limit reached — zoom out to explore wider detail"
-                className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 border-l border-cyan-500/25 pl-1.5"
-              >
-                Max
-              </span>
-            )}
-            {(onStepInside || onSurfaceOneLevel || onSurfaceToOverview) && (
-              <span className="inline-flex items-center gap-0.5 sm:gap-1 border-l border-cyan-500/25 pl-1">
-                {onStepInside && (
-                  <ZoomOutBtn
-                    testId="step-inside-btn"
-                    onClick={onStepInside}
-                    disabled={false}
-                    label={stepInsideLabel}
-                    hint={stepInsideHint}
-                  >
-                    <path d="M13 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5" />
-                    <path d="M4 12h11" />
-                    <path d="m11 8 4 4-4 4" />
-                  </ZoomOutBtn>
-                )}
-                {onSurfaceOneLevel && (
-                  <ZoomOutBtn
-                    testId="surface-one-btn"
-                    onClick={onSurfaceOneLevel}
-                    disabled={!canSurface}
-                    label="Zoom out one level"
-                    hint="(- / Alt+Dbl-Click / 2-Finger Tap)"
-                  >
-                    <circle cx="11" cy="11" r="7" />
-                    <path d="m20 20-4.35-4.35M8 11h6" />
-                  </ZoomOutBtn>
-                )}
-                {onSurfaceToOverview && (
-                  <ZoomOutBtn
-                    testId="surface-overview-btn"
-                    onClick={onSurfaceToOverview}
-                    disabled={!canOverview}
-                    label="Zoom out to overview"
-                    hint="(0)"
-                  >
-                    <path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4" />
-                    <circle cx="12" cy="12" r="2.5" />
-                  </ZoomOutBtn>
-                )}
-              </span>
-            )}
+              <defs>
+                <linearGradient id="fd-hdr-brass" x1="15%" y1="10%" x2="85%" y2="90%">
+                  <stop offset="0%" stopColor="#F7E6CA" />
+                  <stop offset="52%" stopColor="#E2B887" />
+                  <stop offset="100%" stopColor="#C89359" />
+                </linearGradient>
+              </defs>
+              <rect x="22" y="22" width="56" height="56" rx="3" stroke="url(#fd-hdr-brass)" strokeWidth="5.6" strokeLinejoin="round" />
+              <rect x="22" y="22" width="56" height="56" rx="3" transform="rotate(45 50 50)" stroke="url(#fd-hdr-brass)" strokeWidth="5.6" strokeLinejoin="round" opacity="0.88" />
+              <rect x="38" y="38" width="24" height="24" rx="2" transform="rotate(45 50 50)" fill="#F7E6CA" fillOpacity="0.14" stroke="url(#fd-hdr-brass)" strokeWidth="4.4" strokeLinejoin="round" />
+              <circle cx="50" cy="50" r="4.6" fill="#D4A36A" />
+            </svg>
+            <h1 className="font-serif text-xl sm:text-2xl font-normal tracking-tight leading-none fd-ink fd-text-shadow">
+              Fractal <em className="italic font-normal" style={{ color: '#E8C391' }}>Diver</em>
+            </h1>
           </div>
-        )}
-        <span
-          role="status"
-          data-testid="nav-notice"
-          className={`self-start px-2.5 py-1 rounded-lg bg-black/80 backdrop-blur-md border border-cyan-500/40 font-mono text-[10px] uppercase tracking-wider text-cyan-200 shadow-md transition-opacity duration-200 ${
-            navNotice ? 'opacity-100' : 'opacity-0'
-          }`}
-        >
-          {navNotice ?? ''}
-        </span>
-      </header>
+          <p className="flex items-center gap-1.5 text-[11px] font-sans font-medium uppercase tracking-widest fd-ink opacity-85 fd-text-shadow pl-0.5">
+            <span aria-hidden="true" className="inline-block w-3 sm:w-3.5 h-px fd-accent-bg opacity-75" />
+            <span className="tabular-nums fd-accent-text">{meta.index}</span>
+            <span aria-hidden="true" className="opacity-45">·</span>
+            <span>{name}</span>
+            {modeTag && (
+              <>
+                <span aria-hidden="true" className="opacity-45">·</span>
+                <span className="fd-accent-text">{modeTag}</span>
+              </>
+            )}
+            {flyMode && (
+              <>
+                <span aria-hidden="true" className="opacity-45">·</span>
+                <span className="fd-accent-text">Fly</span>
+              </>
+            )}
+          </p>
+        </header>
+      </>
     );
-  }
+  },
 );

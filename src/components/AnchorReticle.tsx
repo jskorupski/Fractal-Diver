@@ -11,7 +11,7 @@ export interface AnchorReticleHandle {
 
 /**
  * Transient, zero-state, zero-RAF reticle pulse shown on discrete dive, crust phase-through,
- * or surface-out actions.
+ * or surface-out actions, harmonized with the active fractal's adaptive accent token.
  */
 export const AnchorReticle = forwardRef<AnchorReticleHandle>(function AnchorReticle(_props, ref) {
   const elRef = useRef<HTMLDivElement | null>(null);
@@ -50,7 +50,9 @@ export const AnchorReticle = forwardRef<AnchorReticleHandle>(function AnchorReti
         el.style.transition = 'none';
         el.style.borderStyle = kind === 'phase' ? 'dashed' : 'solid';
         el.style.borderColor =
-          kind === 'surface' ? 'rgba(125, 211, 252, 0.9)' : 'rgba(34, 211, 238, 0.85)';
+          kind === 'surface'
+            ? 'rgba(245, 243, 239, 0.85)'
+            : 'rgba(var(--fd-accent-rgb, 226, 184, 135), 0.9)';
         el.style.transform = `translate3d(${baseX}px, ${baseY}px, 0) scale(${startScale})`;
         el.style.opacity = '0.95';
 
@@ -69,7 +71,7 @@ export const AnchorReticle = forwardRef<AnchorReticleHandle>(function AnchorReti
         }, 350);
       },
     }),
-    []
+    [],
   );
 
   return (
@@ -83,7 +85,7 @@ export const AnchorReticle = forwardRef<AnchorReticleHandle>(function AnchorReti
         height: '36px',
         borderWidth: '2px',
         borderStyle: 'solid',
-        borderColor: 'rgba(34, 211, 238, 0.85)',
+        borderColor: 'rgba(var(--fd-accent-rgb, 226, 184, 135), 0.9)',
         opacity: 0,
       }}
     />

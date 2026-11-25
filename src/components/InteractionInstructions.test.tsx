@@ -3,60 +3,64 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { describe, it, expect } from 'vitest';
 import { InteractionInstructions } from './InteractionInstructions';
 
 describe('InteractionInstructions', () => {
-  it('renders dark-backdrop title, Slicer-as-Doorway step-inside label, and transient nav notice', () => {
-    const onStepInside = vi.fn();
-    const onSurfaceOneLevel = vi.fn();
-    const onSurfaceToOverview = vi.fn();
-
+  it('renders bare editorial serif header, specimen index caption, sliced badge, and drag fade', () => {
     const { rerender } = render(
-      <InteractionInstructions
-        isDragging={false}
-        focusDist={2.5}
-        isInside={false}
-        slicerEnabled={true}
-        navNotice={null}
-        onStepInside={onStepInside}
-        onSurfaceOneLevel={onSurfaceOneLevel}
-        onSurfaceToOverview={onSurfaceToOverview}
-      />,
+      <InteractionInstructions isDragging={false} fractalType={0} slicerEnabled={false} />,
     );
 
     const h1 = screen.getByRole('heading', { level: 1, name: /Fractal Diver/i });
-    expect(h1.parentElement?.className).toContain('bg-black/65');
-
-    const stepBtn = screen.getByTestId('step-inside-btn');
-    expect(stepBtn).toHaveAttribute('aria-label', 'Step inside through slicer');
-    expect(stepBtn.className).toContain('min-w-11 min-h-11 sm:min-w-9 sm:min-h-9');
-    fireEvent.click(stepBtn);
-    expect(onStepInside).toHaveBeenCalledTimes(1);
-
-    expect(screen.getByTestId('nav-notice').className).toContain('opacity-0');
+    expect(h1.className).toContain('font-serif');
+    expect(h1.querySelector('em')?.textContent).toBe('Diver');
+    // Logo emblem always lives inline in the same row alongside the Fractal Diver wordmark
+    expect(h1.parentElement?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    const caption = screen.getByText('Mandelbulb').closest('p');
+    expect(caption?.className).toContain('font-sans');
+    expect(caption?.className).not.toContain('font-mono');
+    expect(screen.getByText('01')).toBeInTheDocument();
+    expect(screen.getByText('Mandelbulb')).toBeInTheDocument();
+    expect(screen.queryByText('Sliced')).not.toBeInTheDocument();
+    expect(h1.closest('header')?.className).toContain('opacity-100');
 
     rerender(
-      <InteractionInstructions
-        isDragging={false}
-        focusDist={2.5}
-        isInside={true}
-        slicerEnabled={false}
-        navNotice="Aim at fractal to step inside"
-        onStepInside={onStepInside}
-        onSurfaceOneLevel={onSurfaceOneLevel}
-        onSurfaceToOverview={onSurfaceToOverview}
-      />,
+      <InteractionInstructions isDragging={true} fractalType={2} slicerEnabled={true} />,
     );
 
-    expect(screen.getByTestId('step-inside-btn')).toHaveAttribute(
-      'aria-label',
-      'Step to next chamber',
+    expect(screen.getByText('03')).toBeInTheDocument();
+    expect(screen.getByText('Julia Set')).toBeInTheDocument();
+    expect(screen.getByText('Sliced')).toBeInTheDocument();
+    expect(h1.closest('header')?.className).toContain('opacity-0');
+
+    // Finite interior shows Inside; Apollonian shows Lattice (unsliced) or Sliced (never Inside)
+    rerender(
+      <InteractionInstructions isDragging={false} fractalType={0} slicerEnabled={false} isInside={true} />,
     );
-    const notice = screen.getByTestId('nav-notice');
-    expect(notice).toHaveAttribute('role', 'status');
-    expect(notice.className).toContain('opacity-100');
-    expect(notice.textContent).toBe('Aim at fractal to step inside');
+    expect(screen.getByText('Inside')).toBeInTheDocument();
+
+    rerender(
+      <InteractionInstructions isDragging={false} fractalType={5} slicerEnabled={false} isInside={true} />,
+    );
+    expect(screen.getByText('06')).toBeInTheDocument();
+    expect(screen.getByText('Apollonian')).toBeInTheDocument();
+    expect(screen.getByText('Lattice')).toBeInTheDocument();
+    expect(screen.queryByText('Inside')).not.toBeInTheDocument();
+
+    rerender(
+      <InteractionInstructions isDragging={false} fractalType={5} slicerEnabled={true} slicerAxis={2} isInside={true} />,
+    );
+    expect(screen.getByText('Sliced')).toBeInTheDocument();
+    expect(screen.queryByText('Lattice')).not.toBeInTheDocument();
+
+    // Camera-aligned View Peel (`slicerAxis === 3`) renders Peel badge, and Fly mode appends Fly badge
+    rerender(
+      <InteractionInstructions isDragging={false} fractalType={0} slicerEnabled={true} slicerAxis={3} flyMode={true} />,
+    );
+    expect(screen.getByText('Peel')).toBeInTheDocument();
+    expect(screen.getByText('Fly')).toBeInTheDocument();
+    expect(screen.queryByText('Sliced')).not.toBeInTheDocument();
   });
 });
