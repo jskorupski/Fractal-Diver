@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
 import { Icon, type IconName } from './Icons';
 
 interface HelpDialogProps {
@@ -70,7 +70,7 @@ const TOUCH_SECTIONS: readonly { title: string; wide?: boolean; items: readonly 
   },
 ];
 
-export function HelpDialog({ open, onClose }: HelpDialogProps) {
+export const HelpDialog = memo(function HelpDialog({ open, onClose }: HelpDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -139,7 +139,7 @@ export function HelpDialog({ open, onClose }: HelpDialogProps) {
     onCloseRef.current();
   };
 
-  const sections = mode === 'desktop' ? DESKTOP_SECTIONS : TOUCH_SECTIONS;
+  const sections = open ? (mode === 'desktop' ? DESKTOP_SECTIONS : TOUCH_SECTIONS) : null;
 
   return (
     <dialog
@@ -150,89 +150,91 @@ export function HelpDialog({ open, onClose }: HelpDialogProps) {
       className="help-dialog"
       {...({ closedby: 'any' } as Record<string, unknown>)}
     >
-      <div className="fd-panel-scroll fd-surface-dialog fd-ink overflow-y-auto max-h-[85dvh]">
-        <div className="fd-plate-head sticky flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-          <div className="flex flex-col gap-0.5">
-            <h2 id={titleId} className="font-serif text-2xl font-normal leading-tight fd-ink">
-              Navigation Guide
-            </h2>
-            <p className="fd-sup-safe text-xs fd-muted">
-              6-DoF real-time exploration up to 10<sup>13</sup>× depth
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 ml-auto">
-            <div role="group" aria-label="Input mode" className="fd-seg">
-              {(['desktop', 'touch'] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  aria-pressed={mode === m}
-                  onClick={() => setMode(m)}
-                  className={`fd-focus fd-pill-btn min-h-9 sm:min-h-8 px-3 text-[11px] ${
-                    mode === m ? 'fd-accent-pill' : 'fd-muted'
-                  }`}
-                >
-                  {m === 'desktop' ? 'Mouse & Keys' : 'Touch'}
-                </button>
-              ))}
+      {sections && (
+        <div className="fd-panel-scroll fd-surface-dialog fd-ink overflow-y-auto max-h-[85dvh]">
+          <div className="fd-plate-head sticky flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+            <div className="flex flex-col gap-0.5">
+              <h2 id={titleId} className="font-serif text-2xl font-normal leading-tight fd-ink">
+                Navigation Guide
+              </h2>
+              <p className="fd-sup-safe text-xs fd-muted">
+                6-DoF real-time exploration up to 10<sup>13</sup>× depth
+              </p>
             </div>
 
-            <form method="dialog">
-              <button
-                ref={closeBtnRef}
-                type="submit"
-                aria-label="Close navigation guide"
-                className="fd-focus fd-close-btn w-11 h-11 sm:w-9 sm:h-9"
+            <div className="flex items-center gap-2 ml-auto">
+              <div role="group" aria-label="Input mode" className="fd-seg">
+                {(['desktop', 'touch'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    aria-pressed={mode === m}
+                    onClick={() => setMode(m)}
+                    className={`fd-focus fd-pill-btn min-h-9 sm:min-h-8 px-3 text-[11px] ${
+                      mode === m ? 'fd-accent-pill' : 'fd-muted'
+                    }`}
+                  >
+                    {m === 'desktop' ? 'Mouse & Keys' : 'Touch'}
+                  </button>
+                ))}
+              </div>
+
+              <form method="dialog">
+                <button
+                  ref={closeBtnRef}
+                  type="submit"
+                  aria-label="Close navigation guide"
+                  className="fd-focus fd-close-btn w-11 h-11 sm:w-9 sm:h-9"
+                >
+                  <Icon name="close" size={15} />
+                </button>
+              </form>
+            </div>
+          </div>
+
+          <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-5">
+            {sections.map((section) => (
+              <section
+                key={section.title}
+                className={`flex flex-col gap-2.5 ${section.wide ? 'sm:col-span-2' : ''}`}
               >
-                <Icon name="close" size={15} />
-              </button>
-            </form>
+                <h3 className="text-[11px] font-semibold uppercase tracking-widest fd-accent-text border-b border-white/10 pb-1.5">
+                  {section.title}
+                </h3>
+                <dl className="flex flex-col gap-2">
+                  {section.items.map(([action, detail, icon, keys]) => (
+                    <div key={action} className="flex items-center justify-between gap-3 py-0.5">
+                      <dt className="flex items-center gap-2.5 min-w-0">
+                        <span aria-hidden="true" className="fd-guide-icon">
+                          <Icon name={icon} size={14} />
+                        </span>
+                        <span className="text-xs font-medium fd-ink truncate">{action}</span>
+                      </dt>
+                      <dd className="flex items-center gap-1.5 text-xs fd-muted text-right shrink-0">
+                        <span>{detail}</span>
+                        {keys?.map((k) => (
+                          <kbd key={k} className="fd-kbd">{k}</kbd>
+                        ))}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            ))}
+          </div>
+
+          <div className="px-5 py-3 border-t border-white/10 bg-white/[0.02] flex flex-wrap items-center justify-between gap-2 text-[11px] fd-subtle">
+            <span>
+              {mode === 'desktop'
+                ? 'Touchscreens: 1-finger orbit · 2-finger pan/pinch · 2-finger tap to surface'
+                : 'Shortcuts: 1–6 worlds · X slice/peel · P sculpt · WASD fly · ? guide'}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              Press <kbd className="fd-kbd">?</kbd> or <kbd className="fd-kbd">Esc</kbd>
+            </span>
           </div>
         </div>
-
-        <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-5">
-          {sections.map((section) => (
-            <section
-              key={section.title}
-              className={`flex flex-col gap-2.5 ${section.wide ? 'sm:col-span-2' : ''}`}
-            >
-              <h3 className="text-[11px] font-semibold uppercase tracking-widest fd-accent-text border-b border-white/10 pb-1.5">
-                {section.title}
-              </h3>
-              <dl className="flex flex-col gap-2">
-                {section.items.map(([action, detail, icon, keys]) => (
-                  <div key={action} className="flex items-center justify-between gap-3 py-0.5">
-                    <dt className="flex items-center gap-2.5 min-w-0">
-                      <span aria-hidden="true" className="fd-guide-icon">
-                        <Icon name={icon} size={14} />
-                      </span>
-                      <span className="text-xs font-medium fd-ink truncate">{action}</span>
-                    </dt>
-                    <dd className="flex items-center gap-1.5 text-xs fd-muted text-right shrink-0">
-                      <span>{detail}</span>
-                      {keys?.map((k) => (
-                        <kbd key={k} className="fd-kbd">{k}</kbd>
-                      ))}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          ))}
-        </div>
-
-        <div className="px-5 py-3 border-t border-white/10 bg-white/[0.02] flex flex-wrap items-center justify-between gap-2 text-[11px] fd-subtle">
-          <span>
-            {mode === 'desktop'
-              ? 'Touchscreens: 1-finger orbit · 2-finger pan/pinch · 2-finger tap to surface'
-              : 'Shortcuts: 1–6 worlds · X slice/peel · P sculpt · WASD fly · ? guide'}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            Press <kbd className="fd-kbd">?</kbd> or <kbd className="fd-kbd">Esc</kbd>
-          </span>
-        </div>
-      </div>
+      )}
     </dialog>
   );
-}
+});

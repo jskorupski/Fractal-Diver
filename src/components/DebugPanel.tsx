@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { useState, useEffect, useRef } from 'react';
+import { memo, useState, useEffect, useRef } from 'react';
 import { FRACTAL_CONFIGS, FRACTAL_NAMES } from '../constants/fractals';
 import { STOP_HUD_PROPS } from '../utils/theme';
 import { Icon } from './Icons';
@@ -78,7 +78,7 @@ interface DebugPanelProps {
   onResetKnobs?: () => void;
 }
 
-export default function DebugPanel({
+const DebugPanel = memo(function DebugPanel({
   expanded,
   onClose,
   currentInteractiveIterations,
@@ -413,4 +413,6 @@ export default function DebugPanel({
       </div>
     </div>
   );
-}
+});
+
+export default DebugPanel;

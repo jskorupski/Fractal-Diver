@@ -1096,30 +1096,20 @@ function evalFractalDE64Scalars(
   const fp3 = Math.fround(p3);
   const fSlicerOffset = Math.fround(slicerOffset);
 
-  let d = 10.0;
-  switch (type) {
-    case 0:
-      d = evalMandelbulb64(px, py, pz, fp1, fp2, fp3, n, sf);
-      break;
-    case 1:
-      d = evalMengerSponge64(px, py, pz, fp1, fp2, fp3, n, sf);
-      break;
-    case 2:
-      d = evalJulia64(px, py, pz, fp2, fp3, fp1, n, sf);
-      break;
-    case 3:
-      d = evalSierpinski64(px, py, pz, fp1, fp2, fp3, n, sf);
-      break;
-    case 4:
-      d = evalMandelbox64(px, py, pz, fp1, fp2, fp3, n, sf);
-      break;
-    case 5:
-      d = evalApollonian64(px, py, pz, fp1, fp2, fp3, n, sf);
-      break;
-    default:
-      d = 10.0;
-      break;
-  }
+  let d =
+    type === 0
+      ? evalMandelbulb64(px, py, pz, fp1, fp2, fp3, n, sf)
+      : type === 1
+        ? evalMengerSponge64(px, py, pz, fp1, fp2, fp3, n, sf)
+        : type === 2
+          ? evalJulia64(px, py, pz, fp2, fp3, fp1, n, sf)
+          : type === 3
+            ? evalSierpinski64(px, py, pz, fp1, fp2, fp3, n, sf)
+            : type === 4
+              ? evalMandelbox64(px, py, pz, fp1, fp2, fp3, n, sf)
+              : type === 5
+                ? evalApollonian64(px, py, pz, fp1, fp2, fp3, n, sf)
+                : 10.0;
 
   if (slicerEnabled) {
     let planeDist: number;
@@ -1352,6 +1342,20 @@ export function probeRay64(
   return { hit: false, dist: t, steps, exhausted: true };
 }
 
+function evalSignedDEAtLocal(
+  type: number,
+  pos: THREE.Vector3 | readonly [number, number, number],
+  focusDist: number,
+  params: FractalProbeParams,
+  baseIterations: number,
+  slicer: SlicerProbeConfig = DEFAULT_SLICER,
+  tLocalOverride = 0.40
+): number {
+  const p1 = params?.param1 ?? FRACTAL_CONFIGS[type.toString()]?.parameters.param1 ?? 1.0;
+  const iter = computeCpuIterAtLocal(type, focusDist, baseIterations, p1, tLocalOverride);
+  return evalFractalDE64(type, pos, params, iter, slicer);
+}
+
 /**
  * Evaluates unsigned wall clearance at `pos` using cone-matched CPU iterations
  * (`|signedDE|` when slicer is off, or signed distance when slicer is on).
@@ -1365,16 +1369,29 @@ export function evalClearance64(
   slicer: SlicerProbeConfig = DEFAULT_SLICER,
   tLocalOverride = 0.40
 ): number {
-  const p1 = params?.param1 ?? FRACTAL_CONFIGS[type.toString()]?.parameters.param1 ?? 1.0;
-  const iter = computeCpuIterAtLocal(type, focusDist, baseIterations, p1, tLocalOverride);
-  const signed = evalFractalDE64(type, pos, params, iter, slicer);
+  const signed = evalSignedDEAtLocal(type, pos, focusDist, params, baseIterations, slicer, tLocalOverride);
   return slicer?.enabled ? signed : Math.abs(signed);
 }
 
-const TETRA_K1: Vec3Tuple = [1, -1, -1];
-const TETRA_K2: Vec3Tuple = [-1, -1, 1];
-const TETRA_K3: Vec3Tuple = [-1, 1, -1];
-const TETRA_K4: Vec3Tuple = [1, 1, 1];
+function evalCameraClearance64(
+  type: number,
+  position: Vec3Tuple,
+  rotation: THREE.Quaternion,
+  focusDist: number,
+  params: FractalProbeParams,
+  baseIterations: number,
+  rawSlicer: SlicerProbeConfig
+): number {
+  const sl = resolveSlicerForCamera(rawSlicer, { position, rotation, focusDist });
+  return evalClearance64(type, position, focusDist, params, baseIterations, sl);
+}
+
+const TETRA_K: readonly Vec3Tuple[] = [
+  [1, -1, -1],
+  [-1, -1, 1],
+  [-1, 1, -1],
+  [1, 1, 1],
+];
 const INV_SQRT3 = 1 / Math.sqrt(3);
 
 function computeClearanceGradient(
@@ -1388,48 +1405,26 @@ function computeClearanceGradient(
   tLocalOverride = 0.40
 ): Vec3Tuple {
   const step = h * INV_SQRT3;
-  const d1 = evalClearance64(
-    type,
-    [pos[0] + TETRA_K1[0] * step, pos[1] + TETRA_K1[1] * step, pos[2] + TETRA_K1[2] * step],
-    focusDist,
-    params,
-    baseIterations,
-    slicer,
-    tLocalOverride
-  );
-  const d2 = evalClearance64(
-    type,
-    [pos[0] + TETRA_K2[0] * step, pos[1] + TETRA_K2[1] * step, pos[2] + TETRA_K2[2] * step],
-    focusDist,
-    params,
-    baseIterations,
-    slicer,
-    tLocalOverride
-  );
-  const d3 = evalClearance64(
-    type,
-    [pos[0] + TETRA_K3[0] * step, pos[1] + TETRA_K3[1] * step, pos[2] + TETRA_K3[2] * step],
-    focusDist,
-    params,
-    baseIterations,
-    slicer,
-    tLocalOverride
-  );
-  const d4 = evalClearance64(
-    type,
-    [pos[0] + TETRA_K4[0] * step, pos[1] + TETRA_K4[1] * step, pos[2] + TETRA_K4[2] * step],
-    focusDist,
-    params,
-    baseIterations,
-    slicer,
-    tLocalOverride
-  );
+  let gx = 0;
+  let gy = 0;
+  let gz = 0;
+  for (let i = 0; i < 4; i++) {
+    const k = TETRA_K[i];
+    const d = evalClearance64(
+      type,
+      [pos[0] + k[0] * step, pos[1] + k[1] * step, pos[2] + k[2] * step],
+      focusDist,
+      params,
+      baseIterations,
+      slicer,
+      tLocalOverride
+    );
+    gx += k[0] * d;
+    gy += k[1] * d;
+    gz += k[2] * d;
+  }
   const scale = Math.sqrt(3) / (4.0 * Math.max(1e-30, h));
-  return [
-    (TETRA_K1[0] * d1 + TETRA_K2[0] * d2 + TETRA_K3[0] * d3 + TETRA_K4[0] * d4) * scale,
-    (TETRA_K1[1] * d1 + TETRA_K2[1] * d2 + TETRA_K3[1] * d3 + TETRA_K4[1] * d4) * scale,
-    (TETRA_K1[2] * d1 + TETRA_K2[2] * d2 + TETRA_K3[2] * d3 + TETRA_K4[2] * d4) * scale,
-  ];
+  return [gx * scale, gy * scale, gz * scale];
 }
 
 function getUlpFloor(pos: readonly [number, number, number]): number {
@@ -1719,6 +1714,22 @@ export function slideOrbitStepWithinClearance(
   ];
 }
 
+const DIAG_BASIS_SIGNS: readonly [number, number][] = [
+  [1, 1],
+  [1, -1],
+  [-1, 1],
+  [-1, -1],
+];
+
+function makeCardinalBasisDirs(right: THREE.Vector3, up: THREE.Vector3): readonly Vec3Tuple[] {
+  return [
+    [right.x, right.y, right.z],
+    [-right.x, -right.y, -right.z],
+    [up.x, up.y, up.z],
+    [-up.x, -up.y, -up.z],
+  ];
+}
+
 const FRAMING_INNER_OFFSETS: readonly [number, number][] = [
   [0.14, 0],
   [-0.14, 0],
@@ -1800,7 +1811,7 @@ export function resolveOrbitSession(
   let hasNegX = false;
   let hasPosY = false;
   let hasNegY = false;
-  for (const [sx, sy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
+  for (const [sx, sy] of DIAG_BASIS_SIGNS) {
     const dir: Vec3Tuple = [
       (right.x * sx + up.x * sy) * Math.SQRT1_2,
       (right.y * sx + up.y * sy) * Math.SQRT1_2,
@@ -1837,12 +1848,7 @@ export function resolveOrbitSession(
       maxDistWorld: ringMax,
       maxSteps: 48,
     };
-    const cardDirs: readonly Vec3Tuple[] = [
-      [right.x, right.y, right.z],
-      [-right.x, -right.y, -right.z],
-      [up.x, up.y, up.z],
-      [-up.x, -up.y, -up.z],
-    ];
+    const cardDirs = makeCardinalBasisDirs(right, up);
     for (let ci = 0; ci < cardDirs.length; ci++) {
       const ch = probeRay64(type, C, cardDirs[ci], D, params, baseIterations, slicer, cardOpts);
       if (ch.hit) {
@@ -2107,6 +2113,36 @@ export function resolveOrbitSession(
   };
 }
 
+function nudgeAlongClearance(
+  type: number,
+  startPos: Vec3Tuple,
+  focusDist: number,
+  params: FractalProbeParams,
+  baseIterations: number,
+  slicer: SlicerProbeConfig,
+  computeStep: (curClear: number, gNorm: number) => number,
+  targetClear = Infinity
+): Vec3Tuple {
+  let pos: Vec3Tuple = [startPos[0], startPos[1], startPos[2]];
+  const h = Math.max(getUlpFloor(pos), 0.015 * focusDist);
+  for (let i = 0; i < 2; i++) {
+    const curC = evalClearance64(type, pos, focusDist, params, baseIterations, slicer);
+    if (curC >= targetClear) break;
+    const [gx, gy, gz] = computeClearanceGradient(type, pos, focusDist, params, baseIterations, slicer, h);
+    const gNorm = Math.hypot(gx, gy, gz);
+    if (!Number.isFinite(gNorm) || gNorm <= 1e-20) break;
+    const inv = computeStep(curC, gNorm) / gNorm;
+    const nextPos: Vec3Tuple = [pos[0] + gx * inv, pos[1] + gy * inv, pos[2] + gz * inv];
+    const nextC = evalClearance64(type, nextPos, focusDist, params, baseIterations, slicer);
+    if (Number.isFinite(nextC) && nextC > curC) {
+      pos = nextPos;
+    } else {
+      break;
+    }
+  }
+  return pos;
+}
+
 function refineCavityCenter(
   type: number,
   startPos: Vec3Tuple,
@@ -2115,35 +2151,9 @@ function refineCavityCenter(
   baseIterations: number,
   unsliced: SlicerProbeConfig
 ): Vec3Tuple {
-  let pos: Vec3Tuple = [startPos[0], startPos[1], startPos[2]];
-  const h = Math.max(getUlpFloor(pos), 0.015 * focusDist);
-  const p1 = params?.param1 ?? FRACTAL_CONFIGS[type.toString()]?.parameters.param1 ?? 1.0;
-  const iter = computeEyeIterFloat(type, focusDist, baseIterations, p1);
-  for (let i = 0; i < 2; i++) {
-    const curClear = evalClearance64(type, pos, focusDist, params, baseIterations, unsliced);
-    const [gx, gy, gz] = computeClearanceGradient(
-      type,
-      pos,
-      focusDist,
-      params,
-      baseIterations,
-      unsliced,
-      h
-    );
-    const gNorm = Math.hypot(gx, gy, gz);
-    if (!Number.isFinite(gNorm) || gNorm <= 1e-20) break;
-    const step = Math.min(0.25 * curClear, 0.15 * focusDist);
-    const inv = step / gNorm;
-    const nextPos: Vec3Tuple = [pos[0] + gx * inv, pos[1] + gy * inv, pos[2] + gz * inv];
-    const nextSigned = evalFractalDE64(type, nextPos, params, iter, unsliced);
-    const nextClear = evalClearance64(type, nextPos, focusDist, params, baseIterations, unsliced);
-    if (Number.isFinite(nextSigned) && nextClear > curClear) {
-      pos = nextPos;
-    } else {
-      break;
-    }
-  }
-  return pos;
+  return nudgeAlongClearance(type, startPos, focusDist, params, baseIterations, unsliced, (curC) =>
+    Math.min(0.25 * curC, 0.15 * focusDist)
+  );
 }
 
 interface InteriorCandidate {
@@ -2255,7 +2265,7 @@ function evaluateInteriorCandidate(
   }
 
   let diagHits = 0;
-  for (const [sx, sy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
+  for (const [sx, sy] of DIAG_BASIS_SIGNS) {
     const d: Vec3Tuple = [
       (right.x * sx + up.x * sy) * Math.SQRT1_2,
       (right.y * sx + up.y * sy) * Math.SQRT1_2,
@@ -2270,12 +2280,7 @@ function evaluateInteriorCandidate(
 
   if (!isHollow && !(backHit && diagHits >= 2)) {
     let cardHits = 0;
-    const cardDirs: readonly Vec3Tuple[] = [
-      [right.x, right.y, right.z],
-      [-right.x, -right.y, -right.z],
-      [up.x, up.y, up.z],
-      [-up.x, -up.y, -up.z],
-    ];
+    const cardDirs = makeCardinalBasisDirs(right, up);
     for (const d of cardDirs) {
       const h = probeRay64(type, pos, d, camFocusDist, params, baseIterations, unsliced, opts);
       if (h.hit) {
@@ -2301,30 +2306,18 @@ function evaluateInteriorCandidate(
   let interiorD = clampFocusDist(
     Math.min(maxSafeD, Math.min(homeD * 0.5, Math.max(safeClear * 2.5, roomR * 1.15)))
   );
-  let session = resolveOrbitSession(
-    type,
-    { position: pos, rotation: unitRot, focusDist: interiorD },
-    params,
-    baseIterations,
-    unsliced
-  );
-  if (!session.isInside && maxSafeD > interiorD) {
+  const checkInside = (p: Vec3Tuple, fd: number) =>
+    resolveOrbitSession(type, { position: p, rotation: unitRot, focusDist: fd }, params, baseIterations, unsliced)
+      .isInside;
+  let inside = checkInside(pos, interiorD);
+  if (!inside && maxSafeD > interiorD) {
     const tryD = clampFocusDist(Math.min(maxSafeD, Math.min(homeD * 0.5, roomR * 1.65)));
-    const session2 = resolveOrbitSession(
-      type,
-      { position: pos, rotation: unitRot, focusDist: tryD },
-      params,
-      baseIterations,
-      unsliced
-    );
-    if (session2.isInside) {
+    if (checkInside(pos, tryD)) {
       interiorD = tryD;
-      session = session2;
+      inside = true;
     }
   }
-  if (!session.isInside) {
-    return null;
-  }
+  if (!inside) return null;
 
   const coneClear = evalClearance64(type, pos, interiorD, params, baseIterations, unsliced);
   if (!Number.isFinite(coneClear) || coneClear < minClear) {
@@ -2332,16 +2325,7 @@ function evaluateInteriorCandidate(
   }
   if (interiorD > coneClear * 5.6) {
     interiorD = clampFocusDist(coneClear * 5.6);
-    const clampedSession = resolveOrbitSession(
-      type,
-      { position: pos, rotation: unitRot, focusDist: interiorD },
-      params,
-      baseIterations,
-      unsliced
-    );
-    if (!clampedSession.isInside) {
-      return null;
-    }
+    if (!checkInside(pos, interiorD)) return null;
   }
 
   const refinedPos = refineCavityCenter(
@@ -2360,15 +2344,8 @@ function evaluateInteriorCandidate(
     baseIterations,
     unsliced
   );
-  const refinedSession = resolveOrbitSession(
-    type,
-    { position: refinedPos, rotation: unitRot, focusDist: interiorD },
-    params,
-    baseIterations,
-    unsliced
-  );
   const finalPos =
-    refinedSession.isInside && refinedClear >= minClear && interiorD <= refinedClear * 5.6 + 1e-12
+    checkInside(refinedPos, interiorD) && refinedClear >= minClear && interiorD <= refinedClear * 5.6 + 1e-12
       ? refinedPos
       : pos;
   const finalClear = finalPos === refinedPos ? refinedClear : coneClear;
@@ -2520,12 +2497,7 @@ export function computeDiveTarget(
       const DNext = clampFocusDist(D * 0.65);
       const step = 0.65 * D;
       const candPos: Vec3Tuple = [C[0] + rx * step, C[1] + ry * step, C[2] + rz * step];
-      const nextSlicer = resolveSlicerForCamera(rawSlicer, {
-        position: candPos,
-        rotation: unitRot,
-        focusDist: DNext,
-      });
-      const candClear = evalClearance64(type, candPos, DNext, params, baseIterations, nextSlicer);
+      const candClear = evalCameraClearance64(type, candPos, unitRot, DNext, params, baseIterations, rawSlicer);
       if (DNext < D * 0.99 && candClear > 0.04 * DNext && candClear < 0.85 * DNext) {
         return {
           cam: { position: candPos, rotation: unitRot, focusDist: DNext },
@@ -2586,37 +2558,17 @@ export function computeDiveTarget(
     }
 
     if (bestPos !== null && bestClear > 0.035 * D) {
-      let refinedPos: Vec3Tuple = bestPos;
       const targetClear = 0.10 * D;
-      const h = Math.max(getUlpFloor(refinedPos), 0.015 * D);
-      for (let nudge = 0; nudge < 2; nudge++) {
-        const curC = evalClearance64(type, refinedPos, D, params, baseIterations, slicer);
-        if (curC >= targetClear) break;
-        const [gx, gy, gz] = computeClearanceGradient(
-          type,
-          refinedPos,
-          D,
-          params,
-          baseIterations,
-          slicer,
-          h
-        );
-        const gNorm = Math.hypot(gx, gy, gz);
-        if (!Number.isFinite(gNorm) || gNorm <= 1e-20) break;
-        const deficit = targetClear - curC;
-        const step = Math.min(deficit, (0.5 * deficit) / Math.max(1.0, gNorm));
-        const inv = step / gNorm;
-        const nextCand: Vec3Tuple = [
-          refinedPos[0] + gx * inv,
-          refinedPos[1] + gy * inv,
-          refinedPos[2] + gz * inv,
-        ];
-        if (evalClearance64(type, nextCand, D, params, baseIterations, slicer) > curC) {
-          refinedPos = nextCand;
-        } else {
-          break;
-        }
-      }
+      const refinedPos = nudgeAlongClearance(
+        type,
+        bestPos,
+        D,
+        params,
+        baseIterations,
+        slicer,
+        (curC, gNorm) => Math.min(targetClear - curC, (0.5 * (targetClear - curC)) / Math.max(1.0, gNorm)),
+        targetClear
+      );
       const DNext = clampFocusDist(D * 0.72);
       return {
         cam: { position: refinedPos, rotation: unitRot, focusDist: DNext },
@@ -2679,37 +2631,11 @@ export function computeDiveTarget(
     return null;
   }
   const DNext = clampFocusDist(Math.max(precisionMinD, Math.min(D * 0.32, hitDist * 0.38)));
-  const nextPos: Vec3Tuple = [
-    pHit[0] - forward.x * DNext,
-    pHit[1] - forward.y * DNext,
-    pHit[2] - forward.z * DNext,
-  ];
-  const nextSlicer = resolveSlicerForCamera(rawSlicer, {
-    position: nextPos,
-    rotation: unitRot,
-    focusDist: DNext,
-  });
-  if (evalClearance64(type, nextPos, DNext, params, baseIterations, nextSlicer) >= 0.02 * DNext) {
-    return {
-      cam: { position: nextPos, rotation: unitRot, focusDist: DNext },
-      kind: 'dive',
-    };
-  }
-  const rayBackPos: Vec3Tuple = [
-    pHit[0] - rx * DNext,
-    pHit[1] - ry * DNext,
-    pHit[2] - rz * DNext,
-  ];
-  const rayBackSlicer = resolveSlicerForCamera(rawSlicer, {
-    position: rayBackPos,
-    rotation: unitRot,
-    focusDist: DNext,
-  });
-  if (evalClearance64(type, rayBackPos, DNext, params, baseIterations, rayBackSlicer) >= 0.02 * DNext) {
-    return {
-      cam: { position: rayBackPos, rotation: unitRot, focusDist: DNext },
-      kind: 'dive',
-    };
+  for (const [dx, dy, dz] of [[forward.x, forward.y, forward.z], [rx, ry, rz]] as const) {
+    const pos: Vec3Tuple = [pHit[0] - dx * DNext, pHit[1] - dy * DNext, pHit[2] - dz * DNext];
+    if (evalCameraClearance64(type, pos, unitRot, DNext, params, baseIterations, rawSlicer) >= 0.02 * DNext) {
+      return { cam: { position: pos, rotation: unitRot, focusDist: DNext }, kind: 'dive' };
+    }
   }
   return null;
 }
@@ -2882,6 +2808,11 @@ export function computeStepInsideTarget(
   return null;
 }
 
+export interface FlyStepOptions {
+  skipInsideResolve?: boolean;
+  curInsideHint?: boolean;
+}
+
 /**
  * Unblocked free-flight translation along camera `forward` scaled to `focusDist`,
  * allowing desktop `W`/`S` and `ArrowUp`/`ArrowDown` users to fly smoothly through walls
@@ -2894,7 +2825,8 @@ export function computeFlyStep(
   stepFraction: number,
   params: FractalProbeParams,
   baseIterations: number,
-  rawSlicer: SlicerProbeConfig = DEFAULT_SLICER
+  rawSlicer: SlicerProbeConfig = DEFAULT_SLICER,
+  options?: FlyStepOptions
 ): FlyStepResult | null {
   if (!Number.isFinite(stepFraction) || stepFraction <= 0) {
     return null;
@@ -2909,18 +2841,22 @@ export function computeFlyStep(
   const homeD = getHomeFocusDist(type);
   const isWorldSlice = Boolean(slicer.enabled && slicer.axis !== 3);
   const isViewPeel = Boolean(slicer.enabled && slicer.axis === 3);
+  const skipInsideResolve = Boolean(options?.skipInsideResolve);
 
   let stepDist = Math.max(ulpFloor * 16, D * (isViewPeel ? stepFraction * 0.30 : stepFraction));
-  const curClear = evalClearance64(type, C, D, params, baseIterations, slicer);
+  const rawCurDE = evalSignedDEAtLocal(type, C, D, params, baseIterations, slicer);
+  const curClear = slicer.enabled ? rawCurDE : Math.abs(rawCurDE);
+  const curInside =
+    options?.curInsideHint !== undefined
+      ? options.curInsideHint
+      : skipInsideResolve || !(directionSign > 0 && !isViewPeel)
+        ? !slicer.enabled && rawCurDE < 0
+        : resolveOrbitSession(type, { position: C, rotation: unitRot, focusDist: D }, params, baseIterations, rawSlicer)
+            .isInside;
+
+  let hitAhead: ReturnType<typeof probeRay64> | null = null;
   if (directionSign > 0 && !isViewPeel) {
-    const curInside = resolveOrbitSession(
-      type,
-      { position: C, rotation: unitRot, focusDist: D },
-      params,
-      baseIterations,
-      rawSlicer
-    ).isInside;
-    const hitAhead = probeRay64(
+    hitAhead = probeRay64(
       type,
       C,
       [forward.x, forward.y, forward.z],
@@ -3000,15 +2936,27 @@ export function computeFlyStep(
     rotation: unitRot,
     focusDist: D,
   });
-  const candClear = evalClearance64(type, nextPos, D, params, baseIterations, nextSlicer);
+  const rawCandDE = evalSignedDEAtLocal(type, nextPos, D, params, baseIterations, nextSlicer);
+  const candClear = nextSlicer.enabled ? rawCandDE : Math.abs(rawCandDE);
   let DNext = D;
-  let postSession = resolveOrbitSession(
-    type,
-    { position: nextPos, rotation: unitRot, focusDist: DNext },
-    params,
-    baseIterations,
-    rawSlicer
-  );
+  const resolvePost = (focusD: number): boolean => {
+    if (!skipInsideResolve) {
+      return resolveOrbitSession(
+        type,
+        { position: nextPos, rotation: unitRot, focusDist: focusD },
+        params,
+        baseIterations,
+        rawSlicer
+      ).isInside;
+    }
+    if (nextSlicer.enabled) return false;
+    if (rawCandDE < -1e-5 * focusD) return true;
+    const inBound =
+      !isFiniteFractal(type) ||
+      Math.hypot(nextPos[0], nextPos[1], nextPos[2]) < getFractalBoundRadius(type);
+    return Boolean(curInside && inBound);
+  };
+  let postInside = resolvePost(DNext);
 
   const precisionMinD = Math.min(D, getPrecisionMinFocusDist(type, nextPos));
   const openFloor = Math.max(ulpFloor * 16, Math.min(0.03 * D, 0.0015 * homeD));
@@ -3018,33 +2966,38 @@ export function computeFlyStep(
     directionSign > 0 &&
     !isViewPeel &&
     candClear >= openFloor &&
-    (0.076 * D > 0.55 * candClear || (postSession.isInside && D > candClear * 5.2))
+    (0.076 * D > 0.55 * candClear || (postInside && D > candClear * 5.2))
   ) {
     const adaptedD = clampFocusDist(Math.max(roomFloorD, D * 0.72, Math.min(D, candClear * 5.0)));
     if (adaptedD < D) {
       DNext = adaptedD;
-      postSession = resolveOrbitSession(
-        type,
-        { position: nextPos, rotation: unitRot, focusDist: DNext },
-        params,
-        baseIterations,
-        rawSlicer
-      );
+      postInside = resolvePost(DNext);
     }
   } else if (!isViewPeel && D < homeD) {
     let openRoom = 0;
     if (candClear > 0.45 * D) {
       if (directionSign > 0) {
-        const nextAhead = probeRay64(
-          type,
-          nextPos,
-          [forward.x, forward.y, forward.z],
-          D,
-          params,
-          baseIterations,
-          nextSlicer
-        );
-        const aheadClear = nextAhead.hit ? nextAhead.dist : candClear * 2.5;
+        const actualAdv =
+          (nextPos[0] - C[0]) * forward.x +
+          (nextPos[1] - C[1]) * forward.y +
+          (nextPos[2] - C[2]) * forward.z;
+        const aheadClear =
+          hitAhead && !hitAhead.hit && !hitAhead.exhausted
+            ? candClear * 2.5
+            : hitAhead && hitAhead.hit && hitAhead.dist > actualAdv + 0.01 * D
+              ? hitAhead.dist - actualAdv
+              : (() => {
+                  const nextAhead = probeRay64(
+                    type,
+                    nextPos,
+                    [forward.x, forward.y, forward.z],
+                    D,
+                    params,
+                    baseIterations,
+                    nextSlicer
+                  );
+                  return nextAhead.hit ? nextAhead.dist : candClear * 2.5;
+                })();
         openRoom = Math.min(candClear, aheadClear);
       } else {
         openRoom = candClear;
@@ -3059,38 +3012,26 @@ export function computeFlyStep(
         );
         if (grownD > D) {
           DNext = grownD;
-          postSession = resolveOrbitSession(
-            type,
-            { position: nextPos, rotation: unitRot, focusDist: DNext },
-            params,
-            baseIterations,
-            rawSlicer
-          );
+          postInside = resolvePost(DNext);
         }
       }
     } else if (
       directionSign < 0 &&
-      !postSession.isInside &&
+      !postInside &&
       isFiniteFractal(type) &&
       Math.hypot(nextPos[0], nextPos[1], nextPos[2]) > D * 1.2
     ) {
       const grownD = clampFocusDist(Math.min(maxOut, D * 1.12));
       if (grownD !== D) {
         DNext = grownD;
-        postSession = resolveOrbitSession(
-          type,
-          { position: nextPos, rotation: unitRot, focusDist: DNext },
-          params,
-          baseIterations,
-          rawSlicer
-        );
+        postInside = resolvePost(DNext);
       }
     }
   }
 
   return {
     cam: { position: nextPos, rotation: unitRot, focusDist: DNext },
-    isInside: postSession.isInside,
+    isInside: postInside,
   };
 }
 
@@ -3207,18 +3148,8 @@ export function computeRecenteredPullback(
     return rawPos;
   }
 
-  const candSlicer = resolveSlicerForCamera(slicer, {
-    position: candPos,
-    rotation: unitRot,
-    focusDist: nextFocusDist,
-  });
-  const rawSlicer = resolveSlicerForCamera(slicer, {
-    position: rawPos,
-    rotation: unitRot,
-    focusDist: nextFocusDist,
-  });
-  const candClear = evalClearance64(type, candPos, nextFocusDist, params, baseIterations, candSlicer);
-  const rawClear = evalClearance64(type, rawPos, nextFocusDist, params, baseIterations, rawSlicer);
+  const candClear = evalCameraClearance64(type, candPos, unitRot, nextFocusDist, params, baseIterations, slicer);
+  const rawClear = evalCameraClearance64(type, rawPos, unitRot, nextFocusDist, params, baseIterations, slicer);
   return candClear >= 0.015 * nextFocusDist || candClear >= rawClear ? candPos : rawPos;
 }
 
@@ -3245,41 +3176,34 @@ export function computeSurfaceTarget(
   const finite = isFiniteFractal(type);
   const C = cam.position;
   const macroOrigin = getMacroOrigin(slicer);
-
-  if (D < homeD * 0.98) {
-    const stepD = D * 3.2;
-    const DNext = Math.min(maxOutD, stepD >= homeD * 0.85 ? homeD : clampFocusDist(stepD));
-    if (DNext === homeD && finite) {
-      const centeredPos: Vec3Tuple = [
-        macroOrigin[0] - forward.x * homeD,
-        macroOrigin[1] - forward.y * homeD,
-        macroOrigin[2] - forward.z * homeD,
-      ];
-      const centeredSlicer = resolveSlicerForCamera(slicer, {
-        position: centeredPos,
-        rotation: unitRot,
-        focusDist: homeD,
-      });
-      if (evalClearance64(type, centeredPos, homeD, params, baseIterations, centeredSlicer) >= 0.015 * homeD) {
-        return { position: centeredPos, rotation: unitRot, focusDist: homeD };
-      }
-    }
+  const tryCentered = (targetD: number): CameraState64 | null => {
+    const pos: Vec3Tuple = [
+      macroOrigin[0] - forward.x * targetD,
+      macroOrigin[1] - forward.y * targetD,
+      macroOrigin[2] - forward.z * targetD,
+    ];
+    return evalCameraClearance64(type, pos, unitRot, targetD, params, baseIterations, slicer) >= 0.015 * targetD
+      ? { position: pos, rotation: unitRot, focusDist: targetD }
+      : null;
+  };
+  const stepPullback = (DNext: number): CameraState64 => {
     const rawPos: Vec3Tuple = [
       C[0] - forward.x * (DNext - D),
       C[1] - forward.y * (DNext - D),
       C[2] - forward.z * (DNext - D),
     ];
-    const nextPos = computeRecenteredPullback(
-      type,
-      rawPos,
-      D,
-      DNext,
-      unitRot,
-      params,
-      baseIterations,
-      slicer
-    );
+    const nextPos = computeRecenteredPullback(type, rawPos, D, DNext, unitRot, params, baseIterations, slicer);
     return { position: nextPos, rotation: unitRot, focusDist: DNext };
+  };
+
+  if (D < homeD * 0.98) {
+    const stepD = D * 3.2;
+    const DNext = Math.min(maxOutD, stepD >= homeD * 0.85 ? homeD : clampFocusDist(stepD));
+    if (DNext === homeD && finite) {
+      const centered = tryCentered(homeD);
+      if (centered) return centered;
+    }
+    return stepPullback(DNext);
   }
 
   const lookOffsetMag = Math.hypot(
@@ -3288,39 +3212,11 @@ export function computeSurfaceTarget(
     C[2] + forward.z * D - macroOrigin[2]
   );
   if (finite && D <= homeD * 1.15 && lookOffsetMag > 0.15 * D) {
-    const targetD = Math.min(maxOutD, Math.max(homeD, D));
-    const centeredPos: Vec3Tuple = [
-      macroOrigin[0] - forward.x * targetD,
-      macroOrigin[1] - forward.y * targetD,
-      macroOrigin[2] - forward.z * targetD,
-    ];
-    const centeredSlicer = resolveSlicerForCamera(slicer, {
-      position: centeredPos,
-      rotation: unitRot,
-      focusDist: targetD,
-    });
-    if (evalClearance64(type, centeredPos, targetD, params, baseIterations, centeredSlicer) >= 0.015 * targetD) {
-      return { position: centeredPos, rotation: unitRot, focusDist: targetD };
-    }
+    const centered = tryCentered(Math.min(maxOutD, Math.max(homeD, D)));
+    if (centered) return centered;
   }
 
-  const DNext = Math.min(maxOutD, clampFocusDist(D * 2.0));
-  const rawPos: Vec3Tuple = [
-    C[0] - forward.x * (DNext - D),
-    C[1] - forward.y * (DNext - D),
-    C[2] - forward.z * (DNext - D),
-  ];
-  const nextPos = computeRecenteredPullback(
-    type,
-    rawPos,
-    D,
-    DNext,
-    unitRot,
-    params,
-    baseIterations,
-    slicer
-  );
-  return { position: nextPos, rotation: unitRot, focusDist: DNext };
+  return stepPullback(Math.min(maxOutD, clampFocusDist(D * 2.0)));
 }
 
 export interface FitEscapeResult {
@@ -3376,12 +3272,7 @@ export function computeZoomInTarget(
         pHit[1] - forward.y * DNext,
         pHit[2] - forward.z * DNext,
       ];
-      const nextSlicer = resolveSlicerForCamera(rawSlicer, {
-        position: nextPos,
-        rotation: unitRot,
-        focusDist: DNext,
-      });
-      if (evalClearance64(type, nextPos, DNext, params, baseIterations, nextSlicer) >= 0.015 * DNext) {
+      if (evalCameraClearance64(type, nextPos, unitRot, DNext, params, baseIterations, rawSlicer) >= 0.015 * DNext) {
         return { position: nextPos, rotation: unitRot, focusDist: DNext };
       }
     }
@@ -3399,12 +3290,7 @@ export function computeZoomInTarget(
       C[1] + forward.y * step,
       C[2] + forward.z * step,
     ];
-    const candSlicer = resolveSlicerForCamera(rawSlicer, {
-      position: candPos,
-      rotation: unitRot,
-      focusDist: DNext,
-    });
-    if (evalClearance64(type, candPos, DNext, params, baseIterations, candSlicer) >= 0.02 * DNext) {
+    if (evalCameraClearance64(type, candPos, unitRot, DNext, params, baseIterations, rawSlicer) >= 0.02 * DNext) {
       return { position: candPos, rotation: unitRot, focusDist: DNext };
     }
   }
@@ -3423,7 +3309,8 @@ export function computeStrafeStep(
   stepFraction: number,
   params: FractalProbeParams,
   baseIterations: number,
-  rawSlicer: SlicerProbeConfig = DEFAULT_SLICER
+  rawSlicer: SlicerProbeConfig = DEFAULT_SLICER,
+  options?: FlyStepOptions
 ): FlyStepResult | null {
   if (!Number.isFinite(stepFraction) || stepFraction <= 0) return null;
   const slicer = resolveSlicerForCamera(rawSlicer, cam);
@@ -3450,16 +3337,27 @@ export function computeStrafeStep(
     slicer.enabled && slicer.axis === 3
       ? rawPos
       : applyClearanceCushion(type, C, rawPos, D, params, baseIterations, slicer);
-  const postSession = resolveOrbitSession(
-    type,
-    { position: nextPos, rotation: unitRot, focusDist: D },
-    params,
-    baseIterations,
-    rawSlicer
-  );
+  const isInside = options?.skipInsideResolve
+    ? (() => {
+        const nextSlicer = resolveSlicerForCamera(rawSlicer, {
+          position: nextPos,
+          rotation: unitRot,
+          focusDist: D,
+        });
+        if (nextSlicer.enabled) return false;
+        if (options.curInsideHint !== undefined) return options.curInsideHint;
+        return evalSignedDEAtLocal(type, nextPos, D, params, baseIterations, nextSlicer) < -1e-5 * D;
+      })()
+    : resolveOrbitSession(
+        type,
+        { position: nextPos, rotation: unitRot, focusDist: D },
+        params,
+        baseIterations,
+        rawSlicer
+      ).isInside;
   return {
     cam: { position: nextPos, rotation: unitRot, focusDist: D },
-    isInside: postSession.isInside,
+    isInside,
   };
 }
 

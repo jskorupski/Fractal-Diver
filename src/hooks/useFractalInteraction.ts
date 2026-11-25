@@ -147,6 +147,19 @@ function writeSyncedCamera(current: any, nextCam: CameraState64) {
   };
 }
 
+function createStaticLookSession(cam: CameraState64, isInside: boolean): OrbitSessionResult {
+  return {
+    mode: 'look',
+    anchor: cam.position,
+    isInside,
+    pivotDist: 0,
+    refDepth: cam.focusDist,
+    nearDepth: cam.focusDist,
+    eyeClearance: cam.focusDist,
+    macroWeight: 0,
+  };
+}
+
 function computeOrbitSensitivity(
   session: OrbitSessionResult,
   viewport: ViewportBounds,
@@ -242,6 +255,8 @@ export function useFractalInteraction({
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const panDepthRef = useRef<number | null>(null);
   const orbitSessionRef = useRef<OrbitSessionResult | null>(null);
+  const isInsidePropRef = useRef<boolean | undefined>(isInside);
+  isInsidePropRef.current = isInside;
   const wasInsideRef = useRef<boolean | null>(typeof isInside === 'boolean' ? isInside : null);
   const gestureWaypointCommittedRef = useRef<boolean>(false);
   const gestureHadMotionRef = useRef<boolean>(false);
@@ -270,6 +285,11 @@ export function useFractalInteraction({
   const wasPanningRef = useRef<boolean>(false);
   const wasAltOrbitRef = useRef<boolean>(false);
   const wasOrbitingRef = useRef<boolean>(false);
+  const gestureChangedPosOrFocusRef = useRef<boolean>(false);
+  const isWheelActiveRef = useRef<boolean>(false);
+  const cachedViewportBoundsRef = useRef<{ key: EventTarget | null; bounds: ViewportBounds } | null>(null);
+  const isInteractingRef = useRef<boolean>(isInteracting);
+  isInteractingRef.current = isInteracting;
   const sessionUpSignRef = useRef<1 | -1>(1);
   const adaptiveIterationsRef = useRef<number | undefined>(adaptiveIterations);
   adaptiveIterationsRef.current = adaptiveIterations;
@@ -343,6 +363,18 @@ export function useFractalInteraction({
           if (typeof next === 'object') {
             ownViewsRef.current.add(next);
           }
+          const curPos = current?.position;
+          const nextPos = next.position;
+          if (
+            !curPos ||
+            !nextPos ||
+            nextPos[0] !== curPos[0] ||
+            nextPos[1] !== curPos[1] ||
+            nextPos[2] !== curPos[2] ||
+            next.focusDist !== current?.focusDist
+          ) {
+            gestureChangedPosOrFocusRef.current = true;
+          }
           currentViewRef.current = next;
           return {
             ...prev,
@@ -377,8 +409,9 @@ export function useFractalInteraction({
   useEffect(() => {
     orbitSessionRef.current = null;
     panDepthRef.current = null;
-    wasInsideRef.current = null;
+    wasInsideRef.current = typeof isInsidePropRef.current === 'boolean' ? isInsidePropRef.current : null;
     wasOrbitingRef.current = false;
+    gestureChangedPosOrFocusRef.current = false;
     gestureWaypointCommittedRef.current = false;
     gestureHadMotionRef.current = false;
     twoFingerTapRef.current = null;
@@ -386,41 +419,86 @@ export function useFractalInteraction({
     clearPendingWheelFlush();
   }, [fractalType, cameraJumpId, navMode, clearPendingWheelFlush]);
 
+  useEffect(() => {
+    const invalidateBounds = () => {
+      cachedViewportBoundsRef.current = null;
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', invalidateBounds);
+    }
+    const el = containerRef?.current;
+    let ro: ResizeObserver | null = null;
+    if (
+      typeof ResizeObserver !== 'undefined' &&
+      typeof Element !== 'undefined' &&
+      el instanceof Element
+    ) {
+      ro = new ResizeObserver(invalidateBounds);
+      ro.observe(el);
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', invalidateBounds);
+      }
+      ro?.disconnect();
+    };
+  }, [containerRef]);
+
   const getViewportBounds = useCallback(
     (fallbackTarget?: EventTarget | null): ViewportBounds => {
-      const containerRect = containerRef?.current?.getBoundingClientRect?.();
-      if (containerRect && containerRect.width > 0 && containerRect.height > 0) {
-        return {
-          left: containerRect.left,
-          top: containerRect.top,
-          width: containerRect.width,
-          height: containerRect.height,
-          hasRealRect: true,
-        };
+      const containerEl = containerRef?.current ?? null;
+      const cacheKey: EventTarget | null = containerEl ?? fallbackTarget ?? null;
+      const cached = cachedViewportBoundsRef.current;
+      if (cached && cached.key === cacheKey) return cached.bounds;
+
+      const cRect = containerEl?.getBoundingClientRect?.();
+      const targetR =
+        cRect && cRect.width > 0 && cRect.height > 0
+          ? cRect
+          : (fallbackTarget as HTMLElement | null)?.getBoundingClientRect?.();
+      const bounds: ViewportBounds =
+        targetR && targetR.width > 0 && targetR.height > 0
+          ? { left: targetR.left, top: targetR.top, width: targetR.width, height: targetR.height, hasRealRect: true }
+          : {
+              left: 0,
+              top: 0,
+              width: typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280,
+              height: typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 720,
+              hasRealRect: false,
+            };
+
+      if (isMouseDraggingRef.current || lastTouchRef.current !== null || isWheelActiveRef.current) {
+        cachedViewportBoundsRef.current = { key: cacheKey, bounds };
       }
-      const targetRect = (fallbackTarget as HTMLElement | null)?.getBoundingClientRect?.();
-      if (targetRect && targetRect.width > 0 && targetRect.height > 0) {
-        return {
-          left: targetRect.left,
-          top: targetRect.top,
-          width: targetRect.width,
-          height: targetRect.height,
-          hasRealRect: true,
-        };
-      }
-      const width =
-        typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280;
-      const height =
-        typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 720;
-      return {
-        left: 0,
-        top: 0,
-        width,
-        height,
-        hasRealRect: false,
-      };
+      return bounds;
     },
     [containerRef]
+  );
+
+  const resolveDragOrbitSession = useCallback(
+    (isAltOrbit: boolean): OrbitSessionResult | null => {
+      let preSession = orbitSessionRef.current;
+      if (preSession || !currentViewRef.current) return preSession;
+      const cur = currentViewRef.current;
+      const cam = readCameraState(cur);
+      if (navModeRef.current === 'fly' || (isAltOrbit && wasInsideRef.current === true)) {
+        preSession = createStaticLookSession(cam, Boolean(wasInsideRef.current));
+        orbitSessionRef.current = preSession;
+        return preSession;
+      }
+      const cfg = FRACTAL_CONFIGS[fractalType.toString()];
+      preSession = resolveOrbitSession(
+        fractalType,
+        cam,
+        cur?.parameters ?? cfg.parameters,
+        adaptiveIterationsRef.current ?? cfg.defaultSettledIterations,
+        cur?.slicer ?? cfg.slicer
+      );
+      orbitSessionRef.current = preSession;
+      emitInteriorState(preSession.isInside);
+      return preSession;
+    },
+    [emitInteriorState, fractalType]
   );
 
   /**
@@ -495,6 +573,26 @@ export function useFractalInteraction({
     setIsInteracting(false);
     setInteractionType(0);
   }, [setIsInteracting, setInteractionType]);
+
+  const resetGestureEndState = useCallback(() => {
+    if (wheelTimeoutRef.current) {
+      clearTimeout(wheelTimeoutRef.current);
+      wheelTimeoutRef.current = null;
+    }
+    clearPendingWheelFlush();
+    endInteraction();
+    lastTouchRef.current = null;
+    lastPinchDistRef.current = null;
+    panDepthRef.current = null;
+    orbitSessionRef.current = null;
+    wasPanningRef.current = false;
+    wasAltOrbitRef.current = false;
+    wasOrbitingRef.current = false;
+    gestureChangedPosOrFocusRef.current = false;
+    isWheelActiveRef.current = false;
+    cachedViewportBoundsRef.current = null;
+    gestureWaypointCommittedRef.current = false;
+  }, [clearPendingWheelFlush, endInteraction]);
 
   const applyPowersOfTenZoom = useCallback(
     (
@@ -875,10 +973,13 @@ export function useFractalInteraction({
       const baseIterations =
         adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations;
 
-      let session =
-        preResolvedSession ??
-        orbitSessionRef.current ??
-        resolveOrbitSession(fractalType, cam, params, baseIterations, slicer);
+      let session = preResolvedSession ?? orbitSessionRef.current;
+      if (!session) {
+        session =
+          navModeRef.current === 'fly' || (forceStationaryLook && wasInsideRef.current === true)
+            ? createStaticLookSession(cam, Boolean(wasInsideRef.current))
+            : resolveOrbitSession(fractalType, cam, params, baseIterations, slicer);
+      }
 
       if (navModeRef.current === 'fly' || (session.isInside && forceStationaryLook)) {
         session = {
@@ -1080,8 +1181,9 @@ export function useFractalInteraction({
           [fractalType]: next,
         };
       });
-      if (pendingDiveFxRef.current) {
+      const flushPendingDiveFx = () => {
         const fx = pendingDiveFxRef.current;
+        if (!fx) return false;
         pendingDiveFxRef.current = null;
         onBeforeDiveRef.current?.(fx.preSnap);
         onStartTransitionRef.current?.();
@@ -1090,19 +1192,10 @@ export function useFractalInteraction({
         orbitSessionRef.current = null;
         panDepthRef.current = null;
         lastActualMoveTimeRef.current = performance.now();
-      } else {
-        queueMicrotask(() => {
-          const fx = pendingDiveFxRef.current;
-          if (!fx) return;
-          pendingDiveFxRef.current = null;
-          onBeforeDiveRef.current?.(fx.preSnap);
-          onStartTransitionRef.current?.();
-          onReticleCueRef.current?.(fx.x, fx.y, fx.kind);
-          emitInteriorState(fx.isInside);
-          orbitSessionRef.current = null;
-          panDepthRef.current = null;
-          lastActualMoveTimeRef.current = performance.now();
-        });
+        return true;
+      };
+      if (!flushPendingDiveFx()) {
+        queueMicrotask(flushPendingDiveFx);
       }
     },
     [emitInteriorState, fractalType, screenToRay, setFractalViews]
@@ -1134,6 +1227,8 @@ export function useFractalInteraction({
         !isFromTouchEnd && lastTouchRef.current === null && maxTouchesInGestureRef.current === 0;
       if (isFreshGesture) {
         gestureHadMotionRef.current = false;
+        gestureChangedPosOrFocusRef.current = false;
+        cachedViewportBoundsRef.current = null;
       }
       lastTouchEventTimeRef.current = now;
       panDepthRef.current = null;
@@ -1168,10 +1263,11 @@ export function useFractalInteraction({
             twoFingerTapRef.current = null;
           }
         }
-        startInteraction(1, true);
         const pos = { x: e.touches[0].clientX, y: e.touches[0].clientY };
         lastTouchRef.current = pos;
         lastPointerPosRef.current = pos;
+        getViewportBounds(e.currentTarget);
+        startInteraction(1, true);
       } else if (e.touches.length === 2) {
         if (!isFromTouchEnd) {
           gestureWaypointCommittedRef.current = false;
@@ -1179,7 +1275,6 @@ export function useFractalInteraction({
         maxTouchesInGestureRef.current = Math.max(maxTouchesInGestureRef.current, 2);
         tapStartRef.current = null;
         lastTapRef.current = null;
-        startInteraction(2, true);
         const dx = e.touches[0].clientX - e.touches[1].clientX;
         const dy = e.touches[0].clientY - e.touches[1].clientY;
         const dist = Math.hypot(dx, dy);
@@ -1192,6 +1287,8 @@ export function useFractalInteraction({
         lastTouchRef.current = mid;
         panStartMidpointRef.current = mid;
         lastPointerPosRef.current = mid;
+        getViewportBounds(e.currentTarget);
+        startInteraction(2, true);
         if (
           !isFromTouchEnd &&
           !gestureHadMotionRef.current &&
@@ -1218,7 +1315,7 @@ export function useFractalInteraction({
         twoFingerTapRef.current = null;
       }
     },
-    [attachTouchGuards, startInteraction]
+    [attachTouchGuards, getViewportBounds, startInteraction]
   );
 
   /**
@@ -1275,22 +1372,7 @@ export function useFractalInteraction({
           maybeCommitGestureWaypoint(prevMoveTime, now);
         }
 
-        let preSession = orbitSessionRef.current;
-        if (!preSession && currentViewRef.current) {
-          const cur = currentViewRef.current;
-          const cam = readCameraState(cur);
-          const defaultConfig = FRACTAL_CONFIGS[fractalType.toString()];
-          preSession = resolveOrbitSession(
-            fractalType,
-            cam,
-            cur?.parameters ?? defaultConfig.parameters,
-            adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations,
-            cur?.slicer ?? defaultConfig.slicer
-          );
-          orbitSessionRef.current = preSession;
-          emitInteriorState(preSession.isInside);
-        }
-
+        const preSession = resolveDragOrbitSession(false);
         const targetEl = e.currentTarget;
         wasOrbitingRef.current = true;
         applyFractalViewUpdate((current) =>
@@ -1385,10 +1467,9 @@ export function useFractalInteraction({
       }
     },
     [
-      fractalType,
       applyFractalViewUpdate,
       maybeCommitGestureWaypoint,
-      emitInteriorState,
+      resolveDragOrbitSession,
       applyContextAwareOrbit,
       applyPowersOfTenZoom,
       applyDepthLockedPan,
@@ -1403,11 +1484,6 @@ export function useFractalInteraction({
       const now = performance.now();
       lastTouchEventTimeRef.current = now;
       if (e.touches.length === 0) {
-        if (wheelTimeoutRef.current) {
-          clearTimeout(wheelTimeoutRef.current);
-          wheelTimeoutRef.current = null;
-        }
-        clearPendingWheelFlush();
         cleanupTouchGuardsRef.current?.();
         cleanupTouchGuardsRef.current = null;
         const tapStart = tapStartRef.current;
@@ -1418,16 +1494,10 @@ export function useFractalInteraction({
         const wasMultiTouch =
           maxTouchesInGestureRef.current >= 2 || gestureMode !== 0;
         const shouldRefreshInterior =
-          wasMultiTouch || wasOrbitingRef.current || wasPanningRef.current;
-        endInteraction();
-        lastTouchRef.current = null;
-        lastPinchDistRef.current = null;
-        panDepthRef.current = null;
-        orbitSessionRef.current = null;
-        wasPanningRef.current = false;
-        wasOrbitingRef.current = false;
+          gestureChangedPosOrFocusRef.current &&
+          (wasMultiTouch || wasOrbitingRef.current || wasPanningRef.current);
+        resetGestureEndState();
         gestureModeRef.current = 0;
-        gestureWaypointCommittedRef.current = false;
         gestureHadMotionRef.current = false;
         tapStartRef.current = null;
         twoFingerTapRef.current = null;
@@ -1474,36 +1544,23 @@ export function useFractalInteraction({
         beginTouchSession(e, true);
       }
     },
-    [beginTouchSession, clearPendingWheelFlush, endInteraction, executeDiveAt, refreshInteriorFromView]
+    [beginTouchSession, executeDiveAt, refreshInteriorFromView, resetGestureEndState]
   );
 
   /**
    * Handles cancelled touch gestures without triggering dive or re-arming touches.
    */
   const handleTouchCancel = useCallback(() => {
-    if (wheelTimeoutRef.current) {
-      clearTimeout(wheelTimeoutRef.current);
-      wheelTimeoutRef.current = null;
-    }
-    clearPendingWheelFlush();
     cleanupTouchGuardsRef.current?.();
     cleanupTouchGuardsRef.current = null;
-    endInteraction();
-    lastTouchRef.current = null;
-    lastPinchDistRef.current = null;
-    panDepthRef.current = null;
-    orbitSessionRef.current = null;
-    wasPanningRef.current = false;
-    wasAltOrbitRef.current = false;
-    wasOrbitingRef.current = false;
+    resetGestureEndState();
     gestureModeRef.current = 0;
-    gestureWaypointCommittedRef.current = false;
     gestureHadMotionRef.current = false;
     tapStartRef.current = null;
     twoFingerTapRef.current = null;
     lastTapRef.current = null;
     maxTouchesInGestureRef.current = 0;
-  }, [clearPendingWheelFlush, endInteraction]);
+  }, [resetGestureEndState]);
 
   handleTouchCancelRef.current = handleTouchCancel;
 
@@ -1511,30 +1568,19 @@ export function useFractalInteraction({
    * Handles mouse up and mouse leave events.
    */
   const handleMouseUp = useCallback(() => {
-    if (wheelTimeoutRef.current) {
-      clearTimeout(wheelTimeoutRef.current);
-      wheelTimeoutRef.current = null;
-    }
-    clearPendingWheelFlush();
     cleanupMouseGuardsRef.current?.();
     cleanupMouseGuardsRef.current = null;
     const shouldRefreshInterior =
-      wasPanningRef.current || wasAltOrbitRef.current || wasOrbitingRef.current;
+      gestureChangedPosOrFocusRef.current &&
+      (wasPanningRef.current || wasAltOrbitRef.current || wasOrbitingRef.current);
     isMouseDraggingRef.current = false;
     mouseDownPosRef.current = null;
-    endInteraction();
     isRightClickPanRef.current = false;
-    lastTouchRef.current = null;
-    panDepthRef.current = null;
-    orbitSessionRef.current = null;
-    wasPanningRef.current = false;
-    wasAltOrbitRef.current = false;
-    wasOrbitingRef.current = false;
-    gestureWaypointCommittedRef.current = false;
+    resetGestureEndState();
     if (shouldRefreshInterior && currentViewRef.current) {
       refreshInteriorFromView(currentViewRef.current);
     }
-  }, [clearPendingWheelFlush, endInteraction, refreshInteriorFromView]);
+  }, [refreshInteriorFromView, resetGestureEndState]);
 
   const handleMouseUpRef = useRef(handleMouseUp);
   handleMouseUpRef.current = handleMouseUp;
@@ -1554,18 +1600,21 @@ export function useFractalInteraction({
       wasPanningRef.current = isRightPan || Boolean(e.shiftKey);
       wasAltOrbitRef.current = Boolean(e.altKey) && !isRightPan && !e.shiftKey;
       wasOrbitingRef.current = false;
+      gestureChangedPosOrFocusRef.current = false;
+      cachedViewportBoundsRef.current = null;
       if (currentViewRef.current) {
         const cam = readCameraState(currentViewRef.current);
         sessionUpSignRef.current = getCameraBasis(cam.rotation).up.y < 0 ? -1 : 1;
       } else {
         sessionUpSignRef.current = 1;
       }
-      startInteraction(1, true);
       const pos = { x: e.clientX, y: e.clientY };
       mouseDownPosRef.current = pos;
       mouseDragTravelRef.current = 0;
       lastTouchRef.current = pos;
       lastPointerPosRef.current = pos;
+      getViewportBounds(e.currentTarget);
+      startInteraction(1, true);
 
       cleanupMouseGuardsRef.current?.();
       if (typeof window !== 'undefined' && typeof document !== 'undefined') {
@@ -1584,7 +1633,7 @@ export function useFractalInteraction({
         };
       }
     },
-    [startInteraction]
+    [getViewportBounds, startInteraction]
   );
 
   /**
@@ -1592,7 +1641,7 @@ export function useFractalInteraction({
    */
   const handleMouseMove = useCallback(
     (e: ReactMouseEvent) => {
-      if ((isInteracting || isMouseDraggingRef.current) && lastTouchRef.current && !('touches' in e)) {
+      if ((isInteractingRef.current || isMouseDraggingRef.current) && lastTouchRef.current && !('touches' in e)) {
         if (e.isTrusted && typeof e.buttons === 'number' && e.buttons === 0) {
           handleMouseUp();
           return;
@@ -1640,21 +1689,7 @@ export function useFractalInteraction({
         }
 
         const targetEl = e.currentTarget;
-        let preSession = orbitSessionRef.current;
-        if (!isPanning && !preSession && currentViewRef.current) {
-          const cur = currentViewRef.current;
-          const cam = readCameraState(cur);
-          const defaultConfig = FRACTAL_CONFIGS[fractalType.toString()];
-          preSession = resolveOrbitSession(
-            fractalType,
-            cam,
-            cur?.parameters ?? defaultConfig.parameters,
-            adaptiveIterationsRef.current ?? defaultConfig.defaultSettledIterations,
-            cur?.slicer ?? defaultConfig.slicer
-          );
-          orbitSessionRef.current = preSession;
-          emitInteriorState(preSession.isInside);
-        }
+        const preSession = isPanning ? null : resolveDragOrbitSession(isAltOrbit);
 
         if (!isPanning) {
           wasOrbitingRef.current = true;
@@ -1686,12 +1721,10 @@ export function useFractalInteraction({
       }
     },
     [
-      isInteracting,
-      fractalType,
       applyFractalViewUpdate,
       handleMouseUp,
       maybeCommitGestureWaypoint,
-      emitInteriorState,
+      resolveDragOrbitSession,
       applyDepthLockedPan,
       applyContextAwareOrbit,
     ]
@@ -1732,11 +1765,7 @@ export function useFractalInteraction({
       if (e.deltaMode === 1) {
         deltaPx *= 16;
       } else if (e.deltaMode === 2) {
-        const viewportH =
-          containerRef?.current?.clientHeight ||
-          (typeof window !== 'undefined' ? window.innerHeight : 800) ||
-          800;
-        deltaPx *= viewportH;
+        deltaPx *= getViewportBounds(e.currentTarget).height || 800;
       }
 
       if (!Number.isFinite(deltaPx) || Math.abs(deltaPx) < 1e-9) {
@@ -1744,6 +1773,8 @@ export function useFractalInteraction({
       }
 
       const now = performance.now();
+      isWheelActiveRef.current = true;
+      getViewportBounds(e.currentTarget);
 
       startInteraction(2, false);
 
@@ -1792,8 +1823,11 @@ export function useFractalInteraction({
           refreshInteriorFromView(currentViewRef.current);
         }
         if (!lastTouchRef.current) {
+          isWheelActiveRef.current = false;
+          cachedViewportBoundsRef.current = null;
           endInteraction();
         } else {
+          isWheelActiveRef.current = false;
           setInteractionType(1);
         }
       }, 200);
@@ -1819,7 +1853,7 @@ export function useFractalInteraction({
       flushPendingWheelDelta();
     },
     [
-      containerRef,
+      getViewportBounds,
       startInteraction,
       endInteraction,
       setInteractionType,

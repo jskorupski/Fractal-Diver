@@ -31,7 +31,7 @@ export const FractalSelectorTrigger: React.FC<{
   accentColor?: string;
   onToggle: () => void;
   onOpenWithFocus: (index?: number, viaSpace?: boolean) => void;
-}> = ({ fractalType, open, listboxId, triggerRef, baseColor, accentColor, onToggle, onOpenWithFocus }) => {
+}> = React.memo(({ fractalType, open, listboxId, triggerRef, baseColor, accentColor, onToggle, onOpenWithFocus }) => {
   const key = String(fractalType);
   const name = FRACTAL_NAMES[key] ?? 'Mandelbulb';
 
@@ -85,7 +85,7 @@ export const FractalSelectorTrigger: React.FC<{
       />
     </button>
   );
-};
+});
 
 export const FractalWorldGallery: React.FC<{
   fractalType: number;

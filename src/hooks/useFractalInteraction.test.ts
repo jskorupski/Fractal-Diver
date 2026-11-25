@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as THREE from 'three';
 import { useFractalInteraction } from './useFractalInteraction';
 import { FRACTAL_CONFIGS } from '../constants/fractals';
+import * as cpuFractalDE from '../utils/cpuFractalDE';
 import {
   CameraState64,
   MIN_FOCUS_DIST,
@@ -2224,6 +2225,183 @@ describe('useFractalInteraction', () => {
 
     act(() => {
       batchHook.result.current.handleMouseUp();
+    });
+  });
+
+  it('uses zero CPU raycasts on Fly-mode & Alt+Drag stationary look, caches ViewportBounds per gesture, and stabilizes handleMouseMove', () => {
+    const bulbCfg = FRACTAL_CONFIGS['0'];
+    const orbitSpy = vi.spyOn(cpuFractalDE, 'resolveOrbitSession');
+    const getRectSpy = vi.fn(() => ({
+      left: 0,
+      top: 0,
+      width: 1280,
+      height: 720,
+      right: 1280,
+      bottom: 720,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    }));
+
+    let curView: any = {
+      ...cameraToLegacy({
+        position: [0, 0, -5.0 / 1.2],
+        rotation: new THREE.Quaternion(),
+        focusDist: 5.0 / 1.2,
+      }),
+      position: [0, 0, -5.0 / 1.2] as [number, number, number],
+      focusDist: 5.0 / 1.2,
+      parameters: { qualityOffset: 0, ...bulbCfg.parameters },
+      slicer: { ...bulbCfg.slicer },
+    };
+
+    const setIsInteracting = vi.fn();
+    const setInteractionType = vi.fn();
+    const updateCurrentView = vi.fn();
+    const setIsSettledQualityLocked = vi.fn();
+    const settleTimeRef = { current: 1.0 };
+    const containerRef = {
+      current: { getBoundingClientRect: getRectSpy } as unknown as HTMLElement,
+    };
+    const setFractalViews = (up: any) => {
+      const next = typeof up === 'function' ? up({ 0: curView }) : up;
+      curView = next[0];
+    };
+
+    const hook = renderHook(
+      ({
+        interacting,
+        navMode,
+        isInside,
+        view,
+      }: {
+        interacting: boolean;
+        navMode: 'inspect' | 'fly';
+        isInside?: boolean;
+        view: any;
+      }) =>
+        useFractalInteraction({
+          fractalType: 0,
+          isInteracting: interacting,
+          isInside,
+          navMode,
+          setIsInteracting,
+          setInteractionType,
+          updateCurrentView,
+          setFractalViews,
+          settleTimeRef,
+          setIsSettledQualityLocked,
+          containerRef,
+          currentView: view,
+        }),
+      {
+        initialProps: {
+          interacting: false,
+          navMode: 'fly' as 'inspect' | 'fly',
+          isInside: false,
+          view: curView,
+        },
+      },
+    );
+
+    // 1. handleMouseMove stays referentially stable when isInteracting toggles
+    const moveRefIdle = hook.result.current.handleMouseMove;
+    hook.rerender({ interacting: true, navMode: 'fly', isInside: false, view: curView });
+    expect(hook.result.current.handleMouseMove).toBe(moveRefIdle);
+    hook.rerender({ interacting: false, navMode: 'fly', isInside: false, view: curView });
+    expect(hook.result.current.handleMouseMove).toBe(moveRefIdle);
+
+    // 2. Fly-mode mouse look: 0 resolveOrbitSession calls on drag start & drag end, and 1 cached getBoundingClientRect across 6 moves
+    const startPos = [...curView.position];
+    const startRot = curView.rotation.clone();
+    orbitSpy.mockClear();
+    getRectSpy.mockClear();
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    for (let i = 1; i <= 6; i++) {
+      currentTime += 25;
+      act(() => {
+        hook.result.current.handleMouseMove({
+          buttons: 1,
+          clientX: 640 + i * 20,
+          clientY: 360 + i * 5,
+        } as unknown as ReactMouseEvent);
+      });
+    }
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+    expect(orbitSpy).not.toHaveBeenCalled();
+    expect(getRectSpy).toHaveBeenCalledTimes(1);
+    expect(curView.position).toEqual(startPos);
+    expect(curView.rotation.angleTo(startRot)).toBeGreaterThan(0.05);
+
+    // 3. Fly-mode touch look: 0 resolveOrbitSession calls on touch start/move/end and 1 cached rect read
+    orbitSpy.mockClear();
+    getRectSpy.mockClear();
+    act(() => {
+      hook.result.current.handleTouchStart({
+        touches: [{ clientX: 640, clientY: 360 }],
+      } as unknown as ReactTouchEvent);
+    });
+    for (let i = 1; i <= 4; i++) {
+      currentTime += 25;
+      act(() => {
+        hook.result.current.handleTouchMove({
+          touches: [{ clientX: 640 - i * 18, clientY: 360 }],
+        } as unknown as ReactTouchEvent);
+      });
+    }
+    act(() => {
+      hook.result.current.handleTouchEnd({ touches: [] } as unknown as ReactTouchEvent);
+    });
+    expect(orbitSpy).not.toHaveBeenCalled();
+    expect(getRectSpy).toHaveBeenCalledTimes(1);
+    expect(curView.position).toEqual(startPos);
+
+    // 4. Inspect-mode Alt+Drag when isInside=true: 0 resolveOrbitSession calls on drag start & drag end
+    hook.rerender({ interacting: false, navMode: 'inspect', isInside: true, view: curView });
+    orbitSpy.mockClear();
+    act(() => {
+      hook.result.current.handleMouseDown({
+        button: 0,
+        altKey: true,
+        clientX: 640,
+        clientY: 360,
+      } as unknown as ReactMouseEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleMouseMove({
+        buttons: 1,
+        altKey: true,
+        clientX: 720,
+        clientY: 360,
+      } as unknown as ReactMouseEvent);
+    });
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+    expect(orbitSpy).not.toHaveBeenCalled();
+    expect(curView.position).toEqual(startPos);
+
+    // 5. Window resize invalidates cached ViewportBounds mid-gesture
+    getRectSpy.mockClear();
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    expect(getRectSpy).toHaveBeenCalledTimes(1);
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleMouseMove({ buttons: 1, clientX: 680, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    expect(getRectSpy).toHaveBeenCalledTimes(2);
+    act(() => {
+      hook.result.current.handleMouseUp();
     });
   });
 });

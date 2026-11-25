@@ -17,7 +17,7 @@ interface ParameterToggleProps {
   onToggle: () => void;
 }
 
-export const ParameterToggle: React.FC<ParameterToggleProps> = ({ enabled, onToggle }) => (
+export const ParameterToggle: React.FC<ParameterToggleProps> = React.memo(({ enabled, onToggle }) => (
   <button
     type="button"
     data-testid="sculpt-toggle"
@@ -30,7 +30,7 @@ export const ParameterToggle: React.FC<ParameterToggleProps> = ({ enabled, onTog
     <Icon name="sculpt" size={15} />
     <span className="fd-dock-label leading-none">Sculpt</span>
   </button>
-);
+));
 
 interface ParameterPanelProps {
   fractalType: number;

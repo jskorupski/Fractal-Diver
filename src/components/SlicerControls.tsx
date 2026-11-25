@@ -13,7 +13,7 @@ interface SlicerToggleProps {
   onToggle: () => void;
 }
 
-export const SlicerToggle: React.FC<SlicerToggleProps> = ({
+export const SlicerToggle: React.FC<SlicerToggleProps> = React.memo(({
   enabled,
   panelOpen = false,
   onToggle,
@@ -38,7 +38,7 @@ export const SlicerToggle: React.FC<SlicerToggleProps> = ({
       />
     )}
   </button>
-);
+));
 
 interface SlicerPanelProps {
   open: boolean;

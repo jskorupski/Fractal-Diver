@@ -1014,10 +1014,10 @@ describe('App Component', () => {
       expect(scaleReadout.textContent).toContain('1.0×10');
       expect(scaleReadout.querySelector('sup')?.textContent).toBe('7');
 
-      // Browser desktop share strips ?utm_source=test, copies clean link, and shows visible opacity bubble
+      // Browser desktop share strips ?utm_source=test, copies clean link, and mounts visible status bubble
       const shareBtn = screen.getByRole('button', { name: /share view link/i });
       expect(shareBtn.textContent).toContain('Share');
-      expect(screen.getByTestId('share-status-bubble').className).toContain('opacity-0');
+      expect(screen.queryByTestId('share-status-bubble')).toBeNull();
       await act(async () => {
         fireEvent.click(shareBtn);
       });
@@ -1193,7 +1193,7 @@ describe('App Component', () => {
       vi.advanceTimersByTime(2005);
     });
     expect(shareBtn.textContent).toContain('Share');
-    expect(screen.getByTestId('share-status-bubble').className).toContain('opacity-0');
+    expect(screen.queryByTestId('share-status-bubble')).toBeNull();
     vi.useRealTimers();
     (document as any).execCommand = origExecCommand;
     if (origShareDesc) Object.defineProperty(navigator, 'share', origShareDesc);
@@ -1786,5 +1786,72 @@ describe('App Component', () => {
         expect(call[3]).toBe(10);
       }
     }
+  });
+
+  it('skips redundant raycasts during Fly-hold ticks, keeps closed HelpDialog empty, uses data-ghost on camera-rail, and skips glide transition on equal-camera fractal switch', async () => {
+    const cpuDe = await import('./utils/cpuFractalDE');
+    const orbitSpy = vi.spyOn(cpuDe, 'resolveOrbitSession');
+
+    const rafQueue: FrameRequestCallback[] = [];
+    let nowMs = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    render(<App />);
+
+    // 1. Closed HelpDialog renders bare <dialog> with zero inner DOM children
+    const helpDialog = screen.getByTestId('help-dialog');
+    expect(helpDialog.children.length).toBe(0);
+
+    // 2. Switching between equal-camera fractals (0 Mandelbulb -> 2 Julia) skips redundant isInteracting glide transition
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '3' });
+    });
+    const afterEqualSwitch = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(afterEqualSwitch.fractalType).toBe(2);
+    expect(afterEqualSwitch.isInteracting).toBe(false);
+
+    // Switch back to Mandelbulb (0) and enter Fly mode
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '1' });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('fly-mode-btn'));
+    });
+
+    const flyFwdBtn = screen.getByTestId('fly-forward-btn');
+    const rail = screen.getByTestId('camera-rail');
+    expect(rail).not.toHaveAttribute('data-ghost');
+
+    // Start holding Fly forward past 160ms threshold
+    await act(async () => {
+      fireEvent.pointerDown(flyFwdBtn, { pointerType: 'mouse', button: 0 });
+    });
+    orbitSpy.mockClear();
+
+    // Advance 3 RAF ticks past the 160ms hold threshold
+    for (const dt of [180, 16, 16]) {
+      nowMs += dt;
+      const cb = rafQueue.shift();
+      await act(async () => {
+        cb?.(nowMs);
+      });
+    }
+
+    // During continuous hold ticks: ZERO resolveOrbitSession calls, data-ghost="true" on rail (no fd-ghost-bg swap)
+    expect(orbitSpy).not.toHaveBeenCalled();
+    expect(rail).toHaveAttribute('data-ghost', 'true');
+    expect(rail.className).not.toContain('fd-ghost-bg');
+
+    // Releasing hold runs exactly 1 clean resolveViewInside refresh and clears data-ghost
+    await act(async () => {
+      window.dispatchEvent(new Event('pointerup'));
+    });
+    expect(orbitSpy).toHaveBeenCalledTimes(1);
+    expect(rail).not.toHaveAttribute('data-ghost');
   });
 });

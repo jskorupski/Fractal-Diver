@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { useState, useRef, useEffect, useCallback, useId, type CSSProperties } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo, useId, type CSSProperties } from 'react';
 import * as THREE from 'three';
 import FractalCanvas from './components/FractalCanvas';
 import { AnchorReticle, type AnchorReticleHandle } from './components/AnchorReticle';
@@ -412,6 +412,18 @@ export default function App() {
         )
       : false,
   );
+  const isInsideFractalRef = useRef<boolean>(isInsideFractal);
+  isInsideFractalRef.current = isInsideFractal;
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(
+    () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches),
+  );
+  useEffect(() => {
+    const mql = typeof window !== 'undefined' ? window.matchMedia?.('(pointer: coarse)') : undefined;
+    if (!mql?.addEventListener) return;
+    const onChange = (e: MediaQueryListEvent) => setIsTouchDevice(e.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
   const [shareState, setShareState] = useState<'idle' | 'copied' | 'shared' | 'failed'>('idle');
   const [fallbackShareUrl, setFallbackShareUrl] = useState<string | null>(null);
   const [copyAnnouncement, setCopyAnnouncement] = useState<string>('');
@@ -575,13 +587,18 @@ export default function App() {
   const patchFractalView = useCallback(
     (targetType: number, updater: (cur: FractalViewState) => FractalViewState) => {
       const curSnap = fractalViewsRef.current[targetType];
-      if (curSnap) {
-        fractalViewsRef.current = { ...fractalViewsRef.current, [targetType]: updater(curSnap) };
-      }
+      if (!curSnap) return;
+      const nextView = updater(curSnap);
+      if (nextView === curSnap) return;
+      fractalViewsRef.current = { ...fractalViewsRef.current, [targetType]: nextView };
       setFractalViews((prev) => {
         const cur = prev[targetType];
         if (!cur) return prev;
-        const next = { ...prev, [targetType]: updater(cur) };
+        if (cur === curSnap) {
+          return { ...prev, [targetType]: nextView };
+        }
+        const resolved = updater(cur);
+        const next = { ...prev, [targetType]: resolved };
         fractalViewsRef.current = next;
         return next;
       });
@@ -700,6 +717,25 @@ export default function App() {
   const fractalViewsRef = useRef(fractalViews);
   fractalViewsRef.current = fractalViews;
 
+  const syncInsideForView = useCallback(
+    (
+      type: number,
+      cam: {
+        position: Vec3Tuple;
+        focusDist: number;
+        rotation: THREE.Quaternion | readonly [number, number, number, number];
+      },
+      params: FractalViewState['parameters'],
+      sl: FractalViewState['slicer'],
+      baseIters?: number,
+    ) => {
+      const inside = resolveViewInside(type, cam, params, sl, baseIters);
+      isInsideFractalRef.current = inside;
+      setIsInsideFractal(inside);
+    },
+    [],
+  );
+
   const commitNavCam = useCallback(
     (
       curType: number,
@@ -715,10 +751,7 @@ export default function App() {
       pushViewToHistory(curType, curView);
       startCameraTransition();
       setCameraJumpId((n) => n + 1);
-      const effectiveSlicer = nextSlicer ?? curView.slicer;
-      setIsInsideFractal(
-        resolveViewInside(curType, targetCam, curView.parameters, effectiveSlicer, baseIters),
-      );
+      syncInsideForView(curType, targetCam, curView.parameters, nextSlicer ?? curView.slicer, baseIters);
       const rx =
         typeof screenX === 'number' && Number.isFinite(screenX)
           ? screenX
@@ -734,7 +767,7 @@ export default function App() {
         ...(nextSlicer ? { slicer: { ...nextSlicer } } : {}),
       }));
     },
-    [patchFractalView, pushViewToHistory, startCameraTransition],
+    [patchFractalView, pushViewToHistory, startCameraTransition, syncInsideForView],
   );
 
   const handleZoomInOneLevel = useCallback(() => {
@@ -856,6 +889,10 @@ export default function App() {
         curView.parameters,
         baseIters,
         curView.slicer,
+        {
+          skipInsideResolve: isRepeat || curView.slicer.enabled,
+          curInsideHint: isInsideFractalRef.current,
+        },
       );
       if (!result) return;
       clearStaleViewHash();
@@ -864,12 +901,17 @@ export default function App() {
         pushViewToHistory(curType, curView);
         lastFlyWaypointTimeRef.current = now;
       }
-      startCameraTransition();
+      if (!flyHoldRef.current.holding) {
+        startCameraTransition();
+      }
       lastActualMoveTimeRef.current = now;
-      if (isInteractingRef.current) {
+      if (isInteractingRef.current && !flyHoldRef.current.active) {
         setKeyboardDragResetNonce((n) => n + 1);
       }
-      setIsInsideFractal(result.isInside);
+      if (result.isInside !== isInsideFractalRef.current) {
+        isInsideFractalRef.current = result.isInside;
+        setIsInsideFractal(result.isInside);
+      }
       patchFractalView(curType, (current) => ({
         ...current,
         ...applyCameraUpdate(current, {
@@ -882,27 +924,38 @@ export default function App() {
     [lastActualMoveTimeRef, patchFractalView, pushViewToHistory, startCameraTransition],
   );
 
-  const stopFlyHold = useCallback(() => {
-    const state = flyHoldRef.current;
-    if (!state.active) return;
-    state.active = false;
-    if (state.rafId !== null) {
-      cancelAnimationFrame(state.rafId);
-      state.rafId = null;
-    }
-    state.cleanupListeners?.();
-    state.cleanupListeners = null;
-    if (state.holding) {
-      state.holding = false;
-      setFlyHoldDir(0);
-      setIsInteracting(false);
-      setInteractionType(0);
-    }
-  }, []);
+  const stopFlyHold = useCallback(
+    (refreshOnStop = true) => {
+      const state = flyHoldRef.current;
+      if (!state.active) return;
+      state.active = false;
+      if (state.rafId !== null) {
+        cancelAnimationFrame(state.rafId);
+        state.rafId = null;
+      }
+      state.cleanupListeners?.();
+      state.cleanupListeners = null;
+      if (state.holding) {
+        state.holding = false;
+        setFlyHoldDir(0);
+        setIsInteracting(false);
+        setInteractionType(0);
+        if (refreshOnStop && isMountedRef.current) {
+          startCameraTransition();
+          const curType = fractalTypeRef.current;
+          const curView = fractalViewsRef.current[curType];
+          if (curView && !curView.slicer.enabled) {
+            syncInsideForView(curType, curView, curView.parameters, curView.slicer, interactiveIterationsRef.current);
+          }
+        }
+      }
+    },
+    [startCameraTransition, syncInsideForView],
+  );
 
-  useEffect(() => () => stopFlyHold(), [stopFlyHold]);
+  useEffect(() => () => stopFlyHold(false), [stopFlyHold]);
   useEffect(() => {
-    stopFlyHold();
+    stopFlyHold(false);
   }, [fractalType, stopFlyHold]);
 
   const toggleNavMode = useCallback(() => {
@@ -1051,13 +1104,11 @@ export default function App() {
         setSlicerExpanded(false);
         setWorldPickerOpen(false);
       }
-      setIsInsideFractal(
-        resolveViewInside(
-          targetType,
-          { position: nextView.position, focusDist: nextView.focusDist, rotation: rotQuat },
-          nextView.parameters,
-          nextView.slicer,
-        ),
+      syncInsideForView(
+        targetType,
+        { position: nextView.position, focusDist: nextView.focusDist, rotation: rotQuat },
+        nextView.parameters,
+        nextView.slicer,
       );
 
       patchFractalView(targetType, (existing) => ({
@@ -1071,7 +1122,7 @@ export default function App() {
         slicer: { ...nextView.slicer },
       }));
     },
-    [patchFractalView, startCameraTransition],
+    [patchFractalView, startCameraTransition, syncInsideForView],
   );
 
   const stepHistory = useCallback(
@@ -1277,21 +1328,11 @@ export default function App() {
     return () => {
       isMountedRef.current = false;
       setPwaReloadHooks(null);
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-      if (navNoticeTimerRef.current !== null) {
-        clearTimeout(navNoticeTimerRef.current);
-        navNoticeTimerRef.current = null;
-      }
-      if (captureErrorTimerRef.current !== null) {
-        clearTimeout(captureErrorTimerRef.current);
-        captureErrorTimerRef.current = null;
-      }
-      if (transitionTimerRef.current !== null) {
-        clearTimeout(transitionTimerRef.current);
-        transitionTimerRef.current = null;
+      for (const ref of [copyTimerRef, navNoticeTimerRef, captureErrorTimerRef, transitionTimerRef]) {
+        if (ref.current !== null) {
+          clearTimeout(ref.current);
+          ref.current = null;
+        }
       }
     };
   }, []);
@@ -1329,11 +1370,11 @@ export default function App() {
     });
   }, []);
 
-  const closeOverlays = useCallback(() => {
-    setWorldPickerOpen(false);
-    setParamsEnabled(false);
-    setSlicerExpanded(false);
-    setOverflowOpen(false);
+  const closeOverlays = useCallback((keep?: 'world' | 'params' | 'slicer' | 'overflow') => {
+    if (keep !== 'world') setWorldPickerOpen(false);
+    if (keep !== 'params') setParamsEnabled(false);
+    if (keep !== 'slicer') setSlicerExpanded(false);
+    if (keep !== 'overflow') setOverflowOpen(false);
   }, []);
 
   const handleSelectFractal = useCallback(
@@ -1341,26 +1382,31 @@ export default function App() {
       if (!isValidFractalType(type) || type === fractalTypeRef.current) return;
       clearStaleViewHash();
       const curType = fractalTypeRef.current;
-      pushViewToHistory(curType, fractalViewsRef.current[curType]);
+      const prevView = fractalViewsRef.current[curType];
+      pushViewToHistory(curType, prevView);
       fractalTypeRef.current = type;
       const targetView = fractalViewsRef.current[type];
-      setIsInsideFractal(
-        targetView
-          ? resolveViewInside(type, targetView, targetView.parameters, targetView.slicer)
-          : false,
-      );
-      startCameraTransition();
+      if (targetView) {
+        syncInsideForView(type, targetView, targetView.parameters, targetView.slicer);
+      } else {
+        isInsideFractalRef.current = false;
+        setIsInsideFractal(false);
+      }
+      if (!prevView || !targetView || cameraNeedsGlide(prevView, targetView)) {
+        startCameraTransition();
+      } else {
+        settleTimeRef.current = 0;
+        setIsSettledQualityLocked(false);
+      }
       setFractalType(type);
       setSlicerExpanded(false);
       setWorldPickerOpen(false);
     },
-    [pushViewToHistory, startCameraTransition],
+    [pushViewToHistory, startCameraTransition, syncInsideForView],
   );
 
   const handleToggleSlicerPopover = useCallback(() => {
-    setWorldPickerOpen(false);
-    setParamsEnabled(false);
-    setOverflowOpen(false);
+    closeOverlays('slicer');
     setSlicerExpanded((wasOpen) => {
       const nextOpen = !wasOpen;
       if (nextOpen) {
@@ -1368,27 +1414,23 @@ export default function App() {
         const curView = fractalViewsRef.current[curType];
         if (curView && !curView.slicer.enabled) {
           updateCurrentView({ slicer: { enabled: true } });
-          setIsInsideFractal(
-            resolveViewInside(
-              curType,
-              curView,
-              curView.parameters,
-              { ...curView.slicer, enabled: true },
-              interactiveIterationsRef.current,
-            ),
+          syncInsideForView(
+            curType,
+            curView,
+            curView.parameters,
+            { ...curView.slicer, enabled: true },
+            interactiveIterationsRef.current,
           );
         }
       }
       return nextOpen;
     });
-  }, [updateCurrentView]);
+  }, [closeOverlays, syncInsideForView, updateCurrentView]);
 
   const handleToggleSculptPopover = useCallback(() => {
-    setWorldPickerOpen(false);
-    setSlicerExpanded(false);
-    setOverflowOpen(false);
+    closeOverlays('params');
     setParamsEnabled((prev) => !prev);
-  }, []);
+  }, [closeOverlays]);
 
   const handleResetParams = useCallback(() => {
     const curType = fractalTypeRef.current;
@@ -1398,16 +1440,14 @@ export default function App() {
     const { param1, param2, param3, baseColor, accentColor } = cfg.parameters;
     const resetParams = { param1, param2, param3, baseColor, accentColor };
     updateCurrentView({ parameters: resetParams });
-    setIsInsideFractal(
-      resolveViewInside(
-        curType,
-        curView,
-        { ...curView.parameters, ...resetParams },
-        curView.slicer,
-        interactiveIterationsRef.current,
-      ),
+    syncInsideForView(
+      curType,
+      curView,
+      { ...curView.parameters, ...resetParams },
+      curView.slicer,
+      interactiveIterationsRef.current,
     );
-  }, [updateCurrentView]);
+  }, [syncInsideForView, updateCurrentView]);
 
   useEffect(() => {
     if (isInteracting && !whisperDismissed) dismissWhisper();
@@ -1480,79 +1520,58 @@ export default function App() {
       }
       if (document.querySelector('dialog[open]')) return;
 
+      const once = (fn: () => void) => {
+        if (!e.repeat) {
+          e.preventDefault();
+          fn();
+        }
+      };
+
       if (
         (mod && !e.shiftKey && k === 'z') ||
         (plain && !e.shiftKey && e.key === 'Backspace') ||
         (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key === 'ArrowLeft')
       ) {
-        if (!e.repeat && viewHistoryRef.current.length > 0) {
-          e.preventDefault();
-          handleStepBack();
-        }
+        if (viewHistoryRef.current.length > 0) once(handleStepBack);
       } else if (
         (mod && e.shiftKey && k === 'z') ||
         (mod && !e.shiftKey && k === 'y') ||
         (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key === 'ArrowRight')
       ) {
-        if (!e.repeat && redoHistoryRef.current.length > 0) {
-          e.preventDefault();
-          handleStepForward();
-        }
+        if (redoHistoryRef.current.length > 0) once(handleStepForward);
       } else if (k === 'd' && e.altKey && !e.metaKey && !e.ctrlKey) {
-        if (!e.repeat) {
-          e.preventDefault();
+        once(() => {
           setOverflowOpen(false);
           setDebugExpanded((p) => !p);
-        }
+        });
       } else if (plain && e.shiftKey && k === 'r') {
-        if (!e.repeat) {
-          e.preventDefault();
-          resetView();
-        }
+        once(resetView);
       } else if (plain && (e.key === '+' || (!e.shiftKey && (e.key === '=' || e.key === ']')))) {
-        if (!e.repeat) {
-          e.preventDefault();
-          handleZoomInOneLevel();
-        }
+        once(handleZoomInOneLevel);
       } else if (plain && !e.shiftKey) {
         if (e.key >= '1' && e.key <= '6') {
-          if (!e.repeat) {
-            e.preventDefault();
-            handleSelectFractal(Number(e.key) - 1);
-          }
+          once(() => handleSelectFractal(Number(e.key) - 1));
         } else if (k === 'x') {
-          if (!e.repeat) {
-            e.preventDefault();
+          once(() => {
             setUiHidden(false);
             handleToggleSlicerPopover();
-          }
+          });
         } else if (k === 'p') {
-          if (!e.repeat) {
-            e.preventDefault();
+          once(() => {
             setUiHidden(false);
             handleToggleSculptPopover();
-          }
+          });
         } else if (k === 'h') {
-          if (!e.repeat) {
-            e.preventDefault();
+          once(() => {
             closeOverlays();
             setUiHidden((p) => !p);
-          }
+          });
         } else if (e.key === '-' || e.key === '[') {
-          if (!e.repeat) {
-            e.preventDefault();
-            handleSurfaceOneLevel();
-          }
+          once(handleSurfaceOneLevel);
         } else if (k === 'm') {
-          if (!e.repeat) {
-            e.preventDefault();
-            toggleNavMode();
-          }
+          once(toggleNavMode);
         } else if (k === 'f' || e.key === '0') {
-          if (!e.repeat) {
-            e.preventDefault();
-            handleSurfaceToOverview();
-          }
+          once(handleSurfaceToOverview);
         } else if (k === 'w' || e.key === 'ArrowUp') {
           e.preventDefault();
           handleMoveStep('fly', 1, e.repeat);
@@ -1623,18 +1642,10 @@ export default function App() {
       const curType = fractalTypeRef.current;
       const curView = fractalViewsRef.current[curType];
       if (curView) {
-        setIsInsideFractal(
-          resolveViewInside(
-            curType,
-            curView,
-            curView.parameters,
-            curView.slicer,
-            interactiveIterationsRef.current,
-          ),
-        );
+        syncInsideForView(curType, curView, curView.parameters, curView.slicer, interactiveIterationsRef.current);
       }
     }
-  }, [isDragging]);
+  }, [isDragging, syncInsideForView]);
 
   // Focus wallpaper capture dialog while capturing and restore previous focus afterward
   useEffect(() => {
@@ -1720,22 +1731,11 @@ export default function App() {
     const clearOnHidden = () => {
       if (document.hidden) clearDragState();
     };
-    window.addEventListener('pointerup', clearDragState);
-    window.addEventListener('pointercancel', clearDragState);
-    window.addEventListener('mouseup', clearDragState);
-    window.addEventListener('contextmenu', clearDragState);
-    window.addEventListener('touchend', clearDragState);
-    window.addEventListener('touchcancel', clearDragState);
-    window.addEventListener('blur', clearDragState);
+    const winEvents = ['pointerup', 'pointercancel', 'mouseup', 'contextmenu', 'touchend', 'touchcancel', 'blur'] as const;
+    for (const ev of winEvents) window.addEventListener(ev, clearDragState);
     document.addEventListener('visibilitychange', clearOnHidden);
     return () => {
-      window.removeEventListener('pointerup', clearDragState);
-      window.removeEventListener('pointercancel', clearDragState);
-      window.removeEventListener('mouseup', clearDragState);
-      window.removeEventListener('contextmenu', clearDragState);
-      window.removeEventListener('touchend', clearDragState);
-      window.removeEventListener('touchcancel', clearDragState);
-      window.removeEventListener('blur', clearDragState);
+      for (const ev of winEvents) window.removeEventListener(ev, clearDragState);
       document.removeEventListener('visibilitychange', clearOnHidden);
     };
   }, [draggingParam, isDragging]);
@@ -1787,16 +1787,12 @@ export default function App() {
         const targetView = fractalViewsRef.current[nextType];
         setSlicerExpanded(false);
         setWorldPickerOpen(false);
-        setIsInsideFractal(
-          targetView
-            ? resolveViewInside(
-                nextType,
-                targetView,
-                targetView.parameters,
-                targetView.slicer,
-              )
-            : false,
-        );
+        if (targetView) {
+          syncInsideForView(nextType, targetView, targetView.parameters, targetView.slicer);
+        } else {
+          isInsideFractalRef.current = false;
+          setIsInsideFractal(false);
+        }
       }
     };
 
@@ -1815,20 +1811,11 @@ export default function App() {
           panels: { ...panelsRef.current },
           view: activeView
             ? {
-                position: [
-                  activeView.position[0],
-                  activeView.position[1],
-                  activeView.position[2],
-                ],
+                position: [...activeView.position] as [number, number, number],
                 focusDist: activeView.focusDist,
                 zoom: activeView.zoom,
-                offset: [activeView.offset.x, activeView.offset.y, activeView.offset.z],
-                rotation: [
-                  activeView.rotation.x,
-                  activeView.rotation.y,
-                  activeView.rotation.z,
-                  activeView.rotation.w,
-                ],
+                offset: activeView.offset.toArray() as [number, number, number],
+                rotation: activeView.rotation.toArray() as [number, number, number, number],
                 parameters: { ...activeView.parameters },
                 slicer: { ...activeView.slicer },
               }
@@ -1861,53 +1848,30 @@ export default function App() {
         }
 
         if (hasCamUpdate || sanitized.slicer || sanitized.parameters) {
-          const nextCamSnap = hasCamUpdate
-            ? applyCameraUpdate(curSnap, cameraPatch)
-            : {
-                position: curSnap.position,
-                focusDist: curSnap.focusDist,
-                rotation: curSnap.rotation,
-              };
-          const nextParamsSnap = sanitized.parameters ?? curSnap.parameters;
-          const nextSlicerSnap = sanitized.slicer ?? curSnap.slicer;
-          setIsInsideFractal(
-            resolveViewInside(targetType, nextCamSnap, nextParamsSnap, nextSlicerSnap),
-          );
-          fractalViewsRef.current = {
-            ...fractalViewsRef.current,
-            [targetType]: {
-              ...curSnap,
-              ...(hasCamUpdate ? applyCameraUpdate(curSnap, cameraPatch) : {}),
-              parameters: nextParamsSnap,
-              slicer: nextSlicerSnap,
-            },
+          const syncedCam = hasCamUpdate ? applyCameraUpdate(curSnap, cameraPatch) : null;
+          const nextView: FractalViewState = {
+            ...curSnap,
+            ...(syncedCam ?? {}),
+            parameters: sanitized.parameters ?? curSnap.parameters,
+            slicer: sanitized.slicer ?? curSnap.slicer,
           };
+          syncInsideForView(targetType, nextView, nextView.parameters, nextView.slicer);
+          patchFractalView(targetType, (cur) =>
+            cur === curSnap
+              ? nextView
+              : (() => {
+                  const s = sanitizeDebugViewUpdates(targetType, cur, updates);
+                  return {
+                    ...cur,
+                    ...(s.hasCamUpdate ? applyCameraUpdate(cur, s.cameraPatch) : {}),
+                    parameters: s.parameters ?? cur.parameters,
+                    slicer: s.slicer ?? cur.slicer,
+                  };
+                })(),
+          );
         } else if (updates.fractalType !== undefined) {
-          setIsInsideFractal(
-            resolveViewInside(targetType, curSnap, curSnap.parameters, curSnap.slicer),
-          );
+          syncInsideForView(targetType, curSnap, curSnap.parameters, curSnap.slicer);
         }
-
-        setFractalViews((prev) => {
-          const current = prev[targetType];
-          if (!current) return prev;
-          const nextSanitized = sanitizeDebugViewUpdates(targetType, current, updates);
-          const synced = nextSanitized.hasCamUpdate
-            ? applyCameraUpdate(current, nextSanitized.cameraPatch)
-            : null;
-
-          const next = {
-            ...prev,
-            [targetType]: {
-              ...current,
-              ...(synced ?? {}),
-              parameters: nextSanitized.parameters ?? current.parameters,
-              slicer: nextSanitized.slicer ?? current.slicer,
-            },
-          };
-          fractalViewsRef.current = next;
-          return next;
-        });
       },
       setPanels: (panels) => {
         if (panels.paramsEnabled !== undefined) {
@@ -1964,7 +1928,7 @@ export default function App() {
         delete window.__FRACTAL_DIVER_DEBUG__;
       }
     };
-  }, [resetTilesAndRef, startCameraTransition]);
+  }, [patchFractalView, resetTilesAndRef, startCameraTransition, syncInsideForView]);
 
   /**
    * Callback for frame/slice timings from the renderer.
@@ -1983,6 +1947,9 @@ export default function App() {
           transitionTimerRef.current = null;
         }
         setIsTransitioning(false);
+        if (!isInteracting && !isDragging) {
+          return;
+        }
       }
       const effectiveInteracting = isInteracting || isDragging || currentlyTransitioning;
 
@@ -2009,12 +1976,13 @@ export default function App() {
       }
 
       const isActuallyMoving = now - lastActualMoveTimeRef.current < 100 || isMoving;
+      const enrichedMeta = meta ? ({ ...meta, isMoving } as FrameTimeSliceMeta) : undefined;
 
       if (meta?.mode === 'settled-slice') {
         if (meta.tileCount !== undefined) {
           tileCountRef.current = meta.tileCount;
         }
-        onFrameTime(delta, now, meta);
+        onFrameTime(delta, now, enrichedMeta);
         if (
           !effectiveInteracting &&
           !isMoving &&
@@ -2032,7 +2000,7 @@ export default function App() {
         settleTimeRef.current = Math.min(1.0, settleTimeRef.current + delta * 2.5);
       }
 
-      const updated = onFrameTime(delta, now, meta);
+      const updated = onFrameTime(delta, now, enrichedMeta);
 
       if (meta === undefined) {
         if (
@@ -2107,25 +2075,91 @@ export default function App() {
     }
   };
 
-  const finiteWorld = isFiniteFractal(fractalType);
-  const canSurface = focusDist < getMaxFocusDist(fractalType) * (1 - 1e-6);
-  const isAtPrecisionLimit = focusDist <= getPrecisionMinFocusDist(fractalType, position) * 1.05;
-  const apolHomeD = getHomeFocusDist(fractalType);
-  const apolWrongSide = (() => {
-    if (finiteWorld || !slicer.enabled || slicer.axis === 3) return false;
-    const fwd = getCameraBasis(rotation).forward;
-    const ax = slicer.axis === 0 || slicer.axis === 1 ? slicer.axis : 2;
-    return (ax === 0 ? fwd.x : ax === 1 ? fwd.y : fwd.z) <= 0.25;
-  })();
-  const canOverview = finiteWorld
-    ? Boolean(computeOverviewTarget(fractalType, { position, focusDist, rotation }, slicer))
-    : Math.abs(focusDist - apolHomeD) > 0.02 * apolHomeD || apolWrongSide;
+  const handleCloseHelp = useCallback(() => setHelpOpen(false), []);
+  const handleCloseDebug = useCallback(() => setDebugExpanded(false), []);
+  const handleDprChange = useCallback((dpr: number) => {
+    dprRef.current = dpr;
+  }, []);
+  const handleUpdateDebugKnobs = useCallback(
+    (knobs: Parameters<typeof overrideKnobs>[0]) => {
+      overrideKnobs(knobs);
+      if (
+        knobs.settledIterations !== undefined ||
+        knobs.settledEpsilon !== undefined ||
+        knobs.settledSteps !== undefined
+      ) {
+        settleTimeRef.current = 0;
+        setIsSettledQualityLocked(false);
+      }
+    },
+    [overrideKnobs],
+  );
+  const handleResetDebugKnobs = useCallback(() => {
+    resetKnobs?.();
+    resetTilesAndRef();
+    settleTimeRef.current = 0;
+    setIsSettledQualityLocked(false);
+  }, [resetKnobs, resetTilesAndRef]);
+  const handleToggleWorldPicker = useCallback(() => {
+    closeOverlays('world');
+    setWorldPickerOpen((prev) => !prev);
+  }, [closeOverlays]);
+  const handleOpenWorldPickerWithFocus = useCallback(
+    (idx?: number, viaSpace?: boolean) => {
+      closeOverlays('world');
+      worldInitialFocusRef.current = idx ?? fractalTypeRef.current;
+      worldOpenedViaSpaceRef.current = Boolean(viaSpace);
+      setWorldPickerOpen(true);
+    },
+    [closeOverlays],
+  );
+
+  const performanceKnobs = useMemo(
+    () => ({ interactiveSteps, settledSteps, interactiveEpsilon, settledEpsilon }),
+    [interactiveSteps, settledSteps, interactiveEpsilon, settledEpsilon],
+  );
+  const adaptiveTheme = useMemo(
+    () => resolveAdaptiveTheme(fractalType, parameters.baseColor),
+    [fractalType, parameters.baseColor],
+  );
+  const { slicerStates, paletteStates } = useMemo(() => {
+    if (!worldPickerOpen) return { slicerStates: undefined, paletteStates: undefined };
+    const sl: Record<number, boolean> = {};
+    const pal: Record<number, readonly [string | undefined, string | undefined]> = {};
+    for (const [k, v] of Object.entries(fractalViews)) {
+      const id = Number(k);
+      sl[id] = Boolean(v.slicer.enabled);
+      pal[id] = [v.parameters.baseColor, v.parameters.accentColor];
+    }
+    return { slicerStates: sl, paletteStates: pal };
+  }, [worldPickerOpen, fractalViews]);
 
   const isCanvasInteracting = isInteracting && (interactionType === 1 || interactionType === 2);
   const isSliderDragging = isDragging && draggingParam !== null;
   const isUiFaded = isCanvasInteracting || isDragging;
   const hasOpenDockPanel = worldPickerOpen || paramsEnabled || slicerExpanded;
-  const adaptiveTheme = resolveAdaptiveTheme(fractalType, parameters.baseColor);
+
+  const finiteWorld = isFiniteFractal(fractalType);
+  const canSurface = focusDist < getMaxFocusDist(fractalType) * (1 - 1e-6);
+  const isAtPrecisionLimit = focusDist <= getPrecisionMinFocusDist(fractalType, position) * 1.05;
+  const apolHomeD = getHomeFocusDist(fractalType);
+  const canOverviewRef = useRef<boolean>(false);
+  const canOverview = isUiFaded
+    ? canOverviewRef.current
+    : finiteWorld
+      ? Boolean(computeOverviewTarget(fractalType, { position, focusDist, rotation }, slicer))
+      : Math.abs(focusDist - apolHomeD) > 0.02 * apolHomeD ||
+        (slicer.enabled &&
+          slicer.axis !== 3 &&
+          (() => {
+            const fwd = getCameraBasis(rotation).forward;
+            const ax = slicer.axis === 0 || slicer.axis === 1 ? slicer.axis : 2;
+            return (ax === 0 ? fwd.x : ax === 1 ? fwd.y : fwd.z) <= 0.25;
+          })());
+  if (!isUiFaded) {
+    canOverviewRef.current = canOverview;
+  }
+
   const scaleReadout = formatScaleReadout(focusDist);
   const isTestMode = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === 'test';
   const showWhisper =
@@ -2138,18 +2172,6 @@ export default function App() {
     !navNotice &&
     !isUiFaded &&
     !uiHidden;
-  const isTouchDevice =
-    typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches);
-
-  const slicerStates = Object.fromEntries(
-    Object.entries(fractalViews).map(([k, v]) => [Number(k), Boolean(v.slicer.enabled)]),
-  );
-  const paletteStates = Object.fromEntries(
-    Object.entries(fractalViews).map(([k, v]) => [
-      Number(k),
-      [v.parameters.baseColor, v.parameters.accentColor] as const,
-    ]),
-  );
 
   const [shareText, shareAriaLabel] = SHARE_UI[shareState];
 
@@ -2162,9 +2184,7 @@ export default function App() {
       ? 'opacity-30 pointer-events-none'
       : 'opacity-100';
   const syncInside = (nextParams = parameters, nextSlicer = slicer) =>
-    setIsInsideFractal(
-      resolveViewInside(fractalType, currentView, nextParams, nextSlicer, finalInteractiveIterations),
-    );
+    syncInsideForView(fractalType, currentView, nextParams, nextSlicer, finalInteractiveIterations);
 
   return (
     <main
@@ -2192,7 +2212,7 @@ export default function App() {
       />
 
       <AnchorReticle ref={reticleRef} />
-      <HelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
+      <HelpDialog open={helpOpen} onClose={handleCloseHelp} />
 
       {isCapturing && (
         <div
@@ -2320,9 +2340,7 @@ export default function App() {
             type="button"
             data-testid="more-menu-button"
             onClick={() => {
-              setWorldPickerOpen(false);
-              setParamsEnabled(false);
-              setSlicerExpanded(false);
+              closeOverlays('overflow');
               setOverflowOpen((prev) => !prev);
             }}
             aria-label="More options"
@@ -2334,15 +2352,20 @@ export default function App() {
           </button>
         </div>
 
-        <span
-          role="status"
-          data-testid="share-status-bubble"
-          className={`fd-toast fd-surface-dock absolute top-full right-0 mt-2 ${
-            copyAnnouncement ? 'opacity-100' : 'opacity-0'
-          }`}
-        >
+        <span role="status" className="sr-only">
           {copyAnnouncement}
         </span>
+        {(copyAnnouncement || shareState !== 'idle') && (
+          <span
+            aria-hidden="true"
+            data-testid="share-status-bubble"
+            className={`fd-toast fd-surface-dock absolute top-full right-0 mt-2 ${
+              copyAnnouncement ? 'opacity-100' : 'opacity-0'
+            }`}
+          >
+            {copyAnnouncement}
+          </span>
+        )}
 
         {fallbackShareUrl && (
           <div
@@ -2459,7 +2482,7 @@ export default function App() {
       {!isTestMode && (
         <DebugPanel
           expanded={debugExpanded}
-          onClose={() => setDebugExpanded(false)}
+          onClose={handleCloseDebug}
           currentInteractiveIterations={finalInteractiveIterations}
           currentSettledIterations={finalSettledIterations}
           settleTimeRef={settleTimeRef}
@@ -2471,25 +2494,10 @@ export default function App() {
           gpuTierId={tierInfo?.id}
           activeDf64={activeDf64}
           viewportSize={viewportSize}
-          isInteracting={activeInteracting}
-          performanceKnobs={{ interactiveSteps, settledSteps, interactiveEpsilon, settledEpsilon }}
-          onUpdateKnobs={(knobs) => {
-            overrideKnobs(knobs);
-            if (
-              knobs.settledIterations !== undefined ||
-              knobs.settledEpsilon !== undefined ||
-              knobs.settledSteps !== undefined
-            ) {
-              settleTimeRef.current = 0;
-              setIsSettledQualityLocked(false);
-            }
-          }}
-          onResetKnobs={() => {
-            resetKnobs?.();
-            resetTilesAndRef();
-            settleTimeRef.current = 0;
-            setIsSettledQualityLocked(false);
-          }}
+          isInteracting={debugExpanded && activeInteracting}
+          performanceKnobs={performanceKnobs}
+          onUpdateKnobs={handleUpdateDebugKnobs}
+          onResetKnobs={handleResetDebugKnobs}
         />
       )}
 
@@ -2513,9 +2521,7 @@ export default function App() {
         settledTileCount={settledTileCount}
         targetSettledSamples={targetSettledSamples}
         forceInteractiveF32={forceInteractiveF32}
-        onDprChange={(dpr) => {
-          dprRef.current = dpr;
-        }}
+        onDprChange={handleDprChange}
         onTierDetected={setTierInfo}
         onPrecisionModeChange={setActiveDf64}
         onAccumulationInvalidated={handleAccumulationInvalidated}
@@ -2656,20 +2662,8 @@ export default function App() {
               triggerRef={worldTriggerRef}
               baseColor={parameters.baseColor}
               accentColor={parameters.accentColor}
-              onToggle={() => {
-                setParamsEnabled(false);
-                setSlicerExpanded(false);
-                setOverflowOpen(false);
-                setWorldPickerOpen((prev) => !prev);
-              }}
-              onOpenWithFocus={(idx, viaSpace) => {
-                setParamsEnabled(false);
-                setSlicerExpanded(false);
-                setOverflowOpen(false);
-                worldInitialFocusRef.current = idx ?? fractalType;
-                worldOpenedViaSpaceRef.current = Boolean(viaSpace);
-                setWorldPickerOpen(true);
-              }}
+              onToggle={handleToggleWorldPicker}
+              onOpenWithFocus={handleOpenWorldPickerWithFocus}
             />
           </div>
 
@@ -2722,10 +2716,11 @@ export default function App() {
       <aside
         data-testid="camera-rail"
         data-nav-mode={navMode}
+        data-ghost={hideChromeOnDrag ? 'true' : undefined}
         aria-label="Camera navigation"
         {...STOP_HUD_PROPS}
-        className={`fd-rail-dock ${
-          hideChromeOnDrag ? `fd-ghost-bg ${isFlyHolding ? '' : 'pointer-events-none'}` : 'fd-surface-dock'
+        className={`fd-rail-dock transition-opacity duration-200 ${
+          hideChromeOnDrag && !isFlyHolding ? 'pointer-events-none' : ''
         } ${uiHidden || isSliderDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
       >
         {navMode === 'fly' ? (

@@ -1800,6 +1800,45 @@ describe('cpuFractalDE', () => {
       expect(cruiseStep).not.toBeNull();
       expect(cruiseStep!.cam.focusDist).toBeGreaterThan(deepOpenCam.focusDist);
       expect(cruiseStep!.cam.focusDist).toBeLessThanOrEqual(getHomeFocusDist(0));
+
+      // 8. skipInsideResolve fast-path preserves cruise ramp, hollow-shell detection, and strafe motion
+      const fastCruise = computeFlyStep(0, deepOpenCam, 1, 0.25, bulbParams, 10, undefined, {
+        skipInsideResolve: true,
+        curInsideHint: false,
+      });
+      expect(fastCruise).not.toBeNull();
+      expect(fastCruise!.cam.focusDist).toBeCloseTo(cruiseStep!.cam.focusDist, 12);
+      expect(fastCruise!.cam.position[0]).toBeCloseTo(cruiseStep!.cam.position[0], 12);
+      expect(fastCruise!.isInside).toBe(false);
+
+      const fastHollow = computeFlyStep(
+        0,
+        { position: [0, 0, -0.45], focusDist: 0.4, rotation: new THREE.Quaternion() },
+        1,
+        0.15,
+        bulbParams,
+        10,
+        undefined,
+        { skipInsideResolve: true, curInsideHint: false },
+      );
+      expect(fastHollow).not.toBeNull();
+      expect(fastHollow!.isInside).toBe(true);
+
+      const fastPeel = computeFlyStep(0, homeCam, 1, 0.24, bulbParams, 10, viewPeel, {
+        skipInsideResolve: true,
+        curInsideHint: true,
+      });
+      expect(fastPeel).not.toBeNull();
+      expect(fastPeel!.isInside).toBe(false);
+      expect(fastPeel!.cam.position[2]).toBeGreaterThan(homeCam.position[2]);
+
+      const fastStrafe = computeStrafeStep(0, homeCam, 1, 0.18, bulbParams, 10, undefined, {
+        skipInsideResolve: true,
+        curInsideHint: false,
+      });
+      expect(fastStrafe).not.toBeNull();
+      expect(fastStrafe!.cam.position[0]).toBeCloseTo(strafeR!.cam.position[0], 12);
+      expect(fastStrafe!.isInside).toBe(false);
     });
   });
 });

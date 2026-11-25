@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, memo, useEffect, useImperativeHandle, useRef } from 'react';
 
 export interface AnchorReticleHandle {
   show: (x: number, y: number, kind: 'dive' | 'phase' | 'surface') => void;
@@ -13,7 +13,8 @@ export interface AnchorReticleHandle {
  * Transient, zero-state, zero-RAF reticle pulse shown on discrete dive, crust phase-through,
  * or surface-out actions, harmonized with the active fractal's adaptive accent token.
  */
-export const AnchorReticle = forwardRef<AnchorReticleHandle>(function AnchorReticle(_props, ref) {
+export const AnchorReticle = memo(
+  forwardRef<AnchorReticleHandle>(function AnchorReticle(_props, ref) {
   const elRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -90,4 +91,5 @@ export const AnchorReticle = forwardRef<AnchorReticleHandle>(function AnchorReti
       }}
     />
   );
-});
+  }),
+);
