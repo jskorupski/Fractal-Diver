@@ -50,7 +50,7 @@ import {
   canProbeHardwareFma,
   detectGpuTier,
   getGpuTierConfig,
-  probeHardwareFma,
+  probeHardwareFmaKernel,
   type Df64KernelMode,
   type GpuTierConfig,
 } from '../utils/gpuTier';
@@ -1631,10 +1631,11 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           const sessionActive = () =>
             active && !deviceLost && rendererSessionRef.current === sessionToken;
 
-          const setupPipelineAndCompile = (hasFma: boolean) => {
+          const setupPipelineAndCompile = (kernelMode: Df64KernelMode) => {
             if (!sessionActive()) return;
+            const hasFma = kernelMode === 'fma';
             hasFmaRef.current = hasFma;
-            onDf64KernelChangeRef.current?.(hasFma ? 'fma' : 'split');
+            onDf64KernelChangeRef.current?.(kernelMode);
             if (hasFma) {
               if (!fmaMaterialsRef.current) {
                 fmaMaterialsRef.current = materialsRef.current.createDf64Pair(true);
@@ -1926,9 +1927,9 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           };
 
           if (canProbeHardwareFma(device)) {
-            void probeHardwareFma(device).then(setupPipelineAndCompile);
+            void probeHardwareFmaKernel(device).then(setupPipelineAndCompile);
           } else {
-            setupPipelineAndCompile(false);
+            setupPipelineAndCompile('split');
           }
         })
         .catch((err) => {

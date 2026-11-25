@@ -83,7 +83,8 @@ function buildRenderFractalEntry(
       ? `${sMaskExpr}
       let origAxisFrac = (dot(uniformOriginHi, sMask) - uniformSlicerOffset) + dot(uniformOriginLo, sMask);`
       : `${sMaskExpr}
-      let oAxisDf = dfAddF32(dfSubF32(vec2<f32>(dot(uniformOriginHi, sMask), dot(uniformOriginLo, sMask)), uniformSlicerOffset, uniformZeroGuard), dot(uniformOriginSub, sMask), uniformZeroGuard);
+      let zeroMask = bitcast<u32>(abs(uniformZeroGuard));
+      let oAxisDf = dfAddF32(dfSubF32(vec2<f32>(dot(uniformOriginHi, sMask), dot(uniformOriginLo, sMask)), uniformSlicerOffset, zeroMask), dot(uniformOriginSub, sMask), zeroMask);
       let origAxisFrac = oAxisDf.x + oAxisDf.y;`;
   return `
   fn ${fnName}(
@@ -545,69 +546,59 @@ const WGSL_DF64_TYPES_HEAD = `
 
   // --- Fast-Math Barrier & Double-Float (df64) / Triple-Float (tf) Primitives ---
 
-  fn dfBarrier(x: f32, g: f32) -> f32 {
-    return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(abs(g)));
+  fn dfBarrier(x: f32, g: u32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(x) ^ g);
   }
 
-  fn dfBarrier3(v: vec3<f32>, g: f32) -> vec3<f32> {
+  fn dfBarrier3(v: vec3<f32>, g: u32) -> vec3<f32> {
     return vec3<f32>(dfBarrier(v.x, g), dfBarrier(v.y, g), dfBarrier(v.z, g));
   }
 
-  fn dfQuickTwoSum(a: f32, b: f32, g: f32) -> vec2<f32> {
+  fn dfQuickTwoSum(a: f32, b: f32, g: u32) -> vec2<f32> {
     let s = dfBarrier(a + b, g);
     let v = dfBarrier(s - a, g);
     return vec2<f32>(s, b - v);
   }
 
-  fn dfTwoSum(a: f32, b: f32, g: f32) -> vec2<f32> {
+  fn dfTwoSum(a: f32, b: f32, g: u32) -> vec2<f32> {
     let s = dfBarrier(a + b, g);
     let v = dfBarrier(s - a, g);
     let sv = dfBarrier(s - v, g);
     let e1 = dfBarrier(a - sv, g);
-    let e2 = dfBarrier(b - v, g);
-    return vec2<f32>(s, e1 + e2);
+    return vec2<f32>(s, e1 + (b - v));
   }
 `;
 
 const WGSL_DF64_TWO_PROD_SPLIT = `
-  fn dfSplit(a: f32, g: f32) -> vec2<f32> {
-    let hi = bitcast<f32>(bitcast<u32>(a) & 0xfffff000u);
-    return vec2<f32>(hi, dfBarrier(a - hi, g));
-  }
-
-  fn dfTwoProd(a: f32, b: f32, g: f32) -> vec2<f32> {
+  fn dfTwoProd(a: f32, b: f32, g: u32) -> vec2<f32> {
     let p = dfBarrier(a * b, g);
-    let sa = dfSplit(a, g);
-    let sb = dfSplit(b, g);
-    let p0 = dfBarrier(sa.x * sb.x, g);
-    let e1 = dfBarrier(p0 - p, g);
-    let p1 = dfBarrier(sa.x * sb.y, g);
-    let e2 = dfBarrier(e1 + p1, g);
-    let p2 = dfBarrier(sa.y * sb.x, g);
-    let e3 = dfBarrier(e2 + p2, g);
-    let p3 = dfBarrier(sa.y * sb.y, g);
-    return vec2<f32>(p, e3 + p3);
+    let ah = bitcast<f32>(bitcast<u32>(a) & 0xfffff000u);
+    let al = a - ah;
+    let bh = bitcast<f32>(bitcast<u32>(b) & 0xfffff000u);
+    let bl = b - bh;
+    let e1 = dfBarrier(ah * bh - p, g);
+    let e2 = dfBarrier(e1 + ah * bl, g);
+    let e3 = dfBarrier(e2 + al * bh, g);
+    return vec2<f32>(p, e3 + al * bl);
   }
 
-  fn dfTwoSqr(a: f32, g: f32) -> vec2<f32> {
+  fn dfTwoSqr(a: f32, g: u32) -> vec2<f32> {
     let p = dfBarrier(a * a, g);
-    let s = dfSplit(a, g);
-    let p0 = dfBarrier(s.x * s.x, g);
-    let e1 = dfBarrier(p0 - p, g);
-    let p1 = dfBarrier(2.0 * dfBarrier(s.x * s.y, g), g);
-    let e2 = dfBarrier(e1 + p1, g);
-    let p2 = dfBarrier(s.y * s.y, g);
-    return vec2<f32>(p, e2 + p2);
+    let ah = bitcast<f32>(bitcast<u32>(a) & 0xfffff000u);
+    let al = a - ah;
+    let e1 = dfBarrier(ah * ah - p, g);
+    let e2 = dfBarrier(e1 + (2.0 * ah) * al, g);
+    return vec2<f32>(p, e2 + al * al);
   }
 `;
 
 const WGSL_DF64_TWO_PROD_FMA = `
-  fn dfTwoProd(a: f32, b: f32, g: f32) -> vec2<f32> {
+  fn dfTwoProd(a: f32, b: f32, g: u32) -> vec2<f32> {
     let p = dfBarrier(a * b, g);
     return vec2<f32>(p, fma(a, b, -p));
   }
 
-  fn dfTwoSqr(a: f32, g: f32) -> vec2<f32> {
+  fn dfTwoSqr(a: f32, g: u32) -> vec2<f32> {
     let p = dfBarrier(a * a, g);
     return vec2<f32>(p, fma(a, a, -p));
   }
@@ -615,45 +606,40 @@ const WGSL_DF64_TWO_PROD_FMA = `
 
 const WGSL_DF64_TYPES_TAIL = `
 
-  fn dfAdd(a: vec2<f32>, b: vec2<f32>, g: f32) -> vec2<f32> {
+  fn dfAdd(a: vec2<f32>, b: vec2<f32>, g: u32) -> vec2<f32> {
     let s = dfTwoSum(a.x, b.x, g);
-    let t = dfTwoSum(a.y, b.y, g);
-    let c = dfBarrier(s.y + t.x, g);
-    let v = dfQuickTwoSum(s.x, c, g);
-    let w = dfBarrier(t.y + v.y, g);
-    return dfQuickTwoSum(v.x, w, g);
+    return dfQuickTwoSum(s.x, dfBarrier(s.y + (a.y + b.y), g), g);
   }
 
-  fn dfAddF32(a: vec2<f32>, b: f32, g: f32) -> vec2<f32> {
+  fn dfAddF32(a: vec2<f32>, b: f32, g: u32) -> vec2<f32> {
     let s = dfTwoSum(a.x, b, g);
     return dfQuickTwoSum(s.x, dfBarrier(s.y + a.y, g), g);
   }
 
-  fn dfSub(a: vec2<f32>, b: vec2<f32>, g: f32) -> vec2<f32> {
+  fn dfSub(a: vec2<f32>, b: vec2<f32>, g: u32) -> vec2<f32> {
     return dfAdd(a, -b, g);
   }
 
-  fn dfSubF32(a: vec2<f32>, b: f32, g: f32) -> vec2<f32> {
+  fn dfSubF32(a: vec2<f32>, b: f32, g: u32) -> vec2<f32> {
     return dfAddF32(a, -b, g);
   }
 
-  fn dfMul(a: vec2<f32>, b: vec2<f32>, g: f32) -> vec2<f32> {
+  fn dfMul(a: vec2<f32>, b: vec2<f32>, g: u32) -> vec2<f32> {
     let p = dfTwoProd(a.x, b.x, g);
-    let e = dfBarrier(p.y + dfBarrier(a.x * b.y + a.y * b.x, g), g);
-    return dfQuickTwoSum(p.x, e, g);
+    return dfQuickTwoSum(p.x, dfBarrier(p.y + (a.x * b.y + a.y * b.x), g), g);
   }
 
-  fn dfMulF32(a: vec2<f32>, b: f32, g: f32) -> vec2<f32> {
+  fn dfMulF32(a: vec2<f32>, b: f32, g: u32) -> vec2<f32> {
     let p = dfTwoProd(a.x, b, g);
     return dfQuickTwoSum(p.x, dfBarrier(p.y + a.y * b, g), g);
   }
 
-  fn dfSqr(a: vec2<f32>, g: f32) -> vec2<f32> {
+  fn dfSqr(a: vec2<f32>, g: u32) -> vec2<f32> {
     let p = dfTwoSqr(a.x, g);
-    return dfQuickTwoSum(p.x, dfBarrier(p.y + 2.0 * a.x * a.y, g), g);
+    return dfQuickTwoSum(p.x, dfBarrier(p.y + (2.0 * a.x) * a.y, g), g);
   }
 
-  fn dfDiv(a: vec2<f32>, b: vec2<f32>, g: f32) -> vec2<f32> {
+  fn dfDiv(a: vec2<f32>, b: vec2<f32>, g: u32) -> vec2<f32> {
     if (abs(b.x) < 1e-37) { return vec2<f32>(0.0, 0.0); }
     let invB = 1.0 / b.x;
     let q1 = dfBarrier(a.x * invB, g);
@@ -661,7 +647,7 @@ const WGSL_DF64_TYPES_TAIL = `
     return dfQuickTwoSum(q1, (r.x + r.y) * invB, g);
   }
 
-  fn dfSqrt(a: vec2<f32>, g: f32) -> vec2<f32> {
+  fn dfSqrt(a: vec2<f32>, g: u32) -> vec2<f32> {
     if (a.x <= 0.0) { return vec2<f32>(0.0, 0.0); }
     let x = dfBarrier(sqrt(a.x), g);
     let x2 = dfTwoSqr(x, g);
@@ -670,7 +656,7 @@ const WGSL_DF64_TYPES_TAIL = `
     return dfQuickTwoSum(x, dx, g);
   }
 
-  fn dfInvSqrt(a: vec2<f32>, g: f32) -> vec2<f32> {
+  fn dfInvSqrt(a: vec2<f32>, g: u32) -> vec2<f32> {
     if (a.x < 1e-36) { return vec2<f32>(0.0, 0.0); }
     let y = dfBarrier(inverseSqrt(a.x), g);
     let ay2 = dfMul(a, dfTwoSqr(y, g), g);
@@ -678,7 +664,7 @@ const WGSL_DF64_TYPES_TAIL = `
     return dfQuickTwoSum(y, (diff.x + diff.y) * (0.5 * y), g);
   }
 
-  fn dfFract(t: vec2<f32>, g: f32) -> vec2<f32> {
+  fn dfFract(t: vec2<f32>, g: u32) -> vec2<f32> {
     let fh = t.x - trunc(t.x);
     let fy = t.y - trunc(t.y);
     var r = dfTwoSum(fh, fy, g);
@@ -688,56 +674,51 @@ const WGSL_DF64_TYPES_TAIL = `
     return r;
   }
 
-  fn dfTwoSum3(a: vec3<f32>, b: vec3<f32>, g: f32) -> df3 {
+  fn dfTwoSum3(a: vec3<f32>, b: vec3<f32>, g: u32) -> df3 {
     let s = dfBarrier3(a + b, g);
     let v = dfBarrier3(s - a, g);
     let sv = dfBarrier3(s - v, g);
     let e1 = dfBarrier3(a - sv, g);
-    let e2 = dfBarrier3(b - v, g);
-    return df3(s, e1 + e2);
+    return df3(s, e1 + (b - v));
   }
 
-  fn dfQuickTwoSum3(a: vec3<f32>, b: vec3<f32>, g: f32) -> df3 {
+  fn dfQuickTwoSum3(a: vec3<f32>, b: vec3<f32>, g: u32) -> df3 {
     let s = dfBarrier3(a + b, g);
     let v = dfBarrier3(s - a, g);
     return df3(s, b - v);
   }
 
-  fn df3Add(a: df3, b: df3, g: f32) -> df3 {
+  fn df3Add(a: df3, b: df3, g: u32) -> df3 {
     let s = dfTwoSum3(a.hi, b.hi, g);
-    let t = dfTwoSum3(a.lo, b.lo, g);
-    let c = dfBarrier3(s.lo + t.hi, g);
-    let v = dfQuickTwoSum3(s.hi, c, g);
-    let w = dfBarrier3(t.lo + v.lo, g);
-    return dfQuickTwoSum3(v.hi, w, g);
+    return dfQuickTwoSum3(s.hi, dfBarrier3(s.lo + (a.lo + b.lo), g), g);
   }
 
-  fn df3MulF32(a: df3, b: f32, g: f32) -> df3 {
+  fn df3MulF32(a: df3, b: f32, g: u32) -> df3 {
     let px = dfMulF32(vec2<f32>(a.hi.x, a.lo.x), b, g);
     let py = dfMulF32(vec2<f32>(a.hi.y, a.lo.y), b, g);
     let pz = dfMulF32(vec2<f32>(a.hi.z, a.lo.z), b, g);
     return df3(vec3<f32>(px.x, py.x, pz.x), vec3<f32>(px.y, py.y, pz.y));
   }
 
-  fn df3MulDf(a: df3, b: vec2<f32>, g: f32) -> df3 {
+  fn df3MulDf(a: df3, b: vec2<f32>, g: u32) -> df3 {
     let px = dfMul(vec2<f32>(a.hi.x, a.lo.x), b, g);
     let py = dfMul(vec2<f32>(a.hi.y, a.lo.y), b, g);
     let pz = dfMul(vec2<f32>(a.hi.z, a.lo.z), b, g);
     return df3(vec3<f32>(px.x, py.x, pz.x), vec3<f32>(px.y, py.y, pz.y));
   }
 
-  fn df3DotSelf(a: df3, g: f32) -> vec2<f32> {
+  fn df3DotSelf(a: df3, g: u32) -> vec2<f32> {
     let xx = dfSqr(vec2<f32>(a.hi.x, a.lo.x), g);
     let yy = dfSqr(vec2<f32>(a.hi.y, a.lo.y), g);
     let zz = dfSqr(vec2<f32>(a.hi.z, a.lo.z), g);
     return dfAdd(dfAdd(xx, yy, g), zz, g);
   }
 
-  fn df3Length(a: df3, g: f32) -> vec2<f32> {
+  fn df3Length(a: df3, g: u32) -> vec2<f32> {
     return dfSqrt(df3DotSelf(a, g), g);
   }
 
-  fn makePointDf(originHi: vec3<f32>, originLo: vec3<f32>, originSub: vec3<f32>, deltaFrac: vec3<f32>, g: f32) -> df3 {
+  fn makePointDf(originHi: vec3<f32>, originLo: vec3<f32>, originSub: vec3<f32>, deltaFrac: vec3<f32>, g: u32) -> df3 {
     let subDelta = dfTwoSum3(originSub, deltaFrac, g);
     let loPart = df3Add(df3(originLo, vec3<f32>(0.0, 0.0, 0.0)), subDelta, g);
     return df3Add(df3(originHi, vec3<f32>(0.0, 0.0, 0.0)), loPart, g);
@@ -745,7 +726,7 @@ const WGSL_DF64_TYPES_TAIL = `
 
   // --- Triple-Float (72-bit) Helpers for Menger Sponge ---
 
-  fn tfAddF32(a: tf, b: f32, g: f32) -> tf {
+  fn tfAddF32(a: tf, b: f32, g: u32) -> tf {
     let s0 = dfTwoSum(a.x, b, g);
     let s1 = dfTwoSum(a.y, s0.y, g);
     let s2 = dfBarrier(a.z + s1.y, g);
@@ -754,7 +735,7 @@ const WGSL_DF64_TYPES_TAIL = `
     return tf(r1.x, r2.x, r2.y);
   }
 
-  fn tfMulF32(a: tf, b: f32, g: f32) -> tf {
+  fn tfMulF32(a: tf, b: f32, g: u32) -> tf {
     let p0 = dfTwoProd(a.x, b, g);
     let p1 = dfTwoProd(a.y, b, g);
     let p2 = dfBarrier(a.z * b, g);
@@ -765,7 +746,7 @@ const WGSL_DF64_TYPES_TAIL = `
     return tf(r0.x, r1.x, r1.y);
   }
 
-  fn tfMengerFoldCoord(p: tf, s: tf, scale: f32, basePhase: f32, g: f32) -> f32 {
+  fn tfMengerFoldCoord(p: tf, s: tf, scale: f32, basePhase: f32, g: u32) -> f32 {
     let hx = p.x * 0.5;
     let hy = p.y * 0.5;
     let hz = p.z * 0.5;
@@ -809,7 +790,7 @@ const WGSL_DF64_TYPES_TAIL = `
 
   // --- Double-Float Transcendentals & Complex Power ---
 
-  fn dfComplexPowInt(cr: vec2<f32>, ci: vec2<f32>, expInt: i32, g: f32) -> vec4<f32> {
+  fn dfComplexPowInt(cr: vec2<f32>, ci: vec2<f32>, expInt: i32, g: u32) -> vec4<f32> {
     if (expInt == 8) {
       let r1 = dfSub(dfSqr(cr, g), dfSqr(ci, g), g);
       let i1 = dfMul(cr, ci, g) * 2.0;
@@ -843,7 +824,7 @@ const WGSL_DF64_TYPES_TAIL = `
     return vec4<f32>(resR.x, resR.y, resI.x, resI.y);
   }
 
-  fn dfSinCos(x: vec2<f32>, g: f32) -> vec4<f32> {
+  fn dfSinCos(x: vec2<f32>, g: u32) -> vec4<f32> {
     let k = round(x.x / PI_4_HI);
     let q = ((i32(k) % 8) + 8) % 8;
     let r = dfSub(x, dfMulF32(vec2<f32>(PI_4_HI, PI_4_LO), k, g), g);
@@ -883,7 +864,7 @@ const WGSL_DF64_TYPES_TAIL = `
     return vec4<f32>(-diffSC.x, -diffSC.y, sumSC.x, sumSC.y);
   }
 
-  fn dfAtan2(y: vec2<f32>, x: vec2<f32>, g: f32) -> vec2<f32> {
+  fn dfAtan2(y: vec2<f32>, x: vec2<f32>, g: u32) -> vec2<f32> {
     if (abs(x.x) + abs(y.x) < 1e-18) { return vec2<f32>(0.0, 0.0); }
     let invM = 1.0 / max(abs(x.x), abs(y.x));
     let xs = dfMulF32(x, invM, g);
@@ -897,7 +878,7 @@ const WGSL_DF64_TYPES_TAIL = `
     return dfAddF32(dfDiv(num, den, g), a, g);
   }
 
-  fn dfExp(x: vec2<f32>, g: f32) -> vec2<f32> {
+  fn dfExp(x: vec2<f32>, g: u32) -> vec2<f32> {
     if (x.x < -100.0) { return vec2<f32>(0.0, 0.0); }
     if (x.x > 88.0) { return vec2<f32>(3.4e38, 0.0); }
     let k = round(x.x / LN2_HI);
@@ -915,7 +896,7 @@ const WGSL_DF64_TYPES_TAIL = `
     return dfMulF32(expR, exp2(k), g);
   }
 
-  fn dfLog(x: vec2<f32>, g: f32) -> vec2<f32> {
+  fn dfLog(x: vec2<f32>, g: u32) -> vec2<f32> {
     if (x.x < 1.1754944e-38) { return vec2<f32>(-100.0, 0.0); }
     let e = floor(log2(x.x));
     let eHalf = floor(e * 0.5);
@@ -1485,7 +1466,7 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
 const WGSL_DF64_KERNELS = `
   // --- Regime 1: Deep-Zoom df64 / 72-bit tf Distance Estimators ---
 
-  fn getMandelbulbDf64(pt: df3, power: f32, tilt: f32, morph: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32, g: f32) -> vec2<f32> {
+  fn getMandelbulbDf64(pt: df3, power: f32, tilt: f32, morph: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32, g: u32) -> vec2<f32> {
     let safePower = clamp(power, 1.0, 24.0);
     let safeMorph = clamp(morph, -1.0, 1.0);
     let absMorph = abs(safeMorph);
@@ -1664,7 +1645,7 @@ const WGSL_DF64_KERNELS = `
     log2Zoom: f32,
     coneWorld: f32,
     kCone: f32,
-    g: f32
+    g: u32
   ) -> vec2<f32> {
     let zx = tfAddF32(tf(originHi.x, originLo.x, originSub.x), deltaFrac.x, g);
     let zy = tfAddF32(tf(originHi.y, originLo.y, originSub.y), deltaFrac.y, g);
@@ -1722,7 +1703,7 @@ const WGSL_DF64_KERNELS = `
     return vec2<f32>(d, orbitTrap);
   }
 
-  fn getJuliaDf64(pt: df3, constant: vec3<f32>, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32, g: f32) -> vec2<f32> {
+  fn getJuliaDf64(pt: df3, constant: vec3<f32>, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32, g: u32) -> vec2<f32> {
     var zx = vec2<f32>(pt.hi.x, pt.lo.x);
     var zy = vec2<f32>(pt.hi.y, pt.lo.y);
     var zz = vec2<f32>(pt.hi.z, pt.lo.z);
@@ -1788,7 +1769,7 @@ const WGSL_DF64_KERNELS = `
     return vec2<f32>(dCurr, trapCurr);
   }
 
-  fn getSierpinskiDf64(pt: df3, scale: f32, twist: f32, apexStretch: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32, g: f32) -> vec2<f32> {
+  fn getSierpinskiDf64(pt: df3, scale: f32, twist: f32, apexStretch: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32, g: u32) -> vec2<f32> {
     let safeScale = max(1.0, scale);
     var zx = vec2<f32>(pt.hi.x, pt.lo.x);
     var zy = vec2<f32>(pt.hi.y, pt.lo.y);
@@ -1908,13 +1889,13 @@ const WGSL_DF64_KERNELS = `
     return vec2<f32>(dCurr, trapCurr);
   }
 
-  fn dfBoxFold1(c: vec2<f32>, g: f32) -> vec2<f32> {
+  fn dfBoxFold1(c: vec2<f32>, g: u32) -> vec2<f32> {
     if (c.x > 1.0 || (c.x == 1.0 && c.y > 0.0)) { return dfSub(vec2<f32>(2.0, 0.0), c, g); }
     if (c.x < -1.0 || (c.x == -1.0 && c.y < 0.0)) { return dfSub(vec2<f32>(-2.0, 0.0), c, g); }
     return c;
   }
 
-  fn getMandelboxDf64(pt: df3, scale: f32, minRadius: f32, fixedRadius: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32, g: f32) -> vec2<f32> {
+  fn getMandelboxDf64(pt: df3, scale: f32, minRadius: f32, fixedRadius: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32, g: u32) -> vec2<f32> {
     var z = pt;
     var scaleFactor: f32 = 1.0;
     var scaleBias: f32 = 1.0;
@@ -2013,7 +1994,7 @@ const WGSL_DF64_KERNELS = `
     return vec2<f32>(dCurr, trapCurr);
   }
 
-  fn getApollonianDf64(pt: df3, scale: f32, twist: f32, cellShift: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32, g: f32) -> vec2<f32> {
+  fn getApollonianDf64(pt: df3, scale: f32, twist: f32, cellShift: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32, g: u32) -> vec2<f32> {
     let safeScale = max(0.05, abs(scale));
     let hasTwist = abs(twist) > 1e-6;
     let hasShift = abs(cellShift) > 1e-6;
@@ -2136,28 +2117,29 @@ const WGSL_GET_FRACTAL_DATA_DF64 = `
     precisionMode: i32
   ) -> vec2<f32> {
     var data: vec2<f32> = vec2<f32>(10.0, 0.0);
+    let zeroMask = bitcast<u32>(abs(zeroGuard));
     let kConeDf = mix(3.0, 8.0, effectiveSettle);
     if (fractalType == 1) {
-      data = getMengerSpongeTf(originHi, originLo, originSub, deltaFrac, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroGuard);
+      data = getMengerSpongeTf(originHi, originLo, originSub, deltaFrac, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroMask);
       if (slicerEnabled <= 0.5) {
         return data;
       }
     }
-    let ptDf = makePointDf(originHi, originLo, originSub, deltaFrac, zeroGuard);
+    let ptDf = makePointDf(originHi, originLo, originSub, deltaFrac, zeroMask);
     if (fractalType != 1) {
       let kConeSierpDf = mix(10.0, 24.0, effectiveSettle);
       let kConeMbox = mix(24.0, 48.0, effectiveSettle);
       let kEscapeDf = mix(24.0, 96.0, effectiveSettle);
       if (fractalType == 0) {
-        data = getMandelbulbDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroGuard);
+        data = getMandelbulbDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroMask);
       } else if (fractalType == 2) {
-        data = getJuliaDf64(ptDf, vec3<f32>(params.z, params.w, params.y), iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroGuard);
+        data = getJuliaDf64(ptDf, vec3<f32>(params.z, params.w, params.y), iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroMask);
       } else if (fractalType == 3) {
-        data = getSierpinskiDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeSierpDf, zeroGuard);
+        data = getSierpinskiDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeSierpDf, zeroMask);
       } else if (fractalType == 4) {
-        data = getMandelboxDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeMbox, zeroGuard);
+        data = getMandelboxDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeMbox, zeroMask);
       } else if (fractalType == 5) {
-        data = getApollonianDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroGuard);
+        data = getApollonianDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroMask);
       }
     }
 
@@ -2165,7 +2147,7 @@ const WGSL_GET_FRACTAL_DATA_DF64 = `
       var axisCoord = vec2<f32>(ptDf.hi.z, ptDf.lo.z);
       if (slicerAxis == 0) { axisCoord = vec2<f32>(ptDf.hi.x, ptDf.lo.x); }
       else if (slicerAxis == 1) { axisCoord = vec2<f32>(ptDf.hi.y, ptDf.lo.y); }
-      let planeFrac = dfSubF32(axisCoord, slicerOffset, zeroGuard);
+      let planeFrac = dfSubF32(axisCoord, slicerOffset, zeroMask);
       let planeWorld = (planeFrac.x + planeFrac.y) * exp2(log2Zoom);
       data.x = max(data.x, -planeWorld);
     }

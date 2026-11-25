@@ -126,7 +126,7 @@ const WGSL_REST_SYMS = [
   'offZ', 'axBase', 'ayBase', 'azBase', 'rim2', 'invB', 'uRaw', 'invM',
   'invR', 'pPhi', 'zCurr', 'zPrev', 'ltMin', 'ltFix', 'expR', 'corr', 'jVec',
   'zHi', 'rho', 'sxy', 'sxz', 'syz', 'rDf', 'tmp', 'num', 'den', 'sum',
-  'raw', 'inv', 'rim', 'cSq', 'sSq', 'rSq', 'dSq', 'mid', 'val', 'off',
+  'raw', 'inv', 'rim', 'cSq', 'sSq', 'rSq', 'dSq', 'mid', 'val', 'off', 'zeroMask',
 ] as const;
 const WGSL_PRIVATE_SYMS = [...WGSL_TOP_SYMS, ...WGSL_REST_SYMS];
 const WGSL_SYM_SINGLE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';

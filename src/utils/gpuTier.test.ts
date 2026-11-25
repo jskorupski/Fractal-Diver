@@ -1,5 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { canProbeHardwareFma, detectGpuTier, getGpuTierConfig, probeHardwareFma } from './gpuTier';
+import {
+  canProbeHardwareFma,
+  detectGpuTier,
+  getGpuTierConfig,
+  probeHardwareFma,
+  probeHardwareFmaKernel,
+} from './gpuTier';
 
 describe('gpuTier detection', () => {
   it('classifies discrete desktop WebGPU devices as desktop-high without extra requestAdapter calls', () => {
@@ -215,7 +221,9 @@ describe('gpuTier detection', () => {
   });
 
   describe('probeHardwareFma', () => {
-    function createMockComputeDevice(mode: 'fma' | 'double-round' | 'validation-error' | 'throw') {
+    function createMockComputeDevice(
+      mode: 'fma' | 'fma-rtz' | 'double-round' | 'split-bad' | 'validation-error' | 'throw',
+    ) {
       let written: Float32Array | null = null;
       const buffers: Array<{ destroy: ReturnType<typeof vi.fn>; unmap: ReturnType<typeof vi.fn> }> = [];
       let submitCount = 0;
@@ -236,13 +244,23 @@ describe('gpuTier detection', () => {
             unmap: vi.fn(),
             mapAsync: vi.fn().mockResolvedValue(undefined),
             getMappedRange: vi.fn(() => {
-              const out = new Float32Array(4);
-              if (written && mode === 'fma') {
+              const out = new Float32Array(12);
+              if (written) {
                 for (let i = 0; i < 4; i++) {
                   const a = written[i];
                   const b = written[4 + i];
-                  const p = Math.fround(a * b);
-                  out[i] = Math.fround(a * b - p);
+                  const exact = a * b;
+                  let p = Math.fround(exact);
+                  if (mode === 'fma-rtz' && Math.abs(p) > Math.abs(exact)) {
+                    const dv = new DataView(new ArrayBuffer(4));
+                    dv.setFloat32(0, p, true);
+                    dv.setUint32(0, dv.getUint32(0, true) - 1, true);
+                    p = dv.getFloat32(0, true);
+                  }
+                  const exactRes = Math.fround(exact - p);
+                  out[i] = p;
+                  out[4 + i] = mode === 'fma' || mode === 'fma-rtz' ? exactRes : 0;
+                  out[8 + i] = mode === 'split-bad' ? 0 : exactRes;
                 }
               }
               return out.buffer;
@@ -275,7 +293,7 @@ describe('gpuTier detection', () => {
       return { device, buffers, getSubmitCount: () => submitCount };
     }
 
-    it('returns true and caches per device when GPU preserves exact single-rounded fma residuals', async () => {
+    it('returns true and caches per device when GPU preserves exact single-rounded fma residuals (RNE or RTZ)', async () => {
       const { device, buffers, getSubmitCount } = createMockComputeDevice('fma');
       expect(canProbeHardwareFma(device)).toBe(true);
 
@@ -283,30 +301,40 @@ describe('gpuTier detection', () => {
       const second = await probeHardwareFma(device);
       expect(first).toBe(true);
       expect(second).toBe(true);
+      expect(await probeHardwareFmaKernel(device)).toBe('fma');
       expect(getSubmitCount()).toBe(1);
       expect(buffers.length).toBe(3);
       for (const b of buffers) {
         expect(b.destroy).toHaveBeenCalledTimes(1);
       }
       expect(buffers[2].unmap).toHaveBeenCalledTimes(1);
+
+      // RTZ rounding with exact single-rounded residual also passes (p + r == a * b)
+      const rtz = createMockComputeDevice('fma-rtz');
+      expect(await probeHardwareFmaKernel(rtz.device)).toBe('fma');
     });
 
-    it('returns false when GPU double-rounds fma to zero, reports a validation error, throws, or lacks compute APIs', async () => {
+    it('verifies lean SPLIT fallback on double-rounding GPUs and surfaces diagnostic codes on errors', async () => {
       const dr = createMockComputeDevice('double-round');
+      expect(await probeHardwareFmaKernel(dr.device)).toBe('split');
       expect(await probeHardwareFma(dr.device)).toBe(false);
       for (const b of dr.buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
 
+      const bad = createMockComputeDevice('split-bad');
+      expect(await probeHardwareFmaKernel(bad.device)).toBe('split·chk');
+      for (const b of bad.buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
+
       const ve = createMockComputeDevice('validation-error');
-      expect(await probeHardwareFma(ve.device)).toBe(false);
+      expect(await probeHardwareFmaKernel(ve.device)).toBe('split·val');
       for (const b of ve.buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
 
       const th = createMockComputeDevice('throw');
-      expect(await probeHardwareFma(th.device)).toBe(false);
+      expect(await probeHardwareFmaKernel(th.device)).toBe('split·err');
       expect(th.device.popErrorScope).toHaveBeenCalledTimes(1);
 
       expect(canProbeHardwareFma(null)).toBe(false);
       expect(canProbeHardwareFma({ lost: new Promise(() => {}) })).toBe(false);
-      expect(await probeHardwareFma({ lost: new Promise(() => {}) })).toBe(false);
+      expect(await probeHardwareFmaKernel({ lost: new Promise(() => {}) })).toBe('split');
     });
   });
 });
