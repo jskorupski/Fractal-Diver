@@ -54,7 +54,8 @@ function resolvePositive(value: number | undefined, fallback: number): number {
 
 /**
  * Computes minimum and maximum allowable DPR bounds for a given CSS viewport, native DPR,
- * and interaction regime. Large viewports (>= 750k CSS pixels) may step down to 0.75x DPR
+ * and interaction regime. Viewports with >= 750k native physical pixels (including high-DPI
+ * phones, tablets, and desktops) may step down to `minLargeInteractive` (0.75x / 0.5x)
  * during interactive dynamic resolution scaling while keeping settled DPR >= 1.0x.
  */
 export function getDprBounds(
@@ -68,6 +69,7 @@ export function getDprBounds(
   const safeWidth = Number.isFinite(width) && width > 0 ? width : 1;
   const safeHeight = Number.isFinite(height) && height > 0 ? height : 1;
   const cssPixels = Math.max(1, safeWidth * safeHeight);
+  const physicalPixels = cssPixels * safeDpr * safeDpr;
 
   const interactiveBudget = resolvePositive(tierBudget?.interactivePixelBudget, INTERACTIVE_PIXEL_BUDGET);
   const settledBudget = resolvePositive(tierBudget?.settledPixelBudget, SETTLED_PIXEL_BUDGET);
@@ -96,7 +98,7 @@ export function getDprBounds(
     maxDpr = Math.max(minCapFloor, Math.floor(Math.min(safeDpr, cap, budgetDpr) * 4) / 4);
   }
 
-  const rawMinDpr = !isSettled && cssPixels >= largeThreshold ? minLargeInteractive : 1;
+  const rawMinDpr = !isSettled && physicalPixels >= largeThreshold ? minLargeInteractive : 1;
   const minDpr = Math.min(maxDpr, rawMinDpr);
 
   return { minDpr, maxDpr };

@@ -477,7 +477,7 @@ describe('FractalCanvas Component', () => {
 
       // After 150ms idle settle, schedules the settled 2.25x swapchain resize for Sample 0's rAF blit
       await act(async () => {
-        vi.advanceTimersByTime(110);
+        vi.advanceTimersByTime(100);
       });
       // Swapchain resize is deferred until Sample 0 renders so the canvas does not blank out mid-transition
       expect(rendererMock.setPixelRatio).toHaveBeenLastCalledWith(1.5);
@@ -498,12 +498,12 @@ describe('FractalCanvas Component', () => {
   });
 
   it('computes getDprBounds and resolutionScale DPR steps across mobile and Retina desktops', () => {
-    expect(getDprBounds(412, 915, 3.5, false)).toEqual({ minDpr: 1, maxDpr: 1.5 });
+    expect(getDprBounds(412, 915, 3.5, false)).toEqual({ minDpr: 0.75, maxDpr: 1.5 });
     expect(getDprBounds(412, 915, 3.5, true)).toEqual({ minDpr: 1, maxDpr: 2.25 });
     expect(calculateTargetDpr(412, 915, 3.5, false, 1.0)).toBe(1.5);
     expect(calculateTargetDpr(412, 915, 3.5, false, 0.85)).toBe(1.25);
     expect(calculateTargetDpr(412, 915, 3.5, false, 0.67)).toBe(1.0);
-    expect(calculateTargetDpr(412, 915, 3.5, false, 0.25)).toBe(1.0);
+    expect(calculateTargetDpr(412, 915, 3.5, false, 0.25)).toBe(0.75);
 
     expect(getDprBounds(1728, 1117, 2.0, false)).toEqual({ minDpr: 0.75, maxDpr: 1 });
     expect(getDprBounds(1728, 1117, 2.0, true)).toEqual({ minDpr: 1, maxDpr: 1 });
@@ -918,6 +918,7 @@ describe('FractalCanvas Component', () => {
     expect(compileSnapshots.length).toBe(3);
 
     // Zooming toward df64 threshold (focusDist=0.01 -> zoom >= 200 after smoothing step) triggers deferred df64 pre-warm
+    // Frame 1 wakes from settled pass with nominal 1/60s dt (no stale gap jump); Frame 2 advances smoothly past 200x
     rerender(
       <FractalCanvas
         {...defaultProps}
@@ -930,6 +931,7 @@ describe('FractalCanvas Component', () => {
       />,
     );
     runNextRaf(750);
+    runNextRaf(1250);
     await act(flushMicrotasks);
     expect(compileSnapshots.length).toBe(4);
     expect(compileSnapshots[3]).toEqual({
@@ -953,8 +955,8 @@ describe('FractalCanvas Component', () => {
         onFrameTime={onFrameTime}
       />,
     );
-    runNextRaf(1750);
-    runNextRaf(1770);
+    runNextRaf(2250);
+    runNextRaf(2270);
     expect(renderedPrecisionModes[renderedPrecisionModes.length - 1]).toBe(0);
     expect(settleTimeRef.current).toBe(0);
     expect(onFrameTime).toHaveBeenLastCalledWith(
@@ -992,7 +994,7 @@ describe('FractalCanvas Component', () => {
     expect(rendererMock.toneMapping).toBe(THREE.ACESFilmicToneMapping);
 
     // While pAccum (#5) is still pending at settled DPR, mustWaitForPrecision pauses safely on f32 preview without spinning RAFs
-    runNextRaf(1950);
+    runNextRaf(2450);
     expect(renderedPrecisionModes[renderedPrecisionModes.length - 1]).toBe(0);
     expect(rafCallbacks.length).toBe(0);
 
@@ -1003,9 +1005,9 @@ describe('FractalCanvas Component', () => {
     });
     expect(createdRTs[2].dispose).toHaveBeenCalledTimes(1);
     expect(rafCallbacks.length).toBe(1);
-    runNextRaf(1970);
+    runNextRaf(2470);
     expect(renderedPrecisionModes[renderedPrecisionModes.length - 1]).toBe(1);
-    runNextRaf(1990);
+    runNextRaf(2490);
     expect(renderedPrecisionModes[renderedPrecisionModes.length - 1]).toBe(1);
     expect(onFrameTime).toHaveBeenLastCalledWith(
       expect.any(Number),
@@ -2339,6 +2341,209 @@ describe('FractalCanvas Component', () => {
       perfNowSpy.mockRestore();
       cancelSpy.mockRestore();
       rafSpy.mockRestore();
+    }
+  });
+
+  it('resets lastFrameTime on settled->interactive transition, keeps ResizeObserver stable on drag start, preserves deep-zoom DPR under forceInteractiveF32, and tracks sampleStartMsRef across K escalation', async () => {
+    const { WebGPURenderer, RenderTarget } = await import('three/webgpu');
+    const rendererMock = createMockRenderer();
+    (WebGPURenderer as any).mockImplementation(function () {
+      return rendererMock;
+    });
+    (RenderTarget as any).mockImplementation(function (w = 1, h = 1, options: Record<string, any> = {}) {
+      return {
+        width: w,
+        height: h,
+        options,
+        texture: { isRenderTargetTexture: true, width: w, height: h },
+        scissor: { set: vi.fn() },
+        setSize: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const origWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+    const origHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+    const origDpr = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+    const origRO = (globalThis as any).ResizeObserver;
+    Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
+
+    let roConstructCount = 0;
+    let roDisconnectCount = 0;
+    (globalThis as any).ResizeObserver = class {
+      constructor() {
+        roConstructCount += 1;
+      }
+      observe() {}
+      disconnect() {
+        roDisconnectCount += 1;
+      }
+    };
+
+    const rafCallbacks: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.push({ id, cb });
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      const idx = rafCallbacks.findIndex((item) => item.id === id);
+      if (idx !== -1) rafCallbacks.splice(idx, 1);
+    });
+    const addEvtSpy = vi.spyOn(window, 'addEventListener');
+    let fakeNowMs = 1000;
+    const perfNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNowMs);
+
+    try {
+      const runNextRaf = (ts: number) => {
+        const next = rafCallbacks.shift();
+        expect(next).toBeDefined();
+        act(() => {
+          next!.cb(ts);
+        });
+      };
+
+      const settleTimeRef = { current: 0 };
+      const onFrameTime = vi.fn();
+      const onDprChange = vi.fn();
+      // Start at 2800x (df64 rawMode=1, below MAX_F32_FALLBACK_ZOOM=3600)
+      const focus2800 = 5.0 / 2800;
+      const { rerender, unmount } = render(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -focus2800]}
+          focusDist={focus2800}
+          isInteracting={false}
+          settledTileCount={1}
+          targetSettledSamples={4}
+          settleTimeRef={settleTimeRef}
+          onFrameTime={onFrameTime}
+          onDprChange={onDprChange}
+        />,
+      );
+
+      await act(async () => {
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      });
+
+      const roAfterInit = roConstructCount;
+      const resizeAddsAfterInit = addEvtSpy.mock.calls.filter((c) => c[0] === 'resize').length;
+      expect(roAfterInit).toBe(1);
+      expect(roDisconnectCount).toBe(0);
+
+      // Frame 0: cold screenDirty direct paint, Frame 1: settled slice at t=1000ms
+      runNextRaf(1000);
+      runNextRaf(1020);
+      expect(onFrameTime).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({ mode: 'settled-slice', isMoving: false }),
+      );
+
+      // Interrupt settled accumulation 280ms later with drag start + forceInteractiveF32:
+      // 1) ResizeObserver & window.resize must NOT tear down / recreate
+      // 2) Frame 1 must report clean 1/60s delta (NOT 0.28s stale gap!)
+      // 3) Deep-zoom DPR budget (0.5x on 1440x900 mobile-high) must stay active under forceInteractiveF32!
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -focus2800 * 0.95]}
+          focusDist={focus2800 * 0.95}
+          isInteracting={true}
+          interactionType={2}
+          forceInteractiveF32={true}
+          interactiveResolutionScale={1.0}
+          settledTileCount={1}
+          targetSettledSamples={4}
+          settleTimeRef={settleTimeRef}
+          onFrameTime={onFrameTime}
+          onDprChange={onDprChange}
+        />,
+      );
+
+      expect(roConstructCount).toBe(roAfterInit);
+      expect(roDisconnectCount).toBe(0);
+      expect(addEvtSpy.mock.calls.filter((c) => c[0] === 'resize').length).toBe(resizeAddsAfterInit);
+      expect(onDprChange).toHaveBeenLastCalledWith(0.5);
+
+      runNextRaf(1300);
+      expect(onFrameTime).toHaveBeenLastCalledWith(
+        1 / 60,
+        true,
+        expect.objectContaining({ mode: 'interactive', isMoving: true }),
+      );
+      expect(onDprChange).toHaveBeenLastCalledWith(0.5);
+      unmount();
+
+      // Verify sampleStartMsRef accurately enforces 3000ms budget when K increases from Sample 0 (K=1) to Sample 1 (K=4)
+      rafCallbacks.length = 0;
+      fakeNowMs = 10000;
+      const onBudgetFrame = vi.fn();
+      const budgetSettleRef = { current: 0 };
+      const budgetView = render(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          isInteracting={false}
+          settledTileCount={1}
+          targetSettledSamples={4}
+          settleTimeRef={budgetSettleRef}
+          onFrameTime={onBudgetFrame}
+        />,
+      );
+      await act(async () => {
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      });
+      runNextRaf(100); // cold paint
+      runNextRaf(120); // Sample 0 (K=1) at fakeNowMs=10000 -> finishes Sample 0
+
+      // Escalate K: 1 -> 4 for Sample 1; Sample 1 starts at t=10400ms and takes 1500ms for first 3 tiles -> estSample=2000ms, total+next=4400ms > 3000ms!
+      budgetView.rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          isInteracting={false}
+          settledTileCount={4}
+          targetSettledSamples={4}
+          settleTimeRef={budgetSettleRef}
+          onFrameTime={onBudgetFrame}
+        />,
+      );
+      fakeNowMs = 10400;
+      runNextRaf(520); // Sample 1 Tile 0
+      fakeNowMs = 10900;
+      runNextRaf(1020); // Sample 1 Tile 1
+      fakeNowMs = 11400;
+      runNextRaf(1520); // Sample 1 Tile 2
+      fakeNowMs = 11900;
+      runNextRaf(2020); // Sample 1 Tile 3 (last tile) -> caps at targetSamples = 2 cleanly!
+      expect(onBudgetFrame).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({
+          mode: 'settled-slice',
+          completedAccumulation: true,
+          sampleIndex: 1,
+          tileIndex: 3,
+          targetSamples: 2,
+        }),
+      );
+      budgetView.unmount();
+    } finally {
+      perfNowSpy.mockRestore();
+      addEvtSpy.mockRestore();
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+      (globalThis as any).ResizeObserver = origRO;
+      if (origWidth) Object.defineProperty(window, 'innerWidth', origWidth);
+      if (origHeight) Object.defineProperty(window, 'innerHeight', origHeight);
+      if (origDpr) Object.defineProperty(window, 'devicePixelRatio', origDpr);
+      else delete (window as any).devicePixelRatio;
     }
   });
 });

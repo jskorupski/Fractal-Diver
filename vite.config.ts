@@ -98,8 +98,29 @@ const WGSL_PRIVATE_SYMS = [
   'fixOverMin', 'mainLightDir', 'diffSC', 'ambientOcclusion', 'fixR2Raw', 'hitGeomInit', 'tPlane',
   'rawNormal', 'rawDist', 'invRho', 'safeMinR2', 'didIter', 'maxFolded', 'kConeMbox', 'itersPerOctave',
   'pixelFootprint', 'normalEpsWorld', 'lastSigned', 'dirAxis', 'hitSign', 'loopIter',
+  'makePointDf', 'maxOriginAbs', 'maxOriginAbsTop', 'focalOctaves', 'isViewPeel', 'safeGap',
+  'dirFwd', 'hitThreshold', 'epsFloorWorld', 'mainDiffuse', 'fillLightDir', 'fillDiffuse',
+  'halfVector', 'boostedFactor', 'colorFactor', 'exhaustMult', 'approachSign', 'crossDist',
+  'kConeSierp', 'kConeSierpDf', 'kConeDf', 'kEscapeDf', 'baseSteps', 'baseIter', 'baseOmega',
+  'stepLen', 'baseStep', 'fogFactor', 'fogDist', 'finalColor', 'rawColor', 'jitteredUv',
+  'uvCoords', 'specular', 'accentColor', 'baseColor', 'variation', 'scaleM1', 'zHiPost',
+  'kCone', 'dCurr', 'dPrev', 'phase', 'scale', 'folds', 'point', 'constant', 'twist',
+  'baseR', 'baseI', 'safeT', 'nearUnit', 'isInside', 'hasMorph', 'isIntPow', 'hasTilt',
+  'effCarve', 'nextTrap', 'fixR2', 'hasShift', 'scTheta', 'INV_SQRT2_HI', 'INV_SQRT2_LO',
+  'expInt', 'sumSC', 'intPow', 'prevZ', 'minR2', 'planeFrac', 'hrWorld', 'sPoly', 'cPoly',
+  'normal', 'invSqrt2', 'hasRot', 'minR2Raw', 'sMask', 'oAxisDf', 'rimBase', 'safeR',
+  'factor', 'PI_4_HI', 'PI_4_LO', 'PI_2_HI', 'PI_2_LO', 'LN2_HI', 'LN2_LO', 'dfDiv',
+  'cosPPhi', 'sinPPhi', 'dfExp', 'dfLog', 'prevZx', 'prevZz', 'stepAO', 'targetAO',
+  'isHit', 'distAO', 'pApprox', 'power', 'morph', 'carve',
 ] as const;
-const WGSL_SYM_MAP = new Map<string, string>(WGSL_PRIVATE_SYMS.map((s, i) => [s, `w${i.toString(36)}`]));
+const WGSL_SYM_PREFIXES = 'WVYQJK';
+const WGSL_SYM_CHARS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const WGSL_SYM_MAP = new Map<string, string>(
+  WGSL_PRIVATE_SYMS.map((s, i) => [
+    s,
+    `${WGSL_SYM_PREFIXES[Math.floor(i / WGSL_SYM_CHARS.length)]}${WGSL_SYM_CHARS[i % WGSL_SYM_CHARS.length]}`,
+  ]),
+);
 const WGSL_SYM_RE = new RegExp(`(?<![.\\w$])(?:${WGSL_PRIVATE_SYMS.join('|')})(?![\\w$])`, 'g');
 
 /**
@@ -135,6 +156,8 @@ export function wgslCompactPlugin(): Plugin {
             .replace(/ ([+\-]) /g, '$1')
             .replace(/\bvec([234])<f32>/g, 'vec$1f')
             .replace(/\bmat3x3<f32>/g, 'mat3x3f')
+            .replace(/\bvec3f\(0\.0,0\.0,0\.0\)/g, 'vec3f(0.0)')
+            .replace(/\bvec2f\(0\.0,0\.0\)/g, 'vec2f(0.0)')
             .replace(WGSL_SYM_RE, (m) => WGSL_SYM_MAP.get(m) ?? m);
           if (!cleaned) return hadLead || hadTrail ? ' ' : '';
           return `${hadLead ? ' ' : ''}${cleaned}${hadTrail ? ' ' : ''}`;

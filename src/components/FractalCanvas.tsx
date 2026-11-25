@@ -261,10 +261,11 @@ export default function FractalCanvas(props: FractalCanvasProps) {
   const [retryCount, setRetryCount] = useState(0);
   const [statusMessage, setStatusMessage] = useState('INITIALIZING WEBGPU...');
   const [isErrorStatus, setIsErrorStatus] = useState(false);
-  const [isDprSettled, setIsDprSettled] = useState(() => !props.isInteracting);
-  const effectiveDprSettled = isDprSettled && !props.isInteracting;
-  const isDprSettledRef = useRef(effectiveDprSettled);
-  isDprSettledRef.current = effectiveDprSettled;
+  const isDprSettledRef = useRef<boolean>(!props.isInteracting);
+  if (props.isInteracting) {
+    isDprSettledRef.current = false;
+  }
+  const effectiveDprSettled = isDprSettledRef.current && !props.isInteracting;
   const lastConfiguredRef = useRef<{
     width: number;
     height: number;
@@ -344,6 +345,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
   const lastCompletedTargetRef = useRef<0 | 1>(0);
   const sampleIndexRef = useRef<number>(0);
   const accumStartMsRef = useRef<number>(0);
+  const sampleStartMsRef = useRef<number>(0);
   const tileIndexRef = useRef<number>(0);
   const activeTileCountRef = useRef<number>(1);
   const accumValidRef = useRef<boolean>(false);
@@ -351,8 +353,11 @@ export default function FractalCanvas(props: FractalCanvasProps) {
   const lastAccumSignatureRef = useRef<string>('');
   const settledSliceInFlightRef = useRef<boolean>(false);
   const pendingSettledWakeRef = useRef<boolean>(false);
+  const wasSettledPassRef = useRef<boolean>(false);
   const accumEpochRef = useRef<number>(0);
   const rendererSessionRef = useRef<number>(0);
+  const syncSizeAndDprRef = useRef<(() => boolean) | null>(null);
+  const scheduleFrameRef = useRef<(() => void) | null>(null);
 
   const rafIdRef = useRef<number | null>(null);
   const lastFrameTimeRef = useRef<number | null>(null);
@@ -514,7 +519,11 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     dprSettleTimerRef.current = setTimeout(() => {
       dprSettleTimerRef.current = null;
       if (!propsRef.current.isInteracting && !isStillSmoothingRef.current) {
-        setIsDprSettled(true);
+        isDprSettledRef.current = true;
+        const resized = syncSizeAndDprRef.current?.() ?? false;
+        if (!resized && !propsRef.current.isSettledQualityLocked) {
+          scheduleFrameRef.current?.();
+        }
       }
     }, 150);
   }, []);
@@ -637,11 +646,6 @@ export default function FractalCanvas(props: FractalCanvasProps) {
 
       const now =
         typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : performance.now();
-      const rawDelta =
-        lastFrameTimeRef.current === null
-          ? 1 / 60
-          : Math.max(0, (now - lastFrameTimeRef.current) / 1000);
-      lastFrameTimeRef.current = now;
 
       const targetCam = resolveTargetCamera(p, smoothedPosition.current);
       if (lastRenderedFractalTypeRef.current !== p.fractalType) {
@@ -741,8 +745,29 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         !posConverged || logScaleDiff > SMOOTH_EPSILON || rotDiff > SMOOTH_EPSILON || !focalConverged;
       isStillSmoothingRef.current = isStillSmoothing;
 
+      const isActivelyMoving = p.isInteracting || isStillSmoothing;
+      const wantsDirectBranch =
+        isActivelyMoving ||
+        !isDprSettledRef.current ||
+        p.isSettledQualityLocked ||
+        screenDirtyRef.current ||
+        !accumRTRef.current;
+
+      // Reset frame timestamp when transitioning from settled accumulation back to direct/interactive
+      // rendering so Frame 1 after a mid-slice interruption never feeds a 60–350ms gap into onFrameTime.
+      if (wasSettledPassRef.current && wantsDirectBranch) {
+        lastFrameTimeRef.current = null;
+        wasSettledPassRef.current = false;
+      }
+
+      const rawDelta =
+        lastFrameTimeRef.current === null
+          ? 1 / 60
+          : Math.max(0, (now - lastFrameTimeRef.current) / 1000);
+      lastFrameTimeRef.current = now;
+
       const lerpFactor =
-        p.isInteracting && p.interactionType === 1
+        p.isInteracting && (p.interactionType === 1 || p.interactionType === 2)
           ? 1.0 - Math.exp(-22 * rawDelta)
           : 1.0 - Math.exp(-12 * rawDelta);
       smoothedFocalLength.current = focalConverged
@@ -881,13 +906,14 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       smoothedFocusDist.current = nextFocusDist;
       smoothedRotation.current.copy(tempNextRot);
 
-      const isActivelyMoving = p.isInteracting || isStillSmoothing;
       const effectiveFocusDist = Math.max(MIN_FOCUS_DIST, smoothedFocusDist.current);
       const zoomVal = 5.0 / effectiveFocusDist;
       const limbs = splitVec3To3Limbs(curPos);
 
-      const rawMode = computePrecisionMode(curPos, zoomVal, precisionModeRef.current);
+      const prevRawMode = precisionModeRef.current;
+      const rawMode = computePrecisionMode(curPos, zoomVal, prevRawMode);
       precisionModeRef.current = rawMode;
+      const rawPrecisionChanged = rawMode !== prevRawMode;
       const isDf64Now = rawMode === 1;
       if (isDf64Now !== lastReportedDf64Ref.current) {
         lastReportedDf64Ref.current = isDf64Now;
@@ -913,12 +939,6 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       ) {
         warmAltPipelinesRef.current?.();
       }
-      const wantsDirectBranch =
-        isActivelyMoving ||
-        !isDprSettledRef.current ||
-        p.isSettledQualityLocked ||
-        screenDirtyRef.current ||
-        !accumRTRef.current;
       let effectivePrecisionMode: 0 | 1 = requestedMode;
       if (effectivePrecisionMode === 1) {
         const needDf64Accum = !wantsDirectBranch;
@@ -989,11 +1009,10 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           dprSettleTimerRef.current = null;
         }
         isDprSettledRef.current = false;
-        setIsDprSettled(false);
         const interactiveScale = p.interactiveResolutionScale ?? 1.0;
         resolutionScaleRef.current = interactiveScale;
-        configureViewportSize(false, interactiveScale, effectivePrecisionMode === 1, true);
-      } else if (precisionChanged) {
+        configureViewportSize(false, interactiveScale, rawMode === 1, true);
+      } else if (rawPrecisionChanged || precisionChanged) {
         const settledNow = isDprSettledRef.current;
         const targetScale = settledNow
           ? (p.settledResolutionScale ?? 1.0)
@@ -1002,7 +1021,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         configureViewportSize(
           settledNow,
           targetScale,
-          effectivePrecisionMode === 1,
+          rawMode === 1,
           !settledNow || screenDirtyRef.current,
         );
       }
@@ -1033,6 +1052,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
 
       // 1. Interactive / smoothing / pre-DPR-settle / locked-repaint / screenDirty / waiting-for-pipeline direct pass
       if (wantsDirectBranch || mustWaitForPrecision) {
+        wasSettledPassRef.current = false;
         if (
           p.isSettledQualityLocked &&
           !isActivelyMoving &&
@@ -1120,6 +1140,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           tileCount: 1,
           sampleIndex: 0,
           targetSamples: 1,
+          isMoving: isStillSmoothing,
         });
 
         const latest = propsRef.current;
@@ -1143,6 +1164,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       }
 
       // 2. Settled progressive multi-pass ping-pong accumulation + scissor tiling
+      wasSettledPassRef.current = true;
       const accumSig = [
         Math.floor(p.fractalType),
         curPos[0],
@@ -1258,22 +1280,24 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       if (sampleIdx === 0 && tileIdx === 0) {
         accumStartMsRef.current = sliceStartMs;
       }
+      if (tileIdx === 0) {
+        sampleStartMsRef.current = sliceStartMs;
+      }
       const isLastTileOfSample = tileIdx >= K - 1;
       if (
         isLastTileOfSample &&
         K >= 2 &&
         sampleIdx + 1 < effectiveTargetSamples &&
-        accumStartMsRef.current > 0
+        accumStartMsRef.current > 0 &&
+        sampleStartMsRef.current > 0
       ) {
-        const completedTilesBefore = sampleIdx * K + tileIdx;
-        const elapsedMs = Math.max(0, sliceStartMs - accumStartMsRef.current);
-        const estTotalMs =
-          completedTilesBefore > 0
-            ? (elapsedMs / completedTilesBefore) * ((sampleIdx + 1) * K)
-            : 0;
-        const estPerSampleMs = estTotalMs / (sampleIdx + 1);
+        const sampleElapsedMs = Math.max(0, sliceStartMs - sampleStartMsRef.current);
+        const estLastTileMs = tileIdx > 0 ? sampleElapsedMs / tileIdx : 0;
+        const estCurrentSampleMs = estLastTileMs * K;
+        const estTotalAfterThisSampleMs =
+          Math.max(0, sliceStartMs - accumStartMsRef.current) + estLastTileMs;
         const maxSettleBudgetMs = tierRef.current.id === 'desktop-high' ? 4000 : 3000;
-        if (estTotalMs + estPerSampleMs > maxSettleBudgetMs) {
+        if (estTotalAfterThisSampleMs + estCurrentSampleMs > maxSettleBudgetMs) {
           effectiveTargetSamples = sampleIdx + 1;
         }
       }
@@ -1361,6 +1385,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
         tileCount: K,
         sampleIndex: sampleIdx,
         targetSamples: effectiveTargetSamples,
+        isMoving: false,
       };
 
       const queue = rendererAny.backend?.device?.queue;
@@ -1449,6 +1474,25 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       renderFrame(timestamp);
     });
   }, [renderFrame]);
+  scheduleFrameRef.current = scheduleFrame;
+
+  const syncSizeAndDpr = useCallback((): boolean => {
+    if (!isReadyRef.current || !canvasRef.current) return false;
+    const p = propsRef.current;
+    const effectiveSettled = isDprSettledRef.current && !p.isInteracting;
+    isDprSettledRef.current = effectiveSettled;
+    const targetScale = effectiveSettled
+      ? (p.settledResolutionScale ?? 1)
+      : (p.interactiveResolutionScale ?? 1);
+    resolutionScaleRef.current = targetScale;
+    if (configureViewportSize(effectiveSettled, targetScale, precisionModeRef.current === 1)) {
+      // Pending canvas resize is flushed inside renderFrame right before renderer.render, so scheduling 1 rAF keeps swapchain swaps atomic.
+      scheduleFrame();
+      return true;
+    }
+    return false;
+  }, [configureViewportSize, scheduleFrame]);
+  syncSizeAndDprRef.current = syncSizeAndDpr;
 
   // Swap shader materials cleanly on Vite HMR edits without disposing across device.lost retries
   useEffect(() => {
@@ -1509,29 +1553,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     }
   }, []);
 
-  // Drop to interactive DPR immediately on input or programmatic camera glide; step up to
-  // settled DPR 150ms after interaction and smoothing end without swapchain thrashing.
-  useEffect(() => {
-    if (dprSettleTimerRef.current !== null) {
-      clearTimeout(dprSettleTimerRef.current);
-      dprSettleTimerRef.current = null;
-    }
-    if (props.isInteracting) {
-      setIsDprSettled(false);
-      return;
-    }
-    if (!isDprSettled && !isStillSmoothingRef.current) {
-      armDprSettleTimer();
-    }
-    return () => {
-      if (dprSettleTimerRef.current !== null) {
-        clearTimeout(dprSettleTimerRef.current);
-        dprSettleTimerRef.current = null;
-      }
-    };
-  }, [props.isInteracting, isDprSettled, armDprSettleTimer]);
-
-  // Ensure any DPR settle timer armed inside renderFrame is cleared on unmount
+  // Ensure any DPR settle timer armed inside renderFrame or effects is cleared on unmount
   useEffect(() => {
     return () => {
       if (dprSettleTimerRef.current !== null) {
@@ -1551,6 +1573,8 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     hasPresentedFrameRef.current = false;
     settledSliceInFlightRef.current = false;
     pendingSettledWakeRef.current = false;
+    wasSettledPassRef.current = false;
+    sampleStartMsRef.current = 0;
     hasWarmedAltRef.current = false;
     warmAltPipelinesRef.current = null;
     f32InteractiveReadyRef.current = false;
@@ -1993,6 +2017,8 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       pendingCanvasResizeRef.current = null;
       settledSliceInFlightRef.current = false;
       pendingSettledWakeRef.current = false;
+      wasSettledPassRef.current = false;
+      sampleStartMsRef.current = 0;
       lastFrameTimeRef.current = null;
       warmAltPipelinesRef.current = null;
       hasWarmedAltRef.current = false;
@@ -2037,41 +2063,18 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     };
   }, [retryCount, scheduleFrame, uniforms, historyTexNode, blitTexNode, placeholderTex]);
 
-  // Handle container resize and progressive interactive <-> settled DPR switching.
+  // Register ResizeObserver, window.resize, and display DPR listeners once per ready session.
   useEffect(() => {
     if (!isReady || !canvasRef.current) return;
 
     const container = containerRef.current;
-    const syncSizeAndDpr = (): boolean => {
-      const effectiveSettled = isDprSettled && !props.isInteracting;
-      isDprSettledRef.current = effectiveSettled;
-      if (
-        configureViewportSize(
-          effectiveSettled,
-          activeResolutionScale,
-          lastEffectivePrecisionModeRef.current === 1,
-        )
-      ) {
-        // Pending canvas resize is flushed inside renderFrame right before renderer.render, so scheduling 1 rAF keeps swapchain swaps atomic.
-        scheduleFrame();
-        return true;
-      }
-      return false;
+    const onViewportResize = () => {
+      syncSizeAndDprRef.current?.();
     };
-
-    const resizedOnSync = syncSizeAndDpr();
-    if (
-      !resizedOnSync &&
-      isDprSettled &&
-      !props.isInteracting &&
-      !propsRef.current.isSettledQualityLocked
-    ) {
-      scheduleFrame();
-    }
-    window.addEventListener('resize', syncSizeAndDpr);
+    window.addEventListener('resize', onViewportResize);
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && container) {
-      resizeObserver = new ResizeObserver(syncSizeAndDpr);
+      resizeObserver = new ResizeObserver(onViewportResize);
       resizeObserver.observe(container);
     }
 
@@ -2082,7 +2085,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       if (typeof window.matchMedia !== 'function') return;
       const mql = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
       const onChange = () => {
-        syncSizeAndDpr();
+        onViewportResize();
         attachDprListener();
       };
       if (typeof mql.addEventListener === 'function') {
@@ -2096,16 +2099,42 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     attachDprListener();
 
     return () => {
-      window.removeEventListener('resize', syncSizeAndDpr);
+      window.removeEventListener('resize', onViewportResize);
       if (resizeObserver) resizeObserver.disconnect();
       cleanupMql?.();
     };
+  }, [isReady]);
+
+  // Sync interactive <-> settled DPR and 150ms settle debounce without tearing down listeners or forcing extra renders.
+  useEffect(() => {
+    if (!isReady) return;
+    if (props.isInteracting) {
+      if (dprSettleTimerRef.current !== null) {
+        clearTimeout(dprSettleTimerRef.current);
+        dprSettleTimerRef.current = null;
+      }
+      isDprSettledRef.current = false;
+      syncSizeAndDprRef.current?.();
+      return;
+    }
+    const resizedOnSync = syncSizeAndDprRef.current?.() ?? false;
+    if (!isDprSettledRef.current && !isStillSmoothingRef.current) {
+      if (dprSettleTimerRef.current === null) {
+        armDprSettleTimer();
+      }
+    } else if (
+      !resizedOnSync &&
+      isDprSettledRef.current &&
+      !propsRef.current.isSettledQualityLocked
+    ) {
+      scheduleFrame();
+    }
   }, [
     isReady,
-    isDprSettled,
     props.isInteracting,
-    activeResolutionScale,
-    configureViewportSize,
+    props.interactiveResolutionScale,
+    props.settledResolutionScale,
+    armDprSettleTimer,
     scheduleFrame,
   ]);
 

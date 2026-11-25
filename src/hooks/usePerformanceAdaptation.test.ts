@@ -701,8 +701,14 @@ describe('usePerformanceAdaptation Hook', () => {
     expect(result.current.interactiveEpsilon).toBeGreaterThan(config.minInteractiveEpsilon);
     expect(result.current.interactiveResolutionScale).toBe(1.0);
 
-    // TDR fast-path trips forceInteractiveF32 and holds cooldown across immediate fast frames (< 3s)
+    // Single >350ms frame after mild 55ms frames must NOT prematurely trip forceInteractiveF32;
+    // a second consecutive >350ms frame trips TDR fast-path and holds cooldown (< 3s)
     now += 100;
+    act(() => {
+      result.current.onFrameTime(0.4, now, { mode: 'interactive' });
+    });
+    expect(result.current.forceInteractiveF32).toBe(false);
+    now += 400;
     act(() => {
       result.current.onFrameTime(0.4, now, { mode: 'interactive' });
     });
@@ -789,6 +795,9 @@ describe('usePerformanceAdaptation Hook', () => {
       });
     }
     expect(result.current.interactiveResolutionScale).toBe(1.0);
+
+    // Complete >= 4s sustained healthy recovery at 1.0x before the independent deadband release test
+    now += 4000;
 
     // Deadband release test: trip forceInteractiveF32 via 2 consecutive >350ms frames, recover to 100%,
     // then run steady 33ms frames (inside ±15% deadband) past the 3s cooldown -> must release forceInteractiveF32!
@@ -1120,5 +1129,165 @@ describe('usePerformanceAdaptation Hook', () => {
     }
     expect(result.current.settledResolutionScale).toBeLessThan(afterEarlyScale);
     expect(result.current.smoothedDelta).toBeCloseTo(0.024, 6);
+  });
+
+  it('protects drag-start EMA warmup, snaps Tier-0 bonus epsilon & quantized DPR, preserves backoff across short release, retains f32 on smoothing tail, remembers K, and degrades post-maxTile on Sample >= 1', () => {
+    const cfg0 = FRACTAL_CONFIGS['0'];
+    let now = 50_000;
+
+    // 1. Interaction entry resets rate limiter and requires >= 3 samples before shedding DPR (single 180ms drag-start hitch ignored)
+    const { result, rerender } = renderHook(
+      ({ fractal, isInteracting, isDeepZoom }) =>
+        usePerformanceAdaptation(fractal, isInteracting, {
+          minInteractiveScale: 0.5,
+          minSettledScale: 0.5,
+          tierId: 'mobile-high',
+          interactiveTargetMs: 1000 / 30,
+          sliceBudgetMs: 24,
+          maxTileCount: 16,
+          defaultSettledSamples: 10,
+          allowInteractiveF32Fallback: true,
+          isDeepZoom,
+          zoom: isDeepZoom ? 2_800 : 1.2,
+        }),
+      { initialProps: { fractal: 0, isInteracting: false, isDeepZoom: false } }
+    );
+
+    rerender({ fractal: 0, isInteracting: true, isDeepZoom: false });
+    now += 200;
+    act(() => {
+      result.current.onFrameTime(0.18, now, { mode: 'interactive', isMoving: true });
+    });
+    expect(result.current.interactiveResolutionScale).toBe(1.0);
+    now += 16;
+    act(() => {
+      result.current.onFrameTime(0.016, now, { mode: 'interactive', isMoving: true });
+    });
+    expect(result.current.interactiveResolutionScale).toBe(1.0);
+
+    // 2. Heavy lag (multiplier > 1.35, e.g. 85ms Fly hold) releases Tier-0 bonus epsilon in 1 step and snaps quantized DPR without dead-zone
+    act(() => {
+      result.current.overrideKnobs({
+        interactiveResolutionScale: 1.0,
+        interactiveEpsilon: cfg0.minInteractiveEpsilon,
+        interactiveSteps: cfg0.interactiveSteps,
+      });
+    });
+    for (let i = 0; i < 4; i++) {
+      now += 85;
+      act(() => {
+        result.current.onFrameTime(0.085, now, { mode: 'interactive', isMoving: true });
+      });
+    }
+    expect(result.current.interactiveEpsilon).toBeGreaterThanOrEqual(cfg0.defaultInteractiveEpsilon);
+    expect(result.current.interactiveResolutionScale).toBeLessThanOrEqual(0.75);
+
+    // Next heavy tick snaps cleanly to 0.50 floor and spills into Tier 2 interactiveSteps without stalling in a dead-zone
+    for (let i = 0; i < 3; i++) {
+      now += 110;
+      act(() => {
+        result.current.onFrameTime(0.11, now, { mode: 'interactive', isMoving: true });
+      });
+    }
+    expect(result.current.interactiveResolutionScale).toBeCloseTo(0.5, 6);
+    expect(result.current.interactiveSteps).toBeLessThan(cfg0.interactiveSteps);
+
+    // 3. Short release gap (< 2s) preserves dprStepUpHoldUntil so multi-stroke drags do not thrash DPR back up
+    rerender({ fractal: 0, isInteracting: false, isDeepZoom: false });
+    act(() => {
+      result.current.onFrameTime(0.016, now + 50, { mode: 'interactive', isMoving: false });
+    });
+    // Settled entry after mild/deep interactive pressure pre-seeds K >= 4
+    expect(result.current.settledTileCount).toBe(4);
+
+    // Re-enter interaction 400ms later with fast 10ms frames -> DPR remains held at 0.5 until 2s hold expires!
+    rerender({ fractal: 0, isInteracting: true, isDeepZoom: false });
+    for (let i = 0; i < 8; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.01, now, { mode: 'interactive', isMoving: true });
+      });
+    }
+    expect(result.current.interactiveResolutionScale).toBeCloseTo(0.5, 6);
+
+    // 4. forceInteractiveF32 stays active across post-release smoothing tail (isMoving: true) and clears when isMoving becomes false
+    rerender({ fractal: 0, isInteracting: true, isDeepZoom: true });
+    now += 400;
+    act(() => {
+      result.current.onFrameTime(0.4, now, { mode: 'interactive', isMoving: true });
+    });
+    now += 400;
+    act(() => {
+      result.current.onFrameTime(0.4, now, { mode: 'interactive', isMoving: true });
+    });
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    // User releases pointer while camera smoothing tail is still active
+    rerender({ fractal: 0, isInteracting: false, isDeepZoom: true });
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    // Smoothing-tail interactive frames keep adapting without snapping back to df64
+    now += 100;
+    act(() => {
+      result.current.onFrameTime(0.08, now, { mode: 'interactive', isMoving: true });
+    });
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    // Once smoothing finishes (isMoving: false), forceInteractiveF32 clears cleanly
+    now += 100;
+    act(() => {
+      result.current.onFrameTime(0.016, now, { mode: 'interactive', isMoving: false });
+    });
+    expect(result.current.forceInteractiveF32).toBe(false);
+
+    // 5. Heavy f32 fractal (Mandelbox = 4) pre-seeds K >= 4 on mobile-high, remembers escalated K=16 across settles,
+    // and allows applySettledLagDegradation on the first 4 tiles after reaching maxTileCount even at sampleIndex = 1!
+    rerender({ fractal: 4, isInteracting: false, isDeepZoom: false });
+    expect(result.current.settledTileCount).toBe(4);
+
+    // Escalate K: 4 -> 16 on Sample 1 (sampleIndex = 1)
+    now += 100;
+    act(() => {
+      result.current.onFrameTime(0.09, now, { mode: 'settled-slice', tileCount: 4, sampleIndex: 1, tileIndex: 2 });
+    });
+    expect(result.current.settledTileCount).toBe(16);
+
+    // Sustained lag within the first 4 tiles after reaching maxTileCount (16) on Sample 1 (tileIndex = 8, 9) MUST trigger settled lag degradation!
+    const preLagSettledScale = result.current.settledResolutionScale;
+    for (let i = 0; i < 2; i++) {
+      now += 250;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'settled-slice', tileCount: 16, sampleIndex: 1, tileIndex: 8 + i });
+      });
+    }
+    expect(result.current.settledResolutionScale).toBeLessThan(preLagSettledScale);
+
+    // Interact briefly and release -> remembered lastSettledTileCount (16) is preserved (no K=1 amnesia!)
+    rerender({ fractal: 4, isInteracting: true, isDeepZoom: false });
+    rerender({ fractal: 4, isInteracting: false, isDeepZoom: false });
+    expect(result.current.settledTileCount).toBe(16);
+
+    // Fast completed settle gently halves remembered K (16 -> 8 on next settle)
+    for (let i = 0; i < 4; i++) {
+      now += 20;
+      act(() => {
+        result.current.onFrameTime(0.006, now, {
+          mode: 'settled-slice',
+          tileCount: 16,
+          sampleIndex: 1,
+          tileIndex: 12 + i,
+          completedAccumulation: i === 3,
+        });
+      });
+    }
+    rerender({ fractal: 4, isInteracting: true, isDeepZoom: false });
+    rerender({ fractal: 4, isInteracting: false, isDeepZoom: false });
+    expect(result.current.settledTileCount).toBe(8);
+
+    // resetSettledTiles resets both active and remembered K back to 1
+    act(() => {
+      result.current.resetSettledTiles();
+    });
+    expect(result.current.settledTileCount).toBe(1);
   });
 });

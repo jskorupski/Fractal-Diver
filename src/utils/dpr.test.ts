@@ -23,9 +23,15 @@ describe('dpr helpers', () => {
 
   describe('getDprBounds', () => {
     it('computes mobile, tablet, desktop, and 1x DPR bounds across interactive and settled regimes', () => {
-      // Samsung S24 Ultra (412x915 CSS px @ 3.5x native DPR -> < 750k threshold)
-      expect(getDprBounds(412, 915, 3.5, false)).toEqual({ minDpr: 1, maxDpr: 1.5 });
+      // High-DPI phones (412x915 @ 3.5x -> 4.62M physical px, 390x844 @ 2.0x -> 1.32M physical px >= 750k)
+      // qualify for sub-1.0 interactive DRS floor while keeping settled >= 1.0x
+      expect(getDprBounds(412, 915, 3.5, false)).toEqual({ minDpr: 0.75, maxDpr: 1.5 });
       expect(getDprBounds(412, 915, 3.5, true)).toEqual({ minDpr: 1, maxDpr: 2.25 });
+      expect(getDprBounds(390, 844, 2.0, false)).toEqual({ minDpr: 0.75, maxDpr: 1.5 });
+      expect(getDprBounds(390, 844, 2.0, true)).toEqual({ minDpr: 1, maxDpr: 2.0 });
+
+      // Small 1x window (640x480 @ 1.0x -> 307k physical px < 750k) stays floored at 1.0x interactively
+      expect(getDprBounds(640, 480, 1.0, false)).toEqual({ minDpr: 1, maxDpr: 1 });
 
       // Tablet portrait (820x1180 CSS px @ 2.0x -> >= 750k threshold gets 0.75x interactive DRS floor)
       expect(getDprBounds(820, 1180, 2.0, false)).toEqual({ minDpr: 0.75, maxDpr: 1 });
@@ -50,11 +56,12 @@ describe('dpr helpers', () => {
 
   describe('calculateTargetDpr', () => {
     it('quantizes resolutionScale in 0.25x steps and enforces interactive and settled floors', () => {
-      // High-DPI phone (412x915 @ 3.5x): steps 1.5 -> 1.25 -> 1.0 interactively
+      // High-DPI phone (412x915 @ 3.5x): steps 1.5 -> 1.25 -> 1.0 -> 0.75 interactively
       expect(calculateTargetDpr(412, 915, 3.5, false, 1)).toBe(1.5);
       expect(calculateTargetDpr(412, 915, 3.5, false, 0.85)).toBe(1.25);
       expect(calculateTargetDpr(412, 915, 3.5, false, 0.67)).toBe(1);
-      expect(calculateTargetDpr(412, 915, 3.5, false, 0.2)).toBe(1);
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.5)).toBe(0.75);
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.2)).toBe(0.75);
 
       // Settled phone supports 2.25 -> 1.0 floor
       expect(calculateTargetDpr(412, 915, 3.5, true, 1)).toBe(2.25);
@@ -69,7 +76,7 @@ describe('dpr helpers', () => {
 
     it('handles non-finite and out-of-range resolutionScale safely', () => {
       expect(calculateTargetDpr(412, 915, 3.5, false, Number.NaN)).toBe(1.5);
-      expect(calculateTargetDpr(412, 915, 3.5, false, -0.5)).toBe(1);
+      expect(calculateTargetDpr(412, 915, 3.5, false, -0.5)).toBe(0.75);
       expect(calculateTargetDpr(412, 915, 3.5, false, 2.5)).toBe(1.5);
       expect(calculateTargetDpr(1728, 1117, 2.0, false, -1)).toBe(0.75);
     });
@@ -80,10 +87,13 @@ describe('dpr helpers', () => {
         settledPixelBudget: 1_400_000,
         maxInteractiveDpr: 1.25,
         maxSettledDpr: 1.75,
+        minLargeViewportInteractiveDpr: 0.5,
       };
-      expect(getDprBounds(412, 915, 3.5, false, mobileLowBudget)).toEqual({ minDpr: 1, maxDpr: 1.25 });
+      expect(getDprBounds(412, 915, 3.5, false, mobileLowBudget)).toEqual({ minDpr: 0.5, maxDpr: 1.25 });
+      expect(getDprBounds(390, 844, 2.0, false, mobileLowBudget)).toEqual({ minDpr: 0.5, maxDpr: 1.25 });
       expect(getDprBounds(412, 915, 3.5, true, mobileLowBudget)).toEqual({ minDpr: 1, maxDpr: 1.75 });
       expect(calculateTargetDpr(412, 915, 3.5, false, 1.0, mobileLowBudget)).toBe(1.25);
+      expect(calculateTargetDpr(390, 844, 2.0, false, 0.4, mobileLowBudget)).toBe(0.5);
       expect(calculateTargetDpr(412, 915, 3.5, true, 1.0, mobileLowBudget)).toBe(1.75);
 
       const desktopHighBudget = {
@@ -95,7 +105,7 @@ describe('dpr helpers', () => {
       expect(getDprBounds(820, 1180, 2.0, true, desktopHighBudget)).toEqual({ minDpr: 1, maxDpr: 1.5 });
       expect(
         getDprBounds(412, 915, 3.5, false, { interactivePixelBudget: Number.NaN, maxInteractiveDpr: -1 })
-      ).toEqual({ minDpr: 1, maxDpr: 1.5 });
+      ).toEqual({ minDpr: 0.75, maxDpr: 1.5 });
     });
 
     it('caps deep-zoom interactive and Retina settled DPR budgets while preserving 1.0x desktop settled floor', () => {

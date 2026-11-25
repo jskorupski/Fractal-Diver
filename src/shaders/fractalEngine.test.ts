@@ -3,7 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
+import ts from 'typescript';
 import { describe, it, expect, beforeAll } from 'vitest';
+import { wgslCompactPlugin } from '../../vite.config';
 import { renderFractal, renderFractalDf64, renderFractalF32 } from './fractalEngine';
 import { evalFractalDE64 } from '../utils/cpuFractalDE';
 import { FRACTAL_CONFIGS } from '../constants/fractals';
@@ -204,6 +208,11 @@ function compileWGSLModule(wgslSource: string, options: { f32Mode?: boolean } = 
       }
       if ((m = s.match(/^(?:vec[234]|mat3x3)\s*<\s*(?:f32|i32|u32)\s*>/))) {
         tokens.push({ type: 'ident', val: m[0].replace(/\s*<\s*(?:f32|i32|u32)\s*>/, '') });
+        i += m[0].length;
+        continue;
+      }
+      if ((m = s.match(/^(vec[234]|mat3x3)f\b/))) {
+        tokens.push({ type: 'ident', val: m[1] });
         i += m[0].length;
         continue;
       }
@@ -1968,6 +1977,180 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       expect(Number.isFinite(peelDf64Px.x)).toBe(true);
       expect(peelDf64Px.x + peelDf64Px.y + peelDf64Px.z).toBeGreaterThan(0.05);
       expect(Math.abs(peelDualPx.x - peelDf64Px.x)).toBeLessThan(1e-5);
+
+      // 6. Wide-angle Fly focalLength (0.70 / 0.90) and close-peel offset (-2.0) render cleanly across f32 & df64
+      for (const fl of [0.7, 0.9, 1.5]) {
+        const wideBulb = runF32(
+          vec2f(0.45, 0.55), vec2f(800, 600), 0,
+          oBulb.hi, oBulb.lo, oBulb.sub,
+          1 / 1.2, Math.log2(1.2), idMatF, 0.0, 0, vec2f(0, 0), 0, 1.0, 2,
+          8, 10, 0.0, 80, 400, 0.0005, 0.0001,
+          1.0, -2.0, 3, vec4f(fl, 8.0, 0.0, 0.0), vec3f(0.8, 0.63, 0.49), vec3f(0.7, 0.45, 0.16)
+        );
+        expect(wideBulb.every((c: number, idx: number) => Number.isFinite(c) && c >= 0 && (idx === 3 ? c <= 1 : c <= 4))).toBe(true);
+        expect(wideBulb.x + wideBulb.y + wideBulb.z).toBeGreaterThan(0.05);
+      }
+
+      // 7. Sunk makePointDf in getFractalDataDf64 preserves unsliced, View Peel, and world-sliced Menger tf parity
+      const mengerCamDeep: [number, number, number] = [
+        -0.7315421429653923,
+        0.36328085691575723,
+        -0.9434240754588102 - 5.0 / 1e8,
+      ];
+      const oMenger = splitOrigin3(mengerCamDeep, vec3d);
+      for (const [sEn, sAx] of [[0.0, 2], [1.0, 3], [1.0, 2]] as const) {
+        const pxM = runDf64(
+          vec2d(0.5, 0.5), vec2d(800, 600), 1,
+          oMenger.hi, oMenger.lo, oMenger.sub,
+          1 / 1e8, Math.log2(1e8), idMatD, 0.0, 1, vec2d(0, 0), 0, 0.0, 0,
+          8, 14, 1.0, 80, 240, 0.0005, 0.0001,
+          sEn, -0.943424, sAx, vec4d(0, 3.48, 1.0, 0.0), vec3d(0.35, 0.56, 0.57), vec3d(0.1, 0.48, 0.74)
+        );
+        expect(pxM.every((c: number) => Number.isFinite(c))).toBe(true);
+        expect(pxM.w).toBe(1.0);
+      }
+    });
+
+    it('compacts fractalEngine.ts via wgslCompactPlugin with zero unresolved WGSL identifiers across all 3 assembled shaders', () => {
+      const enginePath = path.resolve(__dirname, 'fractalEngine.ts');
+      const rawSource = fs.readFileSync(enginePath, 'utf8');
+      const plugin = wgslCompactPlugin();
+      const transformFn =
+        typeof plugin.transform === 'function'
+          ? plugin.transform
+          : (plugin.transform as { handler: (code: string, id: string) => unknown }).handler;
+      const transformed = transformFn.call({} as never, rawSource, enginePath) as { code: string } | null;
+      expect(transformed?.code).toBeTruthy();
+
+      // Transpile compacted TypeScript module and capture all 3 assembled WGSL strings via a stub wgslFn
+      const jsOut = ts.transpileModule(transformed!.code, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+        },
+      }).outputText;
+
+      const capturedWgsl: string[] = [];
+      const stubExports: Record<string, unknown> = {};
+      const stubRequire = (specifier: string) => {
+        if (specifier === 'three/tsl') {
+          return {
+            wgslFn: (src: string) => {
+              capturedWgsl.push(src);
+              return { functionNode: { code: src } };
+            },
+          };
+        }
+        throw new Error(`Unexpected require in compacted fractalEngine: ${specifier}`);
+      };
+      new Function('exports', 'require', jsOut)(stubExports, stubRequire);
+      expect(capturedWgsl.length).toBe(3);
+
+      const WGSL_KEYWORDS_AND_BUILTINS = new Set([
+        'fn', 'let', 'var', 'const', 'struct', 'if', 'else', 'for', 'return', 'break', 'continue',
+        'true', 'false', 'f32', 'i32', 'u32', 'bool', 'vec2', 'vec3', 'vec4', 'mat3x3',
+        'vec2f', 'vec3f', 'vec4f', 'mat3x3f', 'bitcast', 'select', 'clamp', 'mix', 'max', 'min',
+        'dot', 'cross', 'length', 'normalize', 'abs', 'sin', 'cos', 'acos', 'atan2', 'sqrt',
+        'inverseSqrt', 'pow', 'log', 'log2', 'exp', 'exp2', 'floor', 'trunc', 'round', 'fract',
+        'smoothstep', 'fma',
+      ]);
+
+      // Static scope/identifier audit on every compacted WGSL module: catches unrenamed/undeclared
+      // symbols (like single-quoted df64FloorFrac or maxIterCap) even in cold branches!
+      const assertNoUnresolvedWgslIdentifiers = (src: string, label: string) => {
+        const cleaned = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+        const moduleDecls = new Set<string>();
+        for (const m of cleaned.matchAll(/\b(?:fn|struct|const)\s+([a-zA-Z_]\w*)/g)) {
+          moduleDecls.add(m[1]);
+        }
+
+        const fnHeaderRe = /\bfn\s+([a-zA-Z_]\w*)\s*\(([\s\S]*?)\)\s*->\s*[a-zA-Z0-9_<>]+\s*\{/g;
+        let match: RegExpExecArray | null;
+        while ((match = fnHeaderRe.exec(cleaned)) !== null) {
+          const fnName = match[1];
+          const params = match[2]
+            .split(',')
+            .map((p) => p.trim().split(':')[0].trim())
+            .filter(Boolean);
+          const bodyStart = match.index + match[0].length;
+          let depth = 1;
+          let idx = bodyStart;
+          while (idx < cleaned.length && depth > 0) {
+            if (cleaned[idx] === '{') depth++;
+            else if (cleaned[idx] === '}') depth--;
+            idx++;
+          }
+          const body = cleaned.slice(bodyStart, idx - 1);
+
+          const locals = new Set<string>(params);
+          for (const d of body.matchAll(/\b(?:let|var|const)\s+([a-zA-Z_]\w*)/g)) {
+            locals.add(d[1]);
+          }
+
+          // Strip numeric literals (so scientific notation like 1e-15 or hex 0xfffff000u aren't tokenized as idents)
+          const withoutNums = body.replace(/\b0x[0-9a-fA-F]+[ui]?\b|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?[fiu]?\b/gi, ' ');
+          const identRe = /(?<![.\w])([a-zA-Z_]\w*)/g;
+          const unresolved: string[] = [];
+          for (const idMatch of withoutNums.matchAll(identRe)) {
+            const ident = idMatch[1];
+            if (
+              !WGSL_KEYWORDS_AND_BUILTINS.has(ident) &&
+              !moduleDecls.has(ident) &&
+              !locals.has(ident)
+            ) {
+              unresolved.push(ident);
+            }
+          }
+          expect(
+            unresolved,
+            `Unresolved WGSL identifiers in compacted ${label}::${fnName}: ${unresolved.join(', ')}`
+          ).toEqual([]);
+        }
+      };
+
+      const [compactDual, compactF32, compactDf64] = capturedWgsl;
+      expect(compactDual).not.toContain('df64FloorFrac');
+      expect(compactDual).not.toContain('maxIterCap');
+      expect(compactDf64).not.toContain('df64FloorFrac');
+      expect(compactDf64).not.toContain('maxIterCap');
+
+      assertNoUnresolvedWgslIdentifiers(compactDual, 'renderFractal');
+      assertNoUnresolvedWgslIdentifiers(compactF32, 'renderFractalF32');
+      assertNoUnresolvedWgslIdentifiers(compactDf64, 'renderFractalDf64');
+
+      // Compile and execute all 3 compacted shaders in IEEE-754 f32Mode (hits normals + df64Floor + maxIterCap)
+      const modDual = compileWGSLModule(compactDual, { f32Mode: true });
+      const modF32 = compileWGSLModule(compactF32, { f32Mode: true });
+      const modDf64 = compileWGSLModule(compactDf64, { f32Mode: true });
+
+      const oMacro = splitOrigin3([0, 0, -5.0 / 1.2], modF32.vec3);
+      const pxF32 = modF32.renderFractalF32(
+        modF32.vec2(0.5, 0.5), modF32.vec2(800, 600), 0,
+        oMacro.hi, oMacro.lo, oMacro.sub,
+        1 / 1.2, Math.log2(1.2), modF32.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 0,
+        modF32.vec2(0, 0), 0, 0.0, 0, 8, 10, 1.0, 80, 200, 0.0005, 0.0001,
+        0.0, 0.0, 2, modF32.vec4(1.5, 8.0, 0.0, 0.0), modF32.vec3(0.8, 0.6, 0.5), modF32.vec3(0.7, 0.4, 0.2)
+      );
+      expect(pxF32.w).toBe(1.0);
+      expect(pxF32.x + pxF32.y + pxF32.z).toBeGreaterThan(0.05);
+
+      const zoomDeep = 1e6;
+      const mbDeepPos: [number, number, number] = [0.1, 0.1, -0.9854886466366202 - 5.0 / zoomDeep];
+      for (const [mod, entryName] of [
+        [modDual, 'renderFractal'],
+        [modDf64, 'renderFractalDf64'],
+      ] as const) {
+        const oDeep = splitOrigin3(mbDeepPos, mod.vec3);
+        const px = mod[entryName](
+          mod.vec2(0.5, 0.5), mod.vec2(800, 600), 0,
+          oDeep.hi, oDeep.lo, oDeep.sub,
+          1 / zoomDeep, Math.log2(zoomDeep), mod.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
+          mod.vec2(0, 0), 0, 0.0, 0, 8, 10, 1.0, 80, 200, 0.0005, 0.0001,
+          0.0, 0.0, 2, mod.vec4(1.5, 8.0, 0.0, 0.0), mod.vec3(0.8, 0.6, 0.5), mod.vec3(0.7, 0.4, 0.2)
+        );
+        expect(px.w).toBe(1.0);
+        expect(px.x + px.y + px.z).toBeGreaterThan(0.05);
+      }
     });
   });
 });

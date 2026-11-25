@@ -37,7 +37,7 @@ function buildRenderFractalEntry(
   regime: string = 'dual',
 ): string {
   const df64FloorExpr =
-    'let df64FloorFrac = select(6.0 * maxOriginAbs * 7.105427e-15, 1e-15, uniformType == 1);';
+    `let df64FloorFrac = select(6.0 * maxOriginAbs * 7.105427e-15, 1e-15, uniformType == 1);`;
   const epsFloorBlock =
     regime === 'f32'
       ? `let epsFloorFrac = f32FloorFrac;`
@@ -56,7 +56,7 @@ function buildRenderFractalEntry(
         ? `\n    ${df64StepCapLogic}\n    maxSteps = min(maxSteps, i32(mix(interactiveDfSteps, settledDfSteps, clampedSettle)));`
         : `\n    ${df64StepCapLogic}\n    if (uniformPrecisionMode == 1) { maxSteps = min(maxSteps, i32(mix(interactiveDfSteps, settledDfSteps, clampedSettle))); }`;
   const maxOriginTopExpr =
-    'let maxOriginAbsTop = max(1.0, max(abs(uniformOriginHi.x), max(abs(uniformOriginHi.y), abs(uniformOriginHi.z))));';
+    `let maxOriginAbsTop = max(1.0, max(abs(uniformOriginHi.x), max(abs(uniformOriginHi.y), abs(uniformOriginHi.z))));`;
   const df64MinConeBlock =
     regime === 'f32'
       ? `\n    let df64MinConeWorld = 0.0;`
@@ -75,7 +75,7 @@ function buildRenderFractalEntry(
       : regime === 'df64'
         ? `\n    var maxIterCap = 250.0;\n    ${df64IterCapLogic}`
         : `\n    var maxIterCap = 250.0;\n    if (uniformPrecisionMode == 1) {\n      ${df64IterCapLogic}\n    }`;
-  const iterUpperBound = regime === 'f32' ? '250.0' : 'maxIterCap';
+  const iterUpperBound = regime === 'f32' ? `250.0` : `maxIterCap`;
   const sMaskExpr = `let sMask = select(select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), uniformSlicerAxis == 1), vec3<f32>(1.0, 0.0, 0.0), uniformSlicerAxis == 0);
       let dirAxis = dot(rayDirection, sMask);`;
   const slicerOriginBlock =
@@ -126,6 +126,7 @@ function buildRenderFractalEntry(
     let camForward = uniformRotation * vec3<f32>(0.0, 0.0, 1.0);
     let peelDepthWorld = max(0.42, 5.0 + uniformSlicerOffset * 2.5);
     let focalLength = select(1.5, clamp(uniformParameters.x, 0.5, 3.0), uniformParameters.x > 0.1);
+    let focalOctaves = log2(focalLength / 1.5);
     let rayDirection = uniformRotation * normalize(vec3<f32>(uvCoords, focalLength));
 
     var totalDist = 0.25;
@@ -182,6 +183,7 @@ function buildRenderFractalEntry(
     let k3 = vec3<f32>(-1.0,  1.0, -1.0);
     let k4 = vec3<f32>( 1.0,  1.0,  1.0);
     let minHitDist = select(0.38, 0.0, uniformSlicerEnabled > 0.5);
+    let isViewPeel = uniformSlicerEnabled > 0.5 && uniformSlicerAxis == 3;
     if (uniformSlicerEnabled > 0.5) {
       if (uniformSlicerAxis == 3) {
         let dirFwd = dot(rayDirection, camForward);
@@ -190,7 +192,7 @@ function buildRenderFractalEntry(
           if (tPlane > escapeDist) {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
           }
-          let safeGap = max(0.005, (effectiveEpsilon * tPlane * 4.0) / max(0.05, dirFwd));
+          let safeGap = max(0.0005, (2.0 * effectiveEpsilon * tPlane) / max(0.05, dirFwd));
           let safeT = tPlane - safeGap;
           if (safeT > totalDist) {
             totalDist = safeT;
@@ -209,7 +211,7 @@ function buildRenderFractalEntry(
           if (tPlane > escapeDist) {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
           }
-          let safeGap = max(0.005, (effectiveEpsilon * tPlane * 4.0) / max(0.05, dirAxis));
+          let safeGap = max(0.0005, (2.0 * effectiveEpsilon * tPlane) / max(0.05, dirAxis));
           let safeT = tPlane - safeGap;
           if (safeT > totalDist) {
             totalDist = safeT;
@@ -242,7 +244,7 @@ function buildRenderFractalEntry(
         }
         if (phase == 0) {
           threshold = max(0.0000005, effectiveEpsilon * totalDist);
-          let coneOctaves = max(0.0, uniformLog2Zoom + log2(5.0 / max(0.25, totalDist)));
+          let coneOctaves = max(0.0, uniformLog2Zoom + log2(5.0 / max(0.25, totalDist)) + focalOctaves);
           iterFloat = clamp(baseIter + coneOctaves * itersPerOctave, 1.0, ${iterUpperBound});
           evalCone = max(max(pixelScale * 0.35, effectiveEpsilon) * totalDist, df64MinConeWorld);
           evalDelta = rayDirection * (totalDist * uniformWorldScale);
@@ -284,26 +286,34 @@ function buildRenderFractalEntry(
         }
       }
 
-      var data = ${fractalDataFnName}(
-        uniformOriginHi,
-        uniformOriginLo,
-        uniformOriginSub,
-        evalDelta,
-        uniformType,
-        uniformParameters,
-        iterFloat,
-        evalCone,
-        effectiveSettle,
-        select(uniformSlicerEnabled, 0.0, uniformSlicerAxis == 3),
-        uniformSlicerOffset,
-        uniformSlicerAxis,
-        uniformLog2Zoom,
-        uniformZeroGuard,
-        uniformPrecisionMode
-      );
-      if (uniformSlicerEnabled > 0.5 && uniformSlicerAxis == 3) {
-        let peelWorld = dot(evalDelta, camForward) * zoomScale - peelDepthWorld;
-        data.x = max(data.x, -peelWorld);
+      var data = vec2<f32>(10.0, 0.0);
+      var peelWorld: f32 = 0.0;
+      if (isViewPeel) {
+        peelWorld = dot(evalDelta, camForward) * zoomScale - peelDepthWorld;
+      }
+      if (isViewPeel && phase == 0 && -peelWorld > threshold * 2.0) {
+        data = vec2<f32>(-peelWorld, 0.0);
+      } else {
+        data = ${fractalDataFnName}(
+          uniformOriginHi,
+          uniformOriginLo,
+          uniformOriginSub,
+          evalDelta,
+          uniformType,
+          uniformParameters,
+          iterFloat,
+          evalCone,
+          effectiveSettle,
+          select(uniformSlicerEnabled, 0.0, uniformSlicerAxis == 3),
+          uniformSlicerOffset,
+          uniformSlicerAxis,
+          uniformLog2Zoom,
+          uniformZeroGuard,
+          uniformPrecisionMode
+        );
+        if (isViewPeel) {
+          data.x = max(data.x, -peelWorld);
+        }
       }
 
       if (phase == 0) {
@@ -2079,22 +2089,28 @@ const WGSL_GET_FRACTAL_DATA_DF64 = `
   ) -> vec2<f32> {
     var data: vec2<f32> = vec2<f32>(10.0, 0.0);
     let kConeDf = mix(3.0, 8.0, effectiveSettle);
-    let kConeSierpDf = mix(10.0, 24.0, effectiveSettle);
-    let kConeMbox = mix(24.0, 48.0, effectiveSettle);
-    let kEscapeDf = mix(24.0, 96.0, effectiveSettle);
-    let ptDf = makePointDf(originHi, originLo, originSub, deltaFrac, zeroGuard);
-    if (fractalType == 0) {
-      data = getMandelbulbDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroGuard);
-    } else if (fractalType == 1) {
+    if (fractalType == 1) {
       data = getMengerSpongeTf(originHi, originLo, originSub, deltaFrac, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroGuard);
-    } else if (fractalType == 2) {
-      data = getJuliaDf64(ptDf, vec3<f32>(params.z, params.w, params.y), iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroGuard);
-    } else if (fractalType == 3) {
-      data = getSierpinskiDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeSierpDf, zeroGuard);
-    } else if (fractalType == 4) {
-      data = getMandelboxDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeMbox, zeroGuard);
-    } else if (fractalType == 5) {
-      data = getApollonianDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroGuard);
+      if (slicerEnabled <= 0.5) {
+        return data;
+      }
+    }
+    let ptDf = makePointDf(originHi, originLo, originSub, deltaFrac, zeroGuard);
+    if (fractalType != 1) {
+      let kConeSierpDf = mix(10.0, 24.0, effectiveSettle);
+      let kConeMbox = mix(24.0, 48.0, effectiveSettle);
+      let kEscapeDf = mix(24.0, 96.0, effectiveSettle);
+      if (fractalType == 0) {
+        data = getMandelbulbDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroGuard);
+      } else if (fractalType == 2) {
+        data = getJuliaDf64(ptDf, vec3<f32>(params.z, params.w, params.y), iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroGuard);
+      } else if (fractalType == 3) {
+        data = getSierpinskiDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeSierpDf, zeroGuard);
+      } else if (fractalType == 4) {
+        data = getMandelboxDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeMbox, zeroGuard);
+      } else if (fractalType == 5) {
+        data = getApollonianDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroGuard);
+      }
     }
 
     if (slicerEnabled > 0.5) {
