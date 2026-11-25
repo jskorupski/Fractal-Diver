@@ -5,6 +5,7 @@
 
 import { memo, useState, useEffect, useRef } from 'react';
 import { FRACTAL_CONFIGS, FRACTAL_NAMES } from '../constants/fractals';
+import type { Df64KernelMode } from '../utils/gpuTier';
 import { STOP_HUD_PROPS } from '../utils/theme';
 import { Icon } from './Icons';
 
@@ -66,6 +67,7 @@ interface DebugPanelProps {
   tileCountRef?: React.MutableRefObject<number>;
   gpuTierId?: string;
   activeDf64?: boolean;
+  df64Kernel?: Df64KernelMode;
   viewportSize?: { width: number; height: number };
   isInteracting?: boolean;
   performanceKnobs: {
@@ -91,6 +93,7 @@ const DebugPanel = memo(function DebugPanel({
   tileCountRef,
   gpuTierId,
   activeDf64 = false,
+  df64Kernel,
   viewportSize,
   isInteracting = false,
   performanceKnobs,
@@ -354,9 +357,24 @@ const DebugPanel = memo(function DebugPanel({
             FPS · {frameMs}ms {spinner}
           </span>
         </div>
-        <span className="px-2 py-0.5 rounded-xs border text-[10px] font-mono font-semibold fd-accent-pill">
-          {regime}
-        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {df64Kernel && (
+            <span
+              data-testid="df64-kernel-badge"
+              title={
+                df64Kernel === 'fma'
+                  ? 'Hardware single-rounded FMA active for DF64 deep zoom'
+                  : 'Portable bitwise-split fallback for DF64 deep zoom'
+              }
+              className="px-2 py-0.5 rounded-xs border text-[10px] font-mono uppercase tracking-wider fd-subtle"
+            >
+              {df64Kernel}
+            </span>
+          )}
+          <span className="px-2 py-0.5 rounded-xs border text-[10px] font-mono font-semibold fd-accent-pill">
+            {regime}
+          </span>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-1.5 mb-3 font-mono text-[11px]">

@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { detectGpuTier, getGpuTierConfig } from './gpuTier';
+import { describe, it, expect, vi } from 'vitest';
+import { canProbeHardwareFma, detectGpuTier, getGpuTierConfig, probeHardwareFma } from './gpuTier';
 
 describe('gpuTier detection', () => {
   it('classifies discrete desktop WebGPU devices as desktop-high without extra requestAdapter calls', () => {
@@ -212,5 +212,101 @@ describe('gpuTier detection', () => {
         delete (navigator as any).maxTouchPoints;
       }
     }
+  });
+
+  describe('probeHardwareFma', () => {
+    function createMockComputeDevice(mode: 'fma' | 'double-round' | 'validation-error' | 'throw') {
+      let written: Float32Array | null = null;
+      const buffers: Array<{ destroy: ReturnType<typeof vi.fn>; unmap: ReturnType<typeof vi.fn> }> = [];
+      let submitCount = 0;
+
+      const device = {
+        pushErrorScope: vi.fn(),
+        popErrorScope: vi.fn().mockResolvedValue(mode === 'validation-error' ? { message: 'bad shader' } : null),
+        createShaderModule: vi.fn(() => ({})),
+        createComputePipeline: vi.fn(() => {
+          if (mode === 'throw') throw new Error('compute unsupported');
+          return { getBindGroupLayout: vi.fn(() => ({})) };
+        }),
+        createBuffer: vi.fn((desc: { size: number; usage: number }) => {
+          const buf = {
+            size: desc.size,
+            usage: desc.usage,
+            destroy: vi.fn(),
+            unmap: vi.fn(),
+            mapAsync: vi.fn().mockResolvedValue(undefined),
+            getMappedRange: vi.fn(() => {
+              const out = new Float32Array(4);
+              if (written && mode === 'fma') {
+                for (let i = 0; i < 4; i++) {
+                  const a = written[i];
+                  const b = written[4 + i];
+                  const p = Math.fround(a * b);
+                  out[i] = Math.fround(a * b - p);
+                }
+              }
+              return out.buffer;
+            }),
+          };
+          buffers.push(buf);
+          return buf;
+        }),
+        createBindGroup: vi.fn(() => ({})),
+        createCommandEncoder: vi.fn(() => ({
+          beginComputePass: vi.fn(() => ({
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            dispatchWorkgroups: vi.fn(),
+            end: vi.fn(),
+          })),
+          copyBufferToBuffer: vi.fn(),
+          finish: vi.fn(() => ({})),
+        })),
+        queue: {
+          writeBuffer: vi.fn((_buf: unknown, _off: number, data: Float32Array) => {
+            written = new Float32Array(data);
+          }),
+          submit: vi.fn(() => {
+            submitCount += 1;
+          }),
+        },
+      };
+
+      return { device, buffers, getSubmitCount: () => submitCount };
+    }
+
+    it('returns true and caches per device when GPU preserves exact single-rounded fma residuals', async () => {
+      const { device, buffers, getSubmitCount } = createMockComputeDevice('fma');
+      expect(canProbeHardwareFma(device)).toBe(true);
+
+      const first = await probeHardwareFma(device);
+      const second = await probeHardwareFma(device);
+      expect(first).toBe(true);
+      expect(second).toBe(true);
+      expect(getSubmitCount()).toBe(1);
+      expect(buffers.length).toBe(3);
+      for (const b of buffers) {
+        expect(b.destroy).toHaveBeenCalledTimes(1);
+      }
+      expect(buffers[2].unmap).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns false when GPU double-rounds fma to zero, reports a validation error, throws, or lacks compute APIs', async () => {
+      const dr = createMockComputeDevice('double-round');
+      expect(await probeHardwareFma(dr.device)).toBe(false);
+      for (const b of dr.buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
+
+      const ve = createMockComputeDevice('validation-error');
+      expect(await probeHardwareFma(ve.device)).toBe(false);
+      for (const b of ve.buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
+
+      const th = createMockComputeDevice('throw');
+      expect(await probeHardwareFma(th.device)).toBe(false);
+      expect(th.device.popErrorScope).toHaveBeenCalledTimes(1);
+
+      expect(canProbeHardwareFma(null)).toBe(false);
+      expect(canProbeHardwareFma({ lost: new Promise(() => {}) })).toBe(false);
+      expect(await probeHardwareFma({ lost: new Promise(() => {}) })).toBe(false);
+    });
   });
 });

@@ -197,4 +197,16 @@ describe('DebugPanel', () => {
     );
     expect((document.getElementById('dbg-set-steps') as HTMLInputElement).value).toBe('240');
   });
+
+  it('displays the DF64 FMA/SPLIT kernel badge alongside the unchanged precision regime pill', () => {
+    const { rerender, container } = render(
+      <DebugPanel {...baseProps} activeDf64={true} df64Kernel="fma" />,
+    );
+    expect(container.querySelector('.fd-accent-pill')?.textContent?.trim()).toBe('DF64');
+    expect(screen.getByTestId('df64-kernel-badge').textContent?.trim()).toBe('fma');
+
+    rerender(<DebugPanel {...baseProps} activeDf64={true} fractalType={1} df64Kernel="split" />);
+    expect(container.querySelector('.fd-accent-pill')?.textContent?.trim()).toBe('TF72');
+    expect(screen.getByTestId('df64-kernel-badge').textContent?.trim()).toBe('split');
+  });
 });

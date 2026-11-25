@@ -10,20 +10,19 @@ import {
   RenderTarget,
 } from 'three/webgpu';
 import {
-  uniform,
-  uv,
-  int,
-  float,
-  vec4,
   ivec2,
   screenCoordinate,
   textureLoad,
-  select,
-  equal,
-  mix,
-  max,
 } from 'three/tsl';
-import { renderFractalDf64, renderFractalF32 } from '../shaders/fractalEngine';
+import { getRenderFractalDf64, renderFractalF32 } from '../shaders/fractalEngine';
+import {
+  createAccumMaterial,
+  createAccumRtOptions,
+  createBlitMaterial,
+  createFractalUniforms,
+  createPlaceholderTex,
+  halton,
+} from './fractalPipeline';
 import {
   MAX_FOCUS_DIST,
   MIN_FOCUS_DIST,
@@ -32,6 +31,7 @@ import {
   legacyToCamera,
   splitVec3To3Limbs,
 } from './cpuFractalDE';
+import { canProbeHardwareFma, probeHardwareFma } from './gpuTier';
 
 export interface WallpaperScreenshotProps {
   fractalType: number;
@@ -63,22 +63,6 @@ const TARGET_TILE_PIXELS = 400_000;
 const TARGET_DF64_TILE_PIXELS = 80_000;
 const WALLPAPER_SAMPLES = 4;
 const STRIP_SYNC_INTERVAL = 5;
-
-function halton(index: number, base: number): number {
-  let f = 1;
-  let r = 0;
-  let i = index;
-  while (i > 0) {
-    f = f / base;
-    r = r + f * (i % base);
-    i = Math.floor(i / base);
-  }
-  return r;
-}
-
-function intUniform(value: number) {
-  return uniform(value, 'int' as any) as any;
-}
 
 function positiveFinite(val: unknown, fallback: number): number {
   return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : fallback;
@@ -210,126 +194,54 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     const limbs = splitVec3To3Limbs(cam.position);
     const precisionMode = computePrecisionMode(cam.position, zoomVal, 0);
 
-    placeholderTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
-    placeholderTex.minFilter = THREE.NearestFilter;
-    placeholderTex.magFilter = THREE.NearestFilter;
-    placeholderTex.colorSpace = THREE.LinearSRGBColorSpace;
-    placeholderTex.needsUpdate = true;
+    placeholderTex = createPlaceholderTex();
 
-    const uniforms = {
-      uniformResolution: uniform(new THREE.Vector2(renderWidth, renderHeight)),
-      uniformType: intUniform(Math.floor(props.fractalType)),
-      uniformOriginHi: uniform(new THREE.Vector3(...limbs.hi)),
-      uniformOriginLo: uniform(new THREE.Vector3(...limbs.lo)),
-      uniformOriginSub: uniform(new THREE.Vector3(...limbs.sub)),
-      uniformWorldScale: uniform(cam.focusDist / 5.0),
-      uniformLog2Zoom: uniform(Math.log2(zoomVal)),
-      uniformRotation: uniform(
-        new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(cam.rotation)),
-      ),
-      uniformZeroGuard: uniform(0.0),
-      uniformPrecisionMode: intUniform(precisionMode),
-      uniformJitter: uniform(new THREE.Vector2(0, 0)),
-      uniformSampleIndex: intUniform(0),
-      uniformInteracting: uniform(0.0),
-      uniformInteractionType: intUniform(0),
-      uniformAdaptiveIterations: uniform(props.adaptiveSettledIterations),
-      uniformAdaptiveSettledIterations: uniform(props.adaptiveSettledIterations),
-      uniformSettleTime: uniform(1.0),
-      uniformInteractiveSteps: uniform(props.interactiveSteps),
-      uniformSettledSteps: uniform(props.settledSteps),
-      uniformInteractiveEpsilon: uniform(props.interactiveEpsilon),
-      uniformSettledEpsilon: uniform(props.settledEpsilon),
-      uniformSlicerEnabled: uniform(props.slicerEnabled ? 1.0 : 0.0),
-      uniformSlicerOffset: uniform(props.slicerOffset),
-      uniformSlicerAxis: intUniform(Math.floor(props.slicerAxis)),
-      uniformParameters: uniform(
-        new THREE.Vector4(
-          typeof props.focalLength === 'number' && Number.isFinite(props.focalLength) && props.focalLength > 0.1
-            ? props.focalLength
-            : props.parameters.qualityOffset,
-          props.parameters.param1,
-          props.parameters.param2,
-          props.parameters.param3,
-        ),
-      ),
-      uniformBaseColor: uniform(new THREE.Color(props.parameters.baseColor || '#ffffff')),
-      uniformAccentColor: uniform(new THREE.Color(props.parameters.accentColor || '#ffffff')),
-    };
+    const uniforms = createFractalUniforms({
+      width: renderWidth,
+      height: renderHeight,
+      fractalType: props.fractalType,
+      hi: limbs.hi,
+      lo: limbs.lo,
+      sub: limbs.sub,
+      worldScale: cam.focusDist / 5.0,
+      log2Zoom: Math.log2(zoomVal),
+      rotation: cam.rotation,
+      precisionMode,
+      interacting: 0.0,
+      interactionType: 0,
+      adaptiveIterations: props.adaptiveSettledIterations,
+      adaptiveSettledIterations: props.adaptiveSettledIterations,
+      settleTime: 1.0,
+      interactiveSteps: props.interactiveSteps,
+      settledSteps: props.settledSteps,
+      interactiveEpsilon: props.interactiveEpsilon,
+      settledEpsilon: props.settledEpsilon,
+      slicerEnabled: props.slicerEnabled,
+      slicerOffset: props.slicerOffset,
+      slicerAxis: props.slicerAxis,
+      param0:
+        typeof props.focalLength === 'number' && Number.isFinite(props.focalLength) && props.focalLength > 0.1
+          ? props.focalLength
+          : props.parameters.qualityOffset,
+      param1: props.parameters.param1,
+      param2: props.parameters.param2,
+      param3: props.parameters.param3,
+      baseColor: props.parameters.baseColor,
+      accentColor: props.parameters.accentColor,
+    });
 
     historyTexNode = textureLoad(placeholderTex, (ivec2 as (n: unknown) => any)(screenCoordinate));
     blitTexNode = textureLoad(placeholderTex, (ivec2 as (n: unknown) => any)(screenCoordinate));
 
-    const shaderFn = precisionMode === 1 ? renderFractalDf64 : renderFractalF32;
-    const rawSample = shaderFn({
-      vUv: uv(),
-      uniformResolution: uniforms.uniformResolution,
-      uniformType: int(uniforms.uniformType),
-      uniformOriginHi: uniforms.uniformOriginHi,
-      uniformOriginLo: uniforms.uniformOriginLo,
-      uniformOriginSub: uniforms.uniformOriginSub,
-      uniformWorldScale: uniforms.uniformWorldScale,
-      uniformLog2Zoom: uniforms.uniformLog2Zoom,
-      uniformRotation: uniforms.uniformRotation,
-      uniformZeroGuard: uniforms.uniformZeroGuard,
-      uniformPrecisionMode: int(uniforms.uniformPrecisionMode),
-      uniformJitter: uniforms.uniformJitter,
-      uniformSampleIndex: int(uniforms.uniformSampleIndex),
-      uniformInteracting: uniforms.uniformInteracting,
-      uniformInteractionType: int(uniforms.uniformInteractionType),
-      uniformAdaptiveIterations: uniforms.uniformAdaptiveIterations,
-      uniformAdaptiveSettledIterations: uniforms.uniformAdaptiveSettledIterations,
-      uniformSettleTime: uniforms.uniformSettleTime,
-      uniformInteractiveSteps: uniforms.uniformInteractiveSteps,
-      uniformSettledSteps: uniforms.uniformSettledSteps,
-      uniformInteractiveEpsilon: uniforms.uniformInteractiveEpsilon,
-      uniformSettledEpsilon: uniforms.uniformSettledEpsilon,
-      uniformSlicerEnabled: uniforms.uniformSlicerEnabled,
-      uniformSlicerOffset: uniforms.uniformSlicerOffset,
-      uniformSlicerAxis: int(uniforms.uniformSlicerAxis),
-      uniformParameters: uniforms.uniformParameters,
-      uniformBaseColor: uniforms.uniformBaseColor,
-      uniformAccentColor: uniforms.uniformAccentColor,
-    }) as any;
+    const useFma =
+      precisionMode === 1 && canProbeHardwareFma(device) ? await probeHardwareFma(device) : false;
+    checkDeviceLost();
+    const shaderFn = precisionMode === 1 ? getRenderFractalDf64(useFma) : renderFractalF32;
 
-    const sampleColor = rawSample;
-    const isFirstSample = equal(uniforms.uniformSampleIndex, int(0));
-    const prevColor = select(
-      isFirstSample,
-      vec4(0.0, 0.0, 0.0, 0.0),
-      historyTexNode as any,
-    );
-    const sampleWeight = select(
-      isFirstSample,
-      float(1.0),
-      float(1.0).div(max(float(1.0), float(uniforms.uniformSampleIndex).add(1.0))),
-    );
+    accumMat = createAccumMaterial(shaderFn, uniforms, historyTexNode);
+    blitMat = createBlitMaterial(blitTexNode);
 
-    accumMat = new MeshBasicNodeMaterial();
-    accumMat.colorNode = mix(prevColor, sampleColor, sampleWeight) as any;
-    accumMat.blending = THREE.NoBlending;
-    accumMat.depthTest = false;
-    accumMat.depthWrite = false;
-
-    blitMat = new MeshBasicNodeMaterial();
-    blitMat.colorNode = blitTexNode as any;
-    blitMat.blending = THREE.NoBlending;
-    blitMat.depthTest = false;
-    blitMat.depthWrite = false;
-
-    const rtOptions = {
-      type: THREE.HalfFloatType,
-      format: THREE.RGBAFormat,
-      colorSpace: THREE.LinearSRGBColorSpace,
-      depthBuffer: false,
-      stencilBuffer: false,
-      generateMipmaps: false,
-      samples: 0,
-      minFilter: THREE.NearestFilter,
-      magFilter: THREE.NearestFilter,
-      wrapS: THREE.ClampToEdgeWrapping,
-      wrapT: THREE.ClampToEdgeWrapping,
-    };
+    const rtOptions = createAccumRtOptions(false);
     rts = [
       new RenderTarget(renderWidth, renderHeight, rtOptions),
       new RenderTarget(renderWidth, renderHeight, rtOptions),

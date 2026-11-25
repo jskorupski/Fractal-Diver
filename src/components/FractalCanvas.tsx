@@ -12,21 +12,21 @@ import {
   RenderTarget,
 } from 'three/webgpu';
 import {
-  uniform,
-  uv,
-  int,
-  float,
-  vec4,
   ivec2,
   screenCoordinate,
   textureLoad,
-  select,
-  equal,
-  mix,
-  max,
 } from 'three/tsl';
 
-import { renderFractalDf64, renderFractalF32 } from '../shaders/fractalEngine';
+import { getRenderFractalDf64, renderFractalF32 } from '../shaders/fractalEngine';
+import {
+  buildFractalColorNode,
+  createAccumMaterial,
+  createAccumRtOptions,
+  createBlitMaterial,
+  createFractalUniforms,
+  createPlaceholderTex,
+  halton,
+} from '../utils/fractalPipeline';
 import {
   INTERACTIVE_PIXEL_BUDGET,
   SETTLED_PIXEL_BUDGET,
@@ -47,8 +47,11 @@ import {
   splitVec3To3Limbs,
 } from '../utils/cpuFractalDE';
 import {
+  canProbeHardwareFma,
   detectGpuTier,
   getGpuTierConfig,
+  probeHardwareFma,
+  type Df64KernelMode,
   type GpuTierConfig,
 } from '../utils/gpuTier';
 import {
@@ -101,6 +104,7 @@ interface FractalCanvasProps {
   onDprChange?: (dpr: number) => void;
   onTierDetected?: (tier: GpuTierConfig) => void;
   onPrecisionModeChange?: (isDf64: boolean) => void;
+  onDf64KernelChange?: (kernel: Df64KernelMode) => void;
   onAccumulationInvalidated?: () => void;
   isSettledQualityLocked?: boolean;
   onFrameTime?: (delta: number, isMoving: boolean, meta?: FrameTimeSliceMeta) => void;
@@ -223,22 +227,6 @@ function resolveTargetCamera(
   return legacyCam;
 }
 
-function halton(index: number, base: number): number {
-  let f = 1;
-  let r = 0;
-  let i = index;
-  while (i > 0) {
-    f = f / base;
-    r = r + f * (i % base);
-    i = Math.floor(i / base);
-  }
-  return r;
-}
-
-function intUniform(value: number) {
-  return uniform(value, 'int' as any) as any;
-}
-
 /**
  * FractalCanvas Component.
  * Manages the Three.js `WebGPURenderer` fullscreen quad scene (`OrthographicCamera` + `PlaneGeometry(2, 2)`)
@@ -296,6 +284,8 @@ export default function FractalCanvas(props: FractalCanvasProps) {
   onTierDetectedRef.current = props.onTierDetected;
   const onPrecisionModeChangeRef = useRef(props.onPrecisionModeChange);
   onPrecisionModeChangeRef.current = props.onPrecisionModeChange;
+  const onDf64KernelChangeRef = useRef(props.onDf64KernelChange);
+  onDf64KernelChangeRef.current = props.onDf64KernelChange;
   const onAccumulationInvalidatedRef = useRef(props.onAccumulationInvalidated);
   onAccumulationInvalidatedRef.current = props.onAccumulationInvalidated;
 
@@ -363,14 +353,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
   const lastFrameTimeRef = useRef<number | null>(null);
   const initChainRef = useRef<Promise<void> | null>(null);
 
-  const placeholderTex = useMemo(() => {
-    const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
-    tex.minFilter = THREE.NearestFilter;
-    tex.magFilter = THREE.NearestFilter;
-    tex.colorSpace = THREE.LinearSRGBColorSpace;
-    tex.needsUpdate = true;
-    return tex;
-  }, []);
+  const placeholderTex = useMemo(createPlaceholderTex, []);
 
   const historyTexNode = useMemo(
     () => textureLoad(placeholderTex, (ivec2 as (n: unknown) => any)(screenCoordinate)),
@@ -387,121 +370,58 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     const initZoom = 5.0 / initFocus;
     const initW = (typeof window !== 'undefined' ? window.innerWidth : 1) || 1;
     const initH = (typeof window !== 'undefined' ? window.innerHeight : 1) || 1;
+    const p = propsRef.current;
 
-    return {
-      uniformResolution: uniform(new THREE.Vector2(initW, initH)),
-      uniformType: intUniform(Math.floor(propsRef.current.fractalType)),
-      uniformOriginHi: uniform(new THREE.Vector3(...initLimbs.hi)),
-      uniformOriginLo: uniform(new THREE.Vector3(...initLimbs.lo)),
-      uniformOriginSub: uniform(new THREE.Vector3(...initLimbs.sub)),
-      uniformWorldScale: uniform(initFocus / 5.0),
-      uniformLog2Zoom: uniform(Math.log2(initZoom)),
-      uniformRotation: uniform(
-        new THREE.Matrix3().setFromMatrix4(
-          new THREE.Matrix4().makeRotationFromQuaternion(smoothedRotation.current),
-        ),
-      ),
-      uniformZeroGuard: uniform(0.0),
-      uniformPrecisionMode: intUniform(precisionModeRef.current),
-      uniformJitter: uniform(new THREE.Vector2(0, 0)),
-      uniformSampleIndex: intUniform(0),
-      uniformInteracting: uniform(propsRef.current.isInteracting ? 1.0 : 0.0),
-      uniformInteractionType: intUniform(Math.floor(propsRef.current.interactionType)),
-      uniformAdaptiveIterations: uniform(propsRef.current.adaptiveIterations),
-      uniformAdaptiveSettledIterations: uniform(propsRef.current.adaptiveSettledIterations),
-      uniformSettleTime: uniform(propsRef.current.settleTimeRef.current),
-      uniformInteractiveSteps: uniform(propsRef.current.interactiveSteps),
-      uniformSettledSteps: uniform(propsRef.current.settledSteps),
-      uniformInteractiveEpsilon: uniform(propsRef.current.interactiveEpsilon),
-      uniformSettledEpsilon: uniform(propsRef.current.settledEpsilon),
-      uniformSlicerEnabled: uniform(propsRef.current.slicerEnabled ? 1.0 : 0.0),
-      uniformSlicerOffset: uniform(propsRef.current.slicerOffset),
-      uniformSlicerAxis: intUniform(Math.floor(propsRef.current.slicerAxis)),
-      uniformParameters: uniform(
-        new THREE.Vector4(
-          smoothedFocalLength.current,
-          propsRef.current.parameters.param1,
-          propsRef.current.parameters.param2,
-          propsRef.current.parameters.param3,
-        ),
-      ),
-      uniformBaseColor: uniform(new THREE.Color(propsRef.current.parameters.baseColor || '#ffffff')),
-      uniformAccentColor: uniform(
-        new THREE.Color(propsRef.current.parameters.accentColor || '#ffffff'),
-      ),
-    };
+    return createFractalUniforms({
+      width: initW,
+      height: initH,
+      fractalType: p.fractalType,
+      hi: initLimbs.hi,
+      lo: initLimbs.lo,
+      sub: initLimbs.sub,
+      worldScale: initFocus / 5.0,
+      log2Zoom: Math.log2(initZoom),
+      rotation: smoothedRotation.current,
+      precisionMode: precisionModeRef.current,
+      interacting: p.isInteracting ? 1.0 : 0.0,
+      interactionType: p.interactionType,
+      adaptiveIterations: p.adaptiveIterations,
+      adaptiveSettledIterations: p.adaptiveSettledIterations,
+      settleTime: p.settleTimeRef.current,
+      interactiveSteps: p.interactiveSteps,
+      settledSteps: p.settledSteps,
+      interactiveEpsilon: p.interactiveEpsilon,
+      settledEpsilon: p.settledEpsilon,
+      slicerEnabled: p.slicerEnabled,
+      slicerOffset: p.slicerOffset,
+      slicerAxis: p.slicerAxis,
+      param0: smoothedFocalLength.current,
+      param1: p.parameters.param1,
+      param2: p.parameters.param2,
+      param3: p.parameters.param3,
+      baseColor: p.parameters.baseColor,
+      accentColor: p.parameters.accentColor,
+    });
   }, [initialCamera]);
 
   const materials = useMemo(() => {
-    const buildFractalColorNode = (shaderFn: typeof renderFractalDf64) =>
-      shaderFn({
-        vUv: uv(),
-        uniformResolution: uniforms.uniformResolution,
-        uniformType: int(uniforms.uniformType),
-        uniformOriginHi: uniforms.uniformOriginHi,
-        uniformOriginLo: uniforms.uniformOriginLo,
-        uniformOriginSub: uniforms.uniformOriginSub,
-        uniformWorldScale: uniforms.uniformWorldScale,
-        uniformLog2Zoom: uniforms.uniformLog2Zoom,
-        uniformRotation: uniforms.uniformRotation,
-        uniformZeroGuard: uniforms.uniformZeroGuard,
-        uniformPrecisionMode: int(uniforms.uniformPrecisionMode),
-        uniformJitter: uniforms.uniformJitter,
-        uniformSampleIndex: int(uniforms.uniformSampleIndex),
-        uniformInteracting: uniforms.uniformInteracting,
-        uniformInteractionType: int(uniforms.uniformInteractionType),
-        uniformAdaptiveIterations: uniforms.uniformAdaptiveIterations,
-        uniformAdaptiveSettledIterations: uniforms.uniformAdaptiveSettledIterations,
-        uniformSettleTime: uniforms.uniformSettleTime,
-        uniformInteractiveSteps: uniforms.uniformInteractiveSteps,
-        uniformSettledSteps: uniforms.uniformSettledSteps,
-        uniformInteractiveEpsilon: uniforms.uniformInteractiveEpsilon,
-        uniformSettledEpsilon: uniforms.uniformSettledEpsilon,
-        uniformSlicerEnabled: uniforms.uniformSlicerEnabled,
-        uniformSlicerOffset: uniforms.uniformSlicerOffset,
-        uniformSlicerAxis: int(uniforms.uniformSlicerAxis),
-        uniformParameters: uniforms.uniformParameters,
-        uniformBaseColor: uniforms.uniformBaseColor,
-        uniformAccentColor: uniforms.uniformAccentColor,
-      });
-
-    const createAccumMaterial = (shaderFn: typeof renderFractalDf64) => {
-      const mat = new MeshBasicNodeMaterial();
-      const sampleColor = buildFractalColorNode(shaderFn) as any;
-      const isFirstSample = equal(uniforms.uniformSampleIndex, int(0));
-      const prevColor = select(
-        isFirstSample,
-        vec4(0.0, 0.0, 0.0, 0.0),
-        historyTexNode as any,
-      );
-      const sampleWeight = select(
-        isFirstSample,
-        float(1.0),
-        float(1.0).div(max(float(1.0), float(uniforms.uniformSampleIndex).add(1.0))),
-      );
-      mat.colorNode = mix(prevColor, sampleColor, sampleWeight) as any;
-      mat.blending = THREE.NoBlending;
-      mat.depthTest = false;
-      mat.depthWrite = false;
-      return mat;
+    const createDf64Pair = (useFma: boolean) => {
+      const shaderFn = getRenderFractalDf64(useFma);
+      const interactive = new MeshBasicNodeMaterial();
+      interactive.colorNode = buildFractalColorNode(shaderFn, uniforms) as any;
+      return {
+        interactiveMat: interactive,
+        accumMat: createAccumMaterial(shaderFn, uniforms, historyTexNode),
+      };
     };
 
     const interactiveF32Mat = new MeshBasicNodeMaterial();
-    interactiveF32Mat.colorNode = buildFractalColorNode(renderFractalF32) as any;
+    interactiveF32Mat.colorNode = buildFractalColorNode(renderFractalF32, uniforms) as any;
+    const { interactiveMat, accumMat } = createDf64Pair(false);
+    const accumF32Mat = createAccumMaterial(renderFractalF32, uniforms, historyTexNode);
+    const blitMat = createBlitMaterial(blitTexNode);
 
-    const interactiveMat = new MeshBasicNodeMaterial();
-    interactiveMat.colorNode = buildFractalColorNode(renderFractalDf64) as any;
-
-    const accumF32Mat = createAccumMaterial(renderFractalF32);
-    const accumMat = createAccumMaterial(renderFractalDf64);
-
-    const blitMat = new MeshBasicNodeMaterial();
-    blitMat.colorNode = blitTexNode as any;
-    blitMat.blending = THREE.NoBlending;
-    blitMat.depthTest = false;
-    blitMat.depthWrite = false;
-
-    return { interactiveF32Mat, accumF32Mat, interactiveMat, accumMat, blitMat };
+    return { interactiveF32Mat, accumF32Mat, interactiveMat, accumMat, blitMat, createDf64Pair };
   }, [uniforms, historyTexNode, blitTexNode]);
 
   const interactiveF32MaterialRef = useRef<MeshBasicNodeMaterial>(materials.interactiveF32Mat);
@@ -509,6 +429,13 @@ export default function FractalCanvas(props: FractalCanvasProps) {
   const materialRef = useRef<MeshBasicNodeMaterial>(materials.interactiveMat);
   const accumMaterialRef = useRef<MeshBasicNodeMaterial>(materials.accumMat);
   const blitMaterialRef = useRef<MeshBasicNodeMaterial>(materials.blitMat);
+  const materialsRef = useRef(materials);
+  materialsRef.current = materials;
+  const hasFmaRef = useRef<boolean>(false);
+  const fmaMaterialsRef = useRef<{
+    interactiveMat: MeshBasicNodeMaterial;
+    accumMat: MeshBasicNodeMaterial;
+  } | null>(null);
   const prevMaterialsRef = useRef(materials);
 
   const armDprSettleTimer = useCallback(() => {
@@ -1496,18 +1423,26 @@ export default function FractalCanvas(props: FractalCanvasProps) {
 
   // Swap shader materials cleanly on Vite HMR edits without disposing across device.lost retries
   useEffect(() => {
+    const prev = prevMaterialsRef.current;
     interactiveF32MaterialRef.current = materials.interactiveF32Mat;
     accumF32MaterialRef.current = materials.accumF32Mat;
-    materialRef.current = materials.interactiveMat;
-    accumMaterialRef.current = materials.accumMat;
     blitMaterialRef.current = materials.blitMat;
+
+    if (prev !== materials && fmaMaterialsRef.current) {
+      fmaMaterialsRef.current.interactiveMat.dispose?.();
+      fmaMaterialsRef.current.accumMat.dispose?.();
+      fmaMaterialsRef.current = hasFmaRef.current ? materials.createDf64Pair(true) : null;
+    }
+
+    const activeDf64Pair = hasFmaRef.current && fmaMaterialsRef.current ? fmaMaterialsRef.current : materials;
+    materialRef.current = activeDf64Pair.interactiveMat;
+    accumMaterialRef.current = activeDf64Pair.accumMat;
 
     if (meshRef.current) {
       meshRef.current.material =
-        precisionModeRef.current === 1 ? materials.interactiveMat : materials.interactiveF32Mat;
+        precisionModeRef.current === 1 ? materialRef.current : materials.interactiveF32Mat;
     }
 
-    const prev = prevMaterialsRef.current;
     if (prev !== materials) {
       prev.interactiveF32Mat.dispose?.();
       prev.accumF32Mat.dispose?.();
@@ -1527,11 +1462,17 @@ export default function FractalCanvas(props: FractalCanvasProps) {
   // Dispose materials and placeholder texture first on component unmount (before renderer.dispose)
   useEffect(() => {
     return () => {
-      interactiveF32MaterialRef.current.dispose?.();
-      accumF32MaterialRef.current.dispose?.();
-      materialRef.current.dispose?.();
-      accumMaterialRef.current.dispose?.();
-      blitMaterialRef.current.dispose?.();
+      const base = prevMaterialsRef.current;
+      base.interactiveF32Mat.dispose?.();
+      base.accumF32Mat.dispose?.();
+      base.interactiveMat.dispose?.();
+      base.accumMat.dispose?.();
+      base.blitMat.dispose?.();
+      if (fmaMaterialsRef.current) {
+        fmaMaterialsRef.current.interactiveMat.dispose?.();
+        fmaMaterialsRef.current.accumMat.dispose?.();
+        fmaMaterialsRef.current = null;
+      }
       placeholderTex.dispose?.();
     };
   }, [placeholderTex]);
@@ -1687,211 +1628,154 @@ export default function FractalCanvas(props: FractalCanvasProps) {
           tierRef.current = detectedTier;
           onTierDetectedRef.current?.(detectedTier);
 
-          geometry = new THREE.PlaneGeometry(2, 2);
-          const initInteractiveMat =
-            precisionModeRef.current === 1
-              ? materialRef.current
-              : interactiveF32MaterialRef.current;
-          const initAccumMat =
-            precisionModeRef.current === 1
-              ? accumMaterialRef.current
-              : accumF32MaterialRef.current;
-          const mesh = new THREE.Mesh(geometry, initInteractiveMat);
-          const scene = new THREE.Scene();
-          scene.add(mesh);
-          const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -5, 5);
-
-          meshRef.current = mesh;
-          sceneRef.current = scene;
-          cameraRef.current = camera;
-
-          const width = container?.clientWidth || window.innerWidth || canvas.clientWidth || 1;
-          const height = container?.clientHeight || window.innerHeight || canvas.clientHeight || 1;
-          const initDprBudget =
-            precisionModeRef.current === 1
-              ? getDeepZoomDprBudget(detectedTier.id, detectedTier.dprBudget)
-              : detectedTier.dprBudget;
-          const dpr = calculateTargetDpr(
-            width,
-            height,
-            window.devicePixelRatio,
-            isDprSettledRef.current,
-            resolutionScaleRef.current,
-            initDprBudget,
-          );
-          const physW = Math.max(1, Math.floor(width * dpr));
-          const physH = Math.max(1, Math.floor(height * dpr));
-
-          const safeInitW = Math.max(width, Math.ceil(1 / Math.max(0.01, dpr)));
-          const safeInitH = Math.max(height, Math.ceil(1 / Math.max(0.01, dpr)));
-          applyRendererBufferSize(r, safeInitW, safeInitH, dpr);
-          uniforms.uniformResolution.value.set(physW, physH);
-
-          const useFloat32 =
-            detectedTier.useFloat32Accum &&
-            typeof rAny.hasFeature === 'function' &&
-            Boolean(rAny.hasFeature('float32-filterable'));
-          const rtOptions = {
-            type: useFloat32 ? THREE.FloatType : THREE.HalfFloatType,
-            format: THREE.RGBAFormat,
-            colorSpace: THREE.LinearSRGBColorSpace,
-            depthBuffer: false,
-            stencilBuffer: false,
-            generateMipmaps: false,
-            samples: 0,
-            minFilter: THREE.NearestFilter,
-            magFilter: THREE.NearestFilter,
-            wrapS: THREE.ClampToEdgeWrapping,
-            wrapT: THREE.ClampToEdgeWrapping,
-          };
-          const rt0 = new RenderTarget(physW, physH, rtOptions);
-          const rt1 = new RenderTarget(physW, physH, rtOptions);
-          rAny.initRenderTarget?.(rt0);
-          rAny.initRenderTarget?.(rt1);
-          localAccumRT = [rt0, rt1];
-          accumRTRef.current = localAccumRT;
-          accumRtSizeRef.current = { physW, physH };
-          pingPongRef.current = 0;
-          lastCompletedTargetRef.current = 0;
-          sampleIndexRef.current = 0;
-          tileIndexRef.current = 0;
-          activeTileCountRef.current = 1;
-          accumValidRef.current = false;
-          screenDirtyRef.current = true;
-          historyTexNode.value = rt1.texture;
-          blitTexNode.value = rt0.texture;
-
-          lastConfiguredRef.current = { width, height, dpr, physW, physH };
-          appliedCanvasRef.current = { width: safeInitW, height: safeInitH, dpr };
-          pendingCanvasResizeRef.current = null;
-          sizeRef.current = { physW, physH };
-          onDprChangeRef.current?.(dpr);
-
           const sessionActive = () =>
             active && !deviceLost && rendererSessionRef.current === sessionToken;
-          const getScreenTarget = () => {
-            r.setRenderTarget?.(null);
-            return r.toneMapping !== THREE.NoToneMapping ||
-              r.outputColorSpace !== THREE.LinearSRGBColorSpace
-              ? (rAny._getFrameBufferTarget?.() ?? null)
-              : null;
-          };
 
-          const warmAltPipelines = () => {
-            if (
-              hasWarmedAltRef.current ||
-              !sessionActive() ||
-              typeof rAny.compileAsync !== 'function' ||
-              !geometry
-            ) {
-              return;
+          const setupPipelineAndCompile = (hasFma: boolean) => {
+            if (!sessionActive()) return;
+            hasFmaRef.current = hasFma;
+            onDf64KernelChangeRef.current?.(hasFma ? 'fma' : 'split');
+            if (hasFma) {
+              if (!fmaMaterialsRef.current) {
+                fmaMaterialsRef.current = materialsRef.current.createDf64Pair(true);
+              }
+              materialRef.current = fmaMaterialsRef.current.interactiveMat;
+              accumMaterialRef.current = fmaMaterialsRef.current.accumMat;
+            } else {
+              materialRef.current = materialsRef.current.interactiveMat;
+              accumMaterialRef.current = materialsRef.current.accumMat;
             }
-            hasWarmedAltRef.current = true;
-            const altMode: 0 | 1 = initInteractiveMat === materialRef.current ? 0 : 1;
-            const altInteractiveMat =
-              altMode === 0
-                ? interactiveF32MaterialRef.current
-                : materialRef.current;
-            const altAccumMat =
-              altMode === 0
-                ? accumF32MaterialRef.current
-                : accumMaterialRef.current;
-            const markAltInteractiveReady = () => {
-              if (altMode === 1) df64InteractiveReadyRef.current = true;
-              else f32InteractiveReadyRef.current = true;
+
+            geometry = new THREE.PlaneGeometry(2, 2);
+            const initInteractiveMat =
+              precisionModeRef.current === 1
+                ? materialRef.current
+                : interactiveF32MaterialRef.current;
+            const initAccumMat =
+              precisionModeRef.current === 1
+                ? accumMaterialRef.current
+                : accumF32MaterialRef.current;
+            const mesh = new THREE.Mesh(geometry, initInteractiveMat);
+            const scene = new THREE.Scene();
+            scene.add(mesh);
+            const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -5, 5);
+
+            meshRef.current = mesh;
+            sceneRef.current = scene;
+            cameraRef.current = camera;
+
+            const width = container?.clientWidth || window.innerWidth || canvas.clientWidth || 1;
+            const height = container?.clientHeight || window.innerHeight || canvas.clientHeight || 1;
+            const initDprBudget =
+              precisionModeRef.current === 1
+                ? getDeepZoomDprBudget(detectedTier.id, detectedTier.dprBudget)
+                : detectedTier.dprBudget;
+            const dpr = calculateTargetDpr(
+              width,
+              height,
+              window.devicePixelRatio,
+              isDprSettledRef.current,
+              resolutionScaleRef.current,
+              initDprBudget,
+            );
+            const physW = Math.max(1, Math.floor(width * dpr));
+            const physH = Math.max(1, Math.floor(height * dpr));
+
+            const safeInitW = Math.max(width, Math.ceil(1 / Math.max(0.01, dpr)));
+            const safeInitH = Math.max(height, Math.ceil(1 / Math.max(0.01, dpr)));
+            applyRendererBufferSize(r, safeInitW, safeInitH, dpr);
+            uniforms.uniformResolution.value.set(physW, physH);
+
+            const useFloat32 =
+              detectedTier.useFloat32Accum &&
+              typeof rAny.hasFeature === 'function' &&
+              Boolean(rAny.hasFeature('float32-filterable'));
+            const rtOptions = createAccumRtOptions(useFloat32);
+            const rt0 = new RenderTarget(physW, physH, rtOptions);
+            const rt1 = new RenderTarget(physW, physH, rtOptions);
+            rAny.initRenderTarget?.(rt0);
+            rAny.initRenderTarget?.(rt1);
+            localAccumRT = [rt0, rt1];
+            accumRTRef.current = localAccumRT;
+            accumRtSizeRef.current = { physW, physH };
+            pingPongRef.current = 0;
+            lastCompletedTargetRef.current = 0;
+            sampleIndexRef.current = 0;
+            tileIndexRef.current = 0;
+            activeTileCountRef.current = 1;
+            accumValidRef.current = false;
+            screenDirtyRef.current = true;
+            historyTexNode.value = rt1.texture;
+            blitTexNode.value = rt0.texture;
+
+            lastConfiguredRef.current = { width, height, dpr, physW, physH };
+            appliedCanvasRef.current = { width: safeInitW, height: safeInitH, dpr };
+            pendingCanvasResizeRef.current = null;
+            sizeRef.current = { physW, physH };
+            onDprChangeRef.current?.(dpr);
+
+            const getScreenTarget = () => {
+              r.setRenderTarget?.(null);
+              return r.toneMapping !== THREE.NoToneMapping ||
+                r.outputColorSpace !== THREE.LinearSRGBColorSpace
+                ? (rAny._getFrameBufferTarget?.() ?? null)
+                : null;
             };
-            const markAltAccumReady = () => {
-              if (altMode === 1) df64AccumReadyRef.current = true;
-              else f32AccumReadyRef.current = true;
-            };
-            const warmMesh = new THREE.Mesh(geometry, altInteractiveMat);
-            const warmScene = new THREE.Scene();
-            warmScene.add(warmMesh);
-            let warmRT: RenderTarget | null = null;
 
-            (async () => {
-              try {
-                if (!sessionActive()) return;
-                const savedDepth = rAny.depth;
-                const savedTone = r.toneMapping;
-                const savedColorSpace = r.outputColorSpace;
+            const warmAltPipelines = () => {
+              if (
+                hasWarmedAltRef.current ||
+                !sessionActive() ||
+                typeof rAny.compileAsync !== 'function' ||
+                !geometry
+              ) {
+                return;
+              }
+              hasWarmedAltRef.current = true;
+              const altMode: 0 | 1 = initInteractiveMat === materialRef.current ? 0 : 1;
+              const altInteractiveMat =
+                altMode === 0
+                  ? interactiveF32MaterialRef.current
+                  : materialRef.current;
+              const altAccumMat =
+                altMode === 0
+                  ? accumF32MaterialRef.current
+                  : accumMaterialRef.current;
+              const markAltInteractiveReady = () => {
+                if (altMode === 1) df64InteractiveReadyRef.current = true;
+                else f32InteractiveReadyRef.current = true;
+              };
+              const markAltAccumReady = () => {
+                if (altMode === 1) df64AccumReadyRef.current = true;
+                else f32AccumReadyRef.current = true;
+              };
+              const warmMesh = new THREE.Mesh(geometry, altInteractiveMat);
+              const warmScene = new THREE.Scene();
+              warmScene.add(warmMesh);
+              let warmRT: RenderTarget | null = null;
 
-                let pInteractive: Promise<unknown> | undefined;
+              (async () => {
                 try {
-                  r.setRenderTarget?.(getScreenTarget());
-                  pInteractive = rAny.compileAsync(warmScene, camera);
-                } finally {
-                  if (sessionActive()) {
-                    if (savedDepth !== undefined) rAny.depth = savedDepth;
-                    r.toneMapping = savedTone;
-                    r.outputColorSpace = savedColorSpace;
-                    r.setRenderTarget?.(null);
-                  }
-                }
-                await pInteractive;
-                if (!sessionActive()) return;
-                markAltInteractiveReady();
-                if (
-                  isReadyRef.current &&
-                  propsRef.current.isVisible &&
-                  (precisionModeRef.current === altMode ||
-                    (altMode === 0 && propsRef.current.forceInteractiveF32))
-                ) {
-                  scheduleFrame();
-                }
+                  if (!sessionActive()) return;
+                  const savedDepth = rAny.depth;
+                  const savedTone = r.toneMapping;
+                  const savedColorSpace = r.outputColorSpace;
 
-                warmMesh.material = altAccumMat;
-                warmRT = new RenderTarget(1, 1, rtOptions);
-                rAny.initRenderTarget?.(warmRT);
-                let pAccum: Promise<unknown> | undefined;
-                const curDepth = rAny.depth;
-                const curTone = r.toneMapping;
-                const curColorSpace = r.outputColorSpace;
-                try {
-                  rAny.depth = false;
-                  r.toneMapping = THREE.NoToneMapping;
-                  r.outputColorSpace = THREE.LinearSRGBColorSpace;
-                  r.setRenderTarget?.(warmRT);
-                  pAccum = rAny.compileAsync(warmScene, camera);
-                } finally {
-                  if (sessionActive()) {
-                    if (curDepth !== undefined) rAny.depth = curDepth;
-                    r.toneMapping = curTone;
-                    r.outputColorSpace = curColorSpace;
-                    r.setRenderTarget?.(null);
+                  let pInteractive: Promise<unknown> | undefined;
+                  try {
+                    r.setRenderTarget?.(getScreenTarget());
+                    pInteractive = rAny.compileAsync(warmScene, camera);
+                  } finally {
+                    if (sessionActive()) {
+                      if (savedDepth !== undefined) rAny.depth = savedDepth;
+                      r.toneMapping = savedTone;
+                      r.outputColorSpace = savedColorSpace;
+                      r.setRenderTarget?.(null);
+                    }
                   }
-                }
-                await pAccum;
-                if (!sessionActive()) return;
-                markAltAccumReady();
-                if (isReadyRef.current && precisionModeRef.current === altMode) {
-                  lastAccumSignatureRef.current = '';
-                  sampleIndexRef.current = 0;
-                  tileIndexRef.current = 0;
-                  accumValidRef.current = false;
-                  accumEpochRef.current += 1;
-                  if (
-                    propsRef.current.isInteracting ||
-                    !isDprSettledRef.current ||
-                    !hasPresentedFrameRef.current
-                  ) {
-                    screenDirtyRef.current = true;
-                  }
-                  if (propsRef.current.isSettledQualityLocked) {
-                    onAccumulationInvalidatedRef.current?.();
-                  }
-                  if (propsRef.current.isVisible) {
-                    scheduleFrame();
-                  }
-                }
-              } catch {
-                // Non-fatal pre-warm fallback: alternate precision pipeline compiles on demand
-                if (sessionActive()) {
+                  await pInteractive;
+                  if (!sessionActive()) return;
                   markAltInteractiveReady();
-                  markAltAccumReady();
-                  if (isReadyRef.current && precisionModeRef.current === altMode) {
-                    screenDirtyRef.current = true;
-                  }
                   if (
                     isReadyRef.current &&
                     propsRef.current.isVisible &&
@@ -1900,83 +1784,151 @@ export default function FractalCanvas(props: FractalCanvasProps) {
                   ) {
                     scheduleFrame();
                   }
+
+                  warmMesh.material = altAccumMat;
+                  warmRT = new RenderTarget(1, 1, rtOptions);
+                  rAny.initRenderTarget?.(warmRT);
+                  let pAccum: Promise<unknown> | undefined;
+                  const curDepth = rAny.depth;
+                  const curTone = r.toneMapping;
+                  const curColorSpace = r.outputColorSpace;
+                  try {
+                    rAny.depth = false;
+                    r.toneMapping = THREE.NoToneMapping;
+                    r.outputColorSpace = THREE.LinearSRGBColorSpace;
+                    r.setRenderTarget?.(warmRT);
+                    pAccum = rAny.compileAsync(warmScene, camera);
+                  } finally {
+                    if (sessionActive()) {
+                      if (curDepth !== undefined) rAny.depth = curDepth;
+                      r.toneMapping = curTone;
+                      r.outputColorSpace = curColorSpace;
+                      r.setRenderTarget?.(null);
+                    }
+                  }
+                  await pAccum;
+                  if (!sessionActive()) return;
+                  markAltAccumReady();
+                  if (isReadyRef.current && precisionModeRef.current === altMode) {
+                    lastAccumSignatureRef.current = '';
+                    sampleIndexRef.current = 0;
+                    tileIndexRef.current = 0;
+                    accumValidRef.current = false;
+                    accumEpochRef.current += 1;
+                    if (
+                      propsRef.current.isInteracting ||
+                      !isDprSettledRef.current ||
+                      !hasPresentedFrameRef.current
+                    ) {
+                      screenDirtyRef.current = true;
+                    }
+                    if (propsRef.current.isSettledQualityLocked) {
+                      onAccumulationInvalidatedRef.current?.();
+                    }
+                    if (propsRef.current.isVisible) {
+                      scheduleFrame();
+                    }
+                  }
+                } catch {
+                  // Non-fatal pre-warm fallback: alternate precision pipeline compiles on demand
+                  if (sessionActive()) {
+                    markAltInteractiveReady();
+                    markAltAccumReady();
+                    if (isReadyRef.current && precisionModeRef.current === altMode) {
+                      screenDirtyRef.current = true;
+                    }
+                    if (
+                      isReadyRef.current &&
+                      propsRef.current.isVisible &&
+                      (precisionModeRef.current === altMode ||
+                        (altMode === 0 && propsRef.current.forceInteractiveF32))
+                    ) {
+                      scheduleFrame();
+                    }
+                  }
+                } finally {
+                  warmScene.remove(warmMesh);
+                  warmRT?.dispose?.();
                 }
-              } finally {
-                warmScene.remove(warmMesh);
-                warmRT?.dispose?.();
+              })();
+            };
+
+            warmAltPipelinesRef.current = warmAltPipelines;
+
+            const markInitInteractiveReady = () => {
+              if (initInteractiveMat === materialRef.current) df64InteractiveReadyRef.current = true;
+              else f32InteractiveReadyRef.current = true;
+            };
+            const markInitAccumReady = () => {
+              if (initAccumMat === accumMaterialRef.current) df64AccumReadyRef.current = true;
+              else f32AccumReadyRef.current = true;
+            };
+
+            const finishReady = () => {
+              if (!sessionActive()) return;
+              if (typeof rAny.compileAsync !== 'function') {
+                f32InteractiveReadyRef.current = true;
+                f32AccumReadyRef.current = true;
+                df64InteractiveReadyRef.current = true;
+                df64AccumReadyRef.current = true;
               }
-            })();
-          };
+              isReadyRef.current = true;
+              lastFrameTimeRef.current = null;
+              setIsReady(true);
+              scheduleFrame();
+            };
 
-          warmAltPipelinesRef.current = warmAltPipelines;
-
-          const markInitInteractiveReady = () => {
-            if (initInteractiveMat === materialRef.current) df64InteractiveReadyRef.current = true;
-            else f32InteractiveReadyRef.current = true;
-          };
-          const markInitAccumReady = () => {
-            if (initAccumMat === accumMaterialRef.current) df64AccumReadyRef.current = true;
-            else f32AccumReadyRef.current = true;
-          };
-
-          const finishReady = () => {
-            if (!sessionActive()) return;
-            if (typeof rAny.compileAsync !== 'function') {
-              f32InteractiveReadyRef.current = true;
-              f32AccumReadyRef.current = true;
-              df64InteractiveReadyRef.current = true;
-              df64AccumReadyRef.current = true;
-            }
-            isReadyRef.current = true;
-            lastFrameTimeRef.current = null;
-            setIsReady(true);
-            scheduleFrame();
-          };
-
-          if (typeof rAny.compileAsync === 'function') {
-            (async () => {
-              const prevDepth = rAny.depth;
-              const prevToneMapping = r.toneMapping;
-              const prevColorSpace = r.outputColorSpace;
-              try {
-                r.setRenderTarget?.(getScreenTarget());
-                mesh.material = initInteractiveMat;
-                await rAny.compileAsync(scene, camera);
-                if (!sessionActive()) return;
-                markInitInteractiveReady();
-                rAny.depth = false;
-                r.toneMapping = THREE.NoToneMapping;
-                r.outputColorSpace = THREE.LinearSRGBColorSpace;
-                r.setRenderTarget?.(rt0);
-                mesh.material = initAccumMat;
-                await rAny.compileAsync(scene, camera);
-                if (!sessionActive()) return;
-                markInitAccumReady();
-                if (prevDepth !== undefined) rAny.depth = prevDepth;
-                r.toneMapping = prevToneMapping;
-                r.outputColorSpace = prevColorSpace;
-                r.setRenderTarget?.(getScreenTarget());
-                mesh.material = blitMaterialRef.current;
-                await rAny.compileAsync(scene, camera);
-              } catch {
-                // Non-fatal pre-warm fallback: pipeline compiles on first render
-                if (sessionActive()) {
+            if (typeof rAny.compileAsync === 'function') {
+              (async () => {
+                const prevDepth = rAny.depth;
+                const prevToneMapping = r.toneMapping;
+                const prevColorSpace = r.outputColorSpace;
+                try {
+                  r.setRenderTarget?.(getScreenTarget());
+                  mesh.material = initInteractiveMat;
+                  await rAny.compileAsync(scene, camera);
+                  if (!sessionActive()) return;
                   markInitInteractiveReady();
+                  rAny.depth = false;
+                  r.toneMapping = THREE.NoToneMapping;
+                  r.outputColorSpace = THREE.LinearSRGBColorSpace;
+                  r.setRenderTarget?.(rt0);
+                  mesh.material = initAccumMat;
+                  await rAny.compileAsync(scene, camera);
+                  if (!sessionActive()) return;
                   markInitAccumReady();
-                }
-              } finally {
-                if (sessionActive()) {
                   if (prevDepth !== undefined) rAny.depth = prevDepth;
                   r.toneMapping = prevToneMapping;
                   r.outputColorSpace = prevColorSpace;
-                  r.setRenderTarget?.(null);
-                  mesh.material = initInteractiveMat;
+                  r.setRenderTarget?.(getScreenTarget());
+                  mesh.material = blitMaterialRef.current;
+                  await rAny.compileAsync(scene, camera);
+                } catch {
+                  // Non-fatal pre-warm fallback: pipeline compiles on first render
+                  if (sessionActive()) {
+                    markInitInteractiveReady();
+                    markInitAccumReady();
+                  }
+                } finally {
+                  if (sessionActive()) {
+                    if (prevDepth !== undefined) rAny.depth = prevDepth;
+                    r.toneMapping = prevToneMapping;
+                    r.outputColorSpace = prevColorSpace;
+                    r.setRenderTarget?.(null);
+                    mesh.material = initInteractiveMat;
+                  }
                 }
-              }
+                finishReady();
+              })();
+            } else {
               finishReady();
-            })();
+            }
+          };
+
+          if (canProbeHardwareFma(device)) {
+            void probeHardwareFma(device).then(setupPipelineAndCompile);
           } else {
-            finishReady();
+            setupPipelineAndCompile(false);
           }
         })
         .catch((err) => {

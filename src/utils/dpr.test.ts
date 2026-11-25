@@ -117,10 +117,10 @@ describe('dpr helpers', () => {
       };
       const deepMobileHigh = getDeepZoomDprBudget('mobile-high', mobileHighBase);
       expect(deepMobileHigh.interactivePixelBudget).toBe(420_000);
-      expect(deepMobileHigh.settledPixelBudget).toBe(900_000);
-      expect(deepMobileHigh.maxSettledDpr).toBe(1.5);
+      expect(deepMobileHigh.settledPixelBudget).toBe(650_000);
+      expect(deepMobileHigh.maxSettledDpr).toBe(1.25);
       expect(getDprBounds(1440, 900, 1.0, false, deepMobileHigh)).toEqual({
-        minDpr: 0.35,
+        minDpr: 0.25,
         maxDpr: 0.5,
       });
       expect(getDprBounds(1440, 900, 1.0, true, deepMobileHigh)).toEqual({
@@ -129,9 +129,13 @@ describe('dpr helpers', () => {
       });
       expect(getDprBounds(390, 844, 3.0, true, deepMobileHigh)).toEqual({
         minDpr: 1,
-        maxDpr: 1.5,
+        maxDpr: 1.25,
       });
-      expect(calculateTargetDpr(390, 844, 2.0, false, 0.35, deepMobileHigh)).toBe(0.35);
+      expect(getDprBounds(412, 915, 3.5, true, deepMobileHigh)).toEqual({
+        minDpr: 1,
+        maxDpr: 1.25,
+      });
+      expect(calculateTargetDpr(390, 844, 2.0, false, 0.25, deepMobileHigh)).toBe(0.25);
 
       const deepDesktopHigh = getDeepZoomDprBudget('desktop-high', {
         ...mobileHighBase,
@@ -156,7 +160,7 @@ describe('dpr helpers', () => {
       expect(deepMobileLow.settledPixelBudget).toBe(600_000);
       expect(deepMobileLow.maxSettledDpr).toBe(1.25);
       expect(getDprBounds(390, 844, 2.0, false, deepMobileLow)).toEqual({
-        minDpr: 0.35,
+        minDpr: 0.25,
         maxDpr: 0.75,
       });
       expect(getDprBounds(390, 844, 3.0, true, deepMobileLow)).toEqual({

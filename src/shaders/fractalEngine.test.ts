@@ -8,7 +8,7 @@ import path from 'node:path';
 import ts from 'typescript';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { wgslCompactPlugin } from '../../vite.config';
-import { renderFractal, renderFractalDf64, renderFractalF32 } from './fractalEngine';
+import { getRenderFractalDf64, renderFractal, renderFractalDf64, renderFractalF32 } from './fractalEngine';
 import { evalFractalDE64 } from '../utils/cpuFractalDE';
 import { FRACTAL_CONFIGS } from '../constants/fractals';
 
@@ -221,7 +221,7 @@ function compileWGSLModule(wgslSource: string, options: { f32Mode?: boolean } = 
         i += m[0].length;
         continue;
       }
-      if ((m = s.match(/^((?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:e[+-]?[0-9]+)?)([fiu])?/i))) {
+      if ((m = s.match(/^((?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?)([fiu])?/i))) {
         const raw = m[1];
         const suf = (m[2] || '').toLowerCase();
         const isFloat = suf === 'f' || raw.includes('.') || /e/i.test(raw);
@@ -1675,6 +1675,40 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         expect(Number.isFinite(dfRes.x)).toBe(true);
         expect(Math.abs(dfRes.x - cpuRef)).toBeLessThan(Math.max(1e-4, Math.abs(cpuRef) * 1e-4));
       }
+
+      // Opt-in hardware-FMA DF64 kernel uses fma() directly in dfTwoProd/dfTwoSqr, caches the node,
+      // and preserves exact product residuals + Mandelbulb 4.1e7x spire parity in f32Mode.
+      expect(getRenderFractalDf64(false)).toBe(renderFractalDf64);
+      const df64FmaNode = getRenderFractalDf64(true);
+      expect(getRenderFractalDf64(true)).toBe(df64FmaNode);
+      const wgslDf64FmaCode = (df64FmaNode as any).functionNode.code as string;
+      expect(wgslDf64FmaCode).toMatch(/\bfma\s*\(/);
+      expect(wgslDf64FmaCode).not.toContain('dfSplit(');
+      const modFma = compileWGSLModule(wgslDf64FmaCode, { f32Mode: true });
+      for (const a of samples) {
+        const sq = modFma.dfTwoSqr(a, 0.0);
+        expect(sq.x + sq.y).toBe(a * a);
+        for (const b of samples) {
+          if (!Number.isFinite(Math.fround(a * b))) continue;
+          const pr = modFma.dfTwoProd(a, b, 0.0);
+          expect(pr.x + pr.y).toBe(a * b);
+        }
+      }
+      const oSpireFma = splitOrigin3([2.5e-8, -1.5e-8, zTip - 2.0e-8], modFma.vec3);
+      const dfFmaRes = modFma.getMandelbulbDf64(
+        modFma.df3(oSpireFma.hi, oSpireFma.lo),
+        8.0,
+        0.0,
+        0.0,
+        23.0,
+        log2Zoom,
+        0.0,
+        96.0,
+        0.0,
+      );
+      const cpuSpireRef =
+        evalFractalDE64(0, [2.5e-8, -1.5e-8, zTip - 2.0e-8], { param1: 8.0, param2: 0.0, param3: 0.0 }, 23.0) * zoom;
+      expect(Math.abs(dfFmaRes.x - cpuSpireRef)).toBeLessThan(Math.max(1e-4, Math.abs(cpuSpireRef) * 1e-4));
     });
 
     it('keeps Julia degraded interactive swirl open and modulates step-exhaustion halo with effectiveSettle', () => {
@@ -2031,6 +2065,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         'renderFractalF32',
         'getFractalDataF32',
         'renderFractalDf64',
+        'renderFractalDf64Fma',
         'getFractalDataDf64',
       ]);
       const unexpectedQuoted = quotedLiterals.filter((lit) => lit.length > 0 && !allowedQuoted.has(lit));
@@ -2070,6 +2105,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       };
       new Function('exports', 'require', jsOut)(stubExports, stubRequire);
       expect(capturedWgsl.length).toBe(3);
+      (stubExports.getRenderFractalDf64 as (useFma: boolean) => unknown)(true);
+      expect(capturedWgsl.length).toBe(4);
 
       const WGSL_KEYWORDS_AND_BUILTINS = new Set([
         'fn', 'let', 'var', 'const', 'struct', 'if', 'else', 'for', 'return', 'break', 'continue',
@@ -2112,8 +2149,11 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
             locals.add(d[1]);
           }
 
-          // Strip numeric literals (so scientific notation like 1e-15 or hex 0xfffff000u aren't tokenized as idents)
-          const withoutNums = body.replace(/\b0x[0-9a-fA-F]+[ui]?\b|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?[fiu]?\b/gi, ' ');
+          // Strip numeric literals (so scientific notation like 1e-15, compact 0./.5, or hex 0xfffff000u aren't tokenized as idents)
+          const withoutNums = body.replace(
+            /\b0x[0-9a-fA-F]+[ui]?\b|(?:\b\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?[fiu]?/gi,
+            ' ',
+          );
           const identRe = /(?<![.\w])([a-zA-Z_]\w*)/g;
           const unresolved: string[] = [];
           for (const idMatch of withoutNums.matchAll(identRe)) {
@@ -2133,20 +2173,23 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         }
       };
 
-      const [compactDual, compactF32, compactDf64] = capturedWgsl;
+      const [compactDual, compactF32, compactDf64, compactDf64Fma] = capturedWgsl;
       expect(compactDual).not.toContain('df64FloorFrac');
       expect(compactDual).not.toContain('maxIterCap');
       expect(compactDf64).not.toContain('df64FloorFrac');
       expect(compactDf64).not.toContain('maxIterCap');
+      expect(compactDf64Fma).toMatch(/\bfma\s*\(/);
 
       assertNoUnresolvedWgslIdentifiers(compactDual, 'renderFractal');
       assertNoUnresolvedWgslIdentifiers(compactF32, 'renderFractalF32');
       assertNoUnresolvedWgslIdentifiers(compactDf64, 'renderFractalDf64');
+      assertNoUnresolvedWgslIdentifiers(compactDf64Fma, 'renderFractalDf64Fma');
 
-      // Compile and execute all 3 compacted shaders in IEEE-754 f32Mode (hits normals + df64Floor + maxIterCap)
+      // Compile and execute all 4 compacted shaders in IEEE-754 f32Mode (hits normals + df64Floor + maxIterCap + FMA)
       const modDual = compileWGSLModule(compactDual, { f32Mode: true });
       const modF32 = compileWGSLModule(compactF32, { f32Mode: true });
       const modDf64 = compileWGSLModule(compactDf64, { f32Mode: true });
+      const modDf64Fma = compileWGSLModule(compactDf64Fma, { f32Mode: true });
 
       const oMacro = splitOrigin3([0, 0, -5.0 / 1.2], modF32.vec3);
       const pxF32 = modF32.renderFractalF32(
@@ -2164,6 +2207,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       for (const [mod, entryName] of [
         [modDual, 'renderFractal'],
         [modDf64, 'renderFractalDf64'],
+        [modDf64Fma, 'renderFractalDf64Fma'],
       ] as const) {
         const oDeep = splitOrigin3(mbDeepPos, mod.vec3);
         const px = mod[entryName](

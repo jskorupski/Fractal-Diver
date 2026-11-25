@@ -12,6 +12,7 @@
  */
 
 import fs from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,11 +33,9 @@ const FRACTALS = [
 function extractWGSL(tsSource) {
   const match = tsSource.match(/export const renderFractal = wgslFn\(`([\s\S]*?)`\);/);
   if (match) return match[1];
-  const jsBody = tsSource
+  const stripped = stripTypeScriptTypes(tsSource, { mode: 'strip' });
+  const jsBody = stripped
     .replace(/^import[\s\S]*?;\s*$/gm, '')
-    .replace(/function buildRenderFractalEntry\(([^)]*)\):\s*string/g, (_, args) =>
-      `function buildRenderFractalEntry(${args.replace(/:\s*string/g, '')})`,
-    )
     .replace(/^export\s+/gm, '');
   return new Function('wgslFn', `${jsBody}\nreturn renderFractal;`)((src) => src);
 }

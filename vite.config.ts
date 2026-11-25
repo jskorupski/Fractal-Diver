@@ -71,16 +71,20 @@ export function pwaAutoVersionPlugin(distDirOverride?: string): Plugin {
   };
 }
 
-const WGSL_PRIVATE_SYMS = [
-  'scaleFactor', 'iterFloat', 'orbitTrap', 'scaleLog2', 'derivative', 'coneWorld', 'dfBarrier',
-  'totalDist', 'POW2_NEG60', 'derivLog2', 'safeScale', 'safePower', 'prevScaleLog2', 'fractalType',
-  'effectiveSettle', 'zoomScale', 'coneRatio', 'prevScale', 'dfTwoProd', 'dfTwoSum', 'dfQuickTwoSum',
+const WGSL_TOP_SYMS = [
+  'scaleFactor', 'dfMul', 'log2Zoom', 'iterFloat', 'orbitTrap', 'scaleLog2', 'coneWorld', 'dfAdd',
+  'derivative', 'dfBarrier', 'blendW', 'params', 'kCone', 'data', 'totalDist', 'hasBlend',
+  'dfSqr', 'radius', 'dfSub', 'trapCurr', 'dCurr', 'derivLog2', 'safeScale', 'POW2_NEG60',
+  'safePower', 'dfTwoSum',
+] as const;
+const WGSL_REST_SYMS = [
+  'prevScaleLog2', 'fractalType', 'effectiveSettle', 'zoomScale', 'coneRatio', 'prevScale', 'dfTwoProd', 'dfQuickTwoSum',
   'dfFloorFrac', 'df3DotSelf', 'df3FromVec3', 'df3ToVec3', 'tfQuickTwoSum', 'tfTwoSum', 'tfTwoProd',
   'getItersPerOctave', 'getColorPalette', 'f32ComplexPowInt',
   'getMandelbulbF32', 'getMengerSpongeF32', 'getJuliaF32', 'getSierpinskiF32', 'getMandelboxF32', 'getApollonianF32',
   'getMandelbulbDf64', 'getMengerSpongeDf64', 'getMengerSpongeTf', 'getJuliaDf64', 'getSierpinskiDf64', 'getMandelboxDf64', 'getApollonianDf64',
   'rayDirection', 'signedDist', 'prevSigned', 'hasValidLastDist', 'lastValidDist', 'relaxCooldown', 'wasOverRelaxed', 'minHitDist', 'stepCount',
-  'log2Zoom', 'hasBlend', 'trapCurr', 'trapPrev', 'dfAddF32', 'dfMulF32', 'scaleBias', 'effectiveEpsilon', 'deltaFrac', 'interactiveDfSteps',
+  'trapPrev', 'dfAddF32', 'dfMulF32', 'scaleBias', 'effectiveEpsilon', 'deltaFrac', 'interactiveDfSteps',
   'clampedSettle', 'hitNormalConeWorld', 'mandelbulbFinalDist', 'df64MinConeWorld', 'settledDfSteps', 'hitDeltaFrac', 'originSub', 'derivBias',
   'zeroGuard', 'dfBarrier3', 'originHi', 'originLo', 'slicerEnabled', 'precisionMode', 'derivWorld', 'slicerOffset', 'slicerAxis',
   'normalEpsFrac', 'prevTrap', 'tfMengerFoldCoord', 'juliaFinalDist', 'hitIterFloat', 'evalDelta', 'safeMorph', 'clampedIter', 'axisCoord',
@@ -90,10 +94,10 @@ const WGSL_PRIVATE_SYMS = [
   'hitAoConeWorld', 'dfQuickTwoSum3', 'prevFolds', 'prevCount', 'stepsDone', 'cellShift', 'settledTargetSteps',
   'aoDistScale', 'activeOmega', 'apexStretch', 'lastOrbitTrap', 'lastIterFloat', 'threshold', 'df3Length',
   'minRadius', 'f32FloorFrac', 'hitConeWorld', 'unitNormal',
-  'dfMul', 'dfAdd', 'dfTwoSqr', 'dfSinCos', 'dfSub', 'dfSubF32', 'dfBoxFold1', 'dfSqr', 'dfTwoSum3',
+  'dfTwoSqr', 'dfSinCos', 'dfSubF32', 'dfBoxFold1', 'dfTwoSum3',
   'df64FloorFrac', 'df3MulDf', 'tfAddF32', 'df3MulF32', 'dfSplit', 'dfSqrt', 'dfFract', 'df3Add',
   'dfInvSqrt', 'dfAtan2', 'tfMulF32', 'focalLength',
-  'blendW', 'params', 'radius', 'resolution', 'evalCone', 'hasTwist', 'r2Approx', 'prevZy', 'hasPrev',
+  'resolution', 'evalCone', 'hasTwist', 'r2Approx', 'prevZy', 'hasPrev',
   'maxSteps', 'lastDist', 'absMorph', 'phiPow', 'coneFade', 'phaseShift', 'canPeriod2', 'planeWorld',
   'fixOverMin', 'mainLightDir', 'diffSC', 'ambientOcclusion', 'fixR2Raw', 'hitGeomInit', 'tPlane',
   'rawNormal', 'rawDist', 'invRho', 'safeMinR2', 'didIter', 'maxFolded', 'kConeMbox', 'itersPerOctave',
@@ -104,7 +108,7 @@ const WGSL_PRIVATE_SYMS = [
   'kConeSierp', 'kConeSierpDf', 'kConeDf', 'kEscapeDf', 'baseSteps', 'baseIter', 'baseOmega',
   'stepLen', 'baseStep', 'fogFactor', 'fogDist', 'finalColor', 'rawColor', 'jitteredUv',
   'uvCoords', 'specular', 'accentColor', 'baseColor', 'variation', 'scaleM1', 'zHiPost',
-  'kCone', 'dCurr', 'dPrev', 'phase', 'scale', 'folds', 'point', 'constant', 'twist',
+  'dPrev', 'phase', 'scale', 'folds', 'point', 'constant', 'twist',
   'baseR', 'baseI', 'safeT', 'nearUnit', 'isInside', 'hasMorph', 'isIntPow', 'hasTilt',
   'effCarve', 'nextTrap', 'fixR2', 'hasShift', 'scTheta', 'INV_SQRT2_HI', 'INV_SQRT2_LO',
   'expInt', 'sumSC', 'intPow', 'prevZ', 'minR2', 'planeFrac', 'hrWorld', 'sPoly', 'cPoly',
@@ -115,14 +119,25 @@ const WGSL_PRIVATE_SYMS = [
   'rDfFinal', 'rDfN', 'invR2', 'zTerm', 'zrSin', 'zrCos', 'pCos', 'pSin',
   'cPhi', 'sPhi', 'scPhi', 'rPowN', 'cTDf', 'sTDf', 'r2Df', 'rho2',
   'sinTP', 'cosTP', 'sinPPi', 'cosPPi', 'alpha', 'theta', 'safeRaw', 'rawNorm2',
-  'diffuse', 'ptScaled', 'subDelta', 'loPart', 'tFrac', 'data',
+  'diffuse', 'ptScaled', 'subDelta', 'loPart', 'tFrac',
+  'pLen', 'poly', 'ptDf', 'resR', 'resI', 'sinR', 'cosR', 'nextD', 'dist',
+  'maxInv', 'safeR2', 'prevRDf', 'tilt', 'diff', 'cMix', 'offXY', 'lenD',
+  'zLen', 'ddWorld', 'kVal', 'total', 'eHalf', 'twoZx', 'logR', 'tail',
+  'offZ', 'axBase', 'ayBase', 'azBase', 'rim2', 'invB', 'uRaw', 'invM',
+  'invR', 'pPhi', 'zCurr', 'zPrev', 'ltMin', 'ltFix', 'expR', 'corr', 'jVec',
+  'zHi', 'rho', 'sxy', 'sxz', 'syz', 'rDf', 'tmp', 'num', 'den', 'sum',
+  'raw', 'inv', 'rim', 'cSq', 'sSq', 'rSq', 'dSq', 'mid', 'val', 'off',
 ] as const;
-const WGSL_SYM_PREFIXES = 'WVYQJK';
+const WGSL_PRIVATE_SYMS = [...WGSL_TOP_SYMS, ...WGSL_REST_SYMS];
+const WGSL_SYM_SINGLE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const WGSL_SYM_PREFIXES = 'WVYQJKU';
 const WGSL_SYM_CHARS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const WGSL_SYM_MAP = new Map<string, string>(
   WGSL_PRIVATE_SYMS.map((s, i) => [
     s,
-    `${WGSL_SYM_PREFIXES[Math.floor(i / WGSL_SYM_CHARS.length)]}${WGSL_SYM_CHARS[i % WGSL_SYM_CHARS.length]}`,
+    i < WGSL_SYM_SINGLE.length
+      ? WGSL_SYM_SINGLE[i]
+      : `${WGSL_SYM_PREFIXES[Math.floor((i - WGSL_SYM_SINGLE.length) / WGSL_SYM_CHARS.length)]}${WGSL_SYM_CHARS[(i - WGSL_SYM_SINGLE.length) % WGSL_SYM_CHARS.length]}`,
   ]),
 );
 const WGSL_SYM_RE = new RegExp(`(?<![.\\w$])(?:${WGSL_PRIVATE_SYMS.join('|')})(?![\\w$])`, 'g');
@@ -162,6 +177,10 @@ export function wgslCompactPlugin(): Plugin {
             .replace(/\bmat3x3<f32>/g, 'mat3x3f')
             .replace(/\bvec3f\(0\.0,0\.0,0\.0\)/g, 'vec3f(0.0)')
             .replace(/\bvec2f\(0\.0,0\.0\)/g, 'vec2f(0.0)')
+            .replace(/(?<![.\w])(\d+)\.0(?![0-9eE])/g, '$1.')
+            .replace(/(?<![.\w])0(\.\d+)/g, '$1')
+            .replace(/\b(var|const) ([a-zA-Z_]\w*):(?:f32|i32|vec[234]f)=/g, '$1 $2=')
+            .replace(/,}/g, '}')
             .replace(WGSL_SYM_RE, (m) => WGSL_SYM_MAP.get(m) ?? m);
           if (!cleaned) return hadLead || hadTrail ? ' ' : '';
           return `${hadLead ? ' ' : ''}${cleaned}${hadTrail ? ' ' : ''}`;

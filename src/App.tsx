@@ -44,7 +44,7 @@ import {
   resolveOrbitSession,
 } from './utils/cpuFractalDE';
 import { getDeepZoomDprBudget, getDprBounds } from './utils/dpr';
-import type { GpuTierConfig } from './utils/gpuTier';
+import type { Df64KernelMode, GpuTierConfig } from './utils/gpuTier';
 import { takeWallpaperScreenshot } from './utils/screenshot';
 import { PWA_RELOAD_VIEW_STORAGE_KEY, setPwaReloadHooks } from './utils/pwa';
 import {
@@ -402,6 +402,7 @@ export default function App() {
   const [cameraJumpId, setCameraJumpId] = useState<number>(0);
   const [keyboardDragResetNonce, setKeyboardDragResetNonce] = useState<number>(0);
   const [activeDf64, setActiveDf64] = useState<boolean>(false);
+  const [df64Kernel, setDf64Kernel] = useState<Df64KernelMode>('split');
   const [isInsideFractal, setIsInsideFractal] = useState<boolean>(() =>
     bootView
       ? resolveViewInside(
@@ -542,6 +543,7 @@ export default function App() {
   } = usePerformanceAdaptation(fractalType, activeInteracting, {
     minInteractiveScale,
     minSettledScale,
+    maxInteractiveDpr: interactiveDprBounds.maxDpr,
     ...(tierInfo
       ? {
           tierId: tierInfo.id,
@@ -2493,6 +2495,7 @@ export default function App() {
           tileCountRef={tileCountRef}
           gpuTierId={tierInfo?.id}
           activeDf64={activeDf64}
+          df64Kernel={df64Kernel}
           viewportSize={viewportSize}
           isInteracting={debugExpanded && activeInteracting}
           performanceKnobs={performanceKnobs}
@@ -2524,6 +2527,7 @@ export default function App() {
         onDprChange={handleDprChange}
         onTierDetected={setTierInfo}
         onPrecisionModeChange={setActiveDf64}
+        onDf64KernelChange={setDf64Kernel}
         onAccumulationInvalidated={handleAccumulationInvalidated}
         onFrameTime={handleFrameTime}
         settleTimeRef={settleTimeRef}

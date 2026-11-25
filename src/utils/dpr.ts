@@ -25,8 +25,9 @@ export interface TierDprBudget {
 
 /**
  * Returns a deep-zoom (`df64`) DPR budget that caps interactive pixel work per frame
- * (`320k`/`420k`/`750k` px, scaling down to `0.35`) and caps Retina settled `df64`
- * accumulation (`600k`/`900k`/`1.5M` px, `1.25x`/`1.5x` max settled DPR).
+ * (`320k`/`420k`/`750k` px, scaling down to `0.25` on mobile tiers or `0.35` on desktop)
+ * and caps Retina settled `df64` accumulation (`600k`/`650k`/`1.5M` px, `1.25x` on mobile
+ * tiers and `1.5x` on desktop).
  */
 export function getDeepZoomDprBudget(
   tierId: 'mobile-low' | 'mobile-high' | 'desktop-high',
@@ -35,15 +36,16 @@ export function getDeepZoomDprBudget(
   const deepInteractiveBudget =
     tierId === 'mobile-low' ? 320_000 : tierId === 'mobile-high' ? 420_000 : 750_000;
   const deepSettledBudget =
-    tierId === 'mobile-low' ? 600_000 : tierId === 'mobile-high' ? 900_000 : 1_500_000;
-  const deepMaxSettledDpr = tierId === 'mobile-low' ? 1.25 : 1.5;
+    tierId === 'mobile-low' ? 600_000 : tierId === 'mobile-high' ? 650_000 : 1_500_000;
+  const deepMaxSettledDpr = tierId === 'desktop-high' ? 1.5 : 1.25;
+  const deepMinInteractiveDpr = tierId === 'desktop-high' ? 0.35 : 0.25;
   return {
     ...baseBudget,
     interactivePixelBudget: Math.min(baseBudget.interactivePixelBudget, deepInteractiveBudget),
     settledPixelBudget: Math.min(baseBudget.settledPixelBudget, deepSettledBudget),
     maxSettledDpr: Math.min(baseBudget.maxSettledDpr, deepMaxSettledDpr),
     largeViewportPixelThreshold: 1,
-    minLargeViewportInteractiveDpr: 0.35,
+    minLargeViewportInteractiveDpr: deepMinInteractiveDpr,
     allowSubOneMaxDpr: true,
   };
 }

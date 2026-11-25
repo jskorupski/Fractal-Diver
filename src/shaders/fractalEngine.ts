@@ -522,7 +522,7 @@ const WGSL_SHARED_CONSTANTS_AND_ITERS = `
   }
 `;
 
-const WGSL_DF64_TYPES_AND_HELPERS = `
+const WGSL_DF64_TYPES_HEAD = `
   struct df3 {
     hi: vec3<f32>,
     lo: vec3<f32>,
@@ -567,7 +567,9 @@ const WGSL_DF64_TYPES_AND_HELPERS = `
     let e2 = dfBarrier(b - v, g);
     return vec2<f32>(s, e1 + e2);
   }
+`;
 
+const WGSL_DF64_TWO_PROD_SPLIT = `
   fn dfSplit(a: f32, g: f32) -> vec2<f32> {
     let hi = bitcast<f32>(bitcast<u32>(a) & 0xfffff000u);
     return vec2<f32>(hi, dfBarrier(a - hi, g));
@@ -597,6 +599,21 @@ const WGSL_DF64_TYPES_AND_HELPERS = `
     let p2 = dfBarrier(s.y * s.y, g);
     return vec2<f32>(p, e2 + p2);
   }
+`;
+
+const WGSL_DF64_TWO_PROD_FMA = `
+  fn dfTwoProd(a: f32, b: f32, g: f32) -> vec2<f32> {
+    let p = dfBarrier(a * b, g);
+    return vec2<f32>(p, fma(a, b, -p));
+  }
+
+  fn dfTwoSqr(a: f32, g: f32) -> vec2<f32> {
+    let p = dfBarrier(a * a, g);
+    return vec2<f32>(p, fma(a, a, -p));
+  }
+`;
+
+const WGSL_DF64_TYPES_TAIL = `
 
   fn dfAdd(a: vec2<f32>, b: vec2<f32>, g: f32) -> vec2<f32> {
     let s = dfTwoSum(a.x, b.x, g);
@@ -2216,15 +2233,24 @@ const WGSL_GET_FRACTAL_DATA_DUAL = `
   }
 `;
 
-export const renderFractal = /*#__PURE__*/ wgslFn(
-  buildRenderFractalEntry('renderFractal', 'getFractalData') +
-    WGSL_SHARED_CONSTANTS_AND_ITERS +
-    WGSL_DF64_TYPES_AND_HELPERS +
-    WGSL_F32_KERNELS_AND_DISPATCH +
-    WGSL_DF64_KERNELS +
-    WGSL_GET_FRACTAL_DATA_DF64 +
-    WGSL_GET_FRACTAL_DATA_DUAL,
-);
+function buildDf64Helpers(useFma: boolean): string {
+  return (
+    WGSL_DF64_TYPES_HEAD +
+    (useFma ? WGSL_DF64_TWO_PROD_FMA : WGSL_DF64_TWO_PROD_SPLIT) +
+    WGSL_DF64_TYPES_TAIL
+  );
+}
+
+export const renderFractal = /*#__PURE__*/ (() =>
+  wgslFn(
+    buildRenderFractalEntry('renderFractal', 'getFractalData') +
+      WGSL_SHARED_CONSTANTS_AND_ITERS +
+      buildDf64Helpers(false) +
+      WGSL_F32_KERNELS_AND_DISPATCH +
+      WGSL_DF64_KERNELS +
+      WGSL_GET_FRACTAL_DATA_DF64 +
+      WGSL_GET_FRACTAL_DATA_DUAL,
+  ))();
 
 /**
  * Slim pure-f32 variant of `renderFractal` with identical 28-parameter signature and zero
@@ -2238,12 +2264,34 @@ export const renderFractalF32 = /*#__PURE__*/ wgslFn(
 
 /**
  * Slim pure-df64/tf variant of `renderFractal` with identical 28-parameter signature and zero
- * dead `f32` kernels for deep-zoom `precisionMode == 1`.
+ * dead `f32` kernels for deep-zoom `precisionMode == 1` (portable bitwise-split `dfTwoProd`/`dfTwoSqr`).
  */
 export const renderFractalDf64 = /*#__PURE__*/ wgslFn(
   buildRenderFractalEntry('renderFractalDf64', 'getFractalDataDf64', 'df64') +
     WGSL_SHARED_CONSTANTS_AND_ITERS +
-    WGSL_DF64_TYPES_AND_HELPERS +
+    buildDf64Helpers(false) +
     WGSL_DF64_KERNELS +
     WGSL_GET_FRACTAL_DATA_DF64,
 );
+
+let cachedRenderFractalDf64Fma: typeof renderFractalDf64 | undefined;
+
+/**
+ * Returns the deep-zoom `df64`/`72-bit tf` shader node: lazily builds and caches the
+ * hardware-`fma` 2-op `dfTwoProd`/`dfTwoSqr` variant once `probeHardwareFma` verifies
+ * single-rounded IEEE-754 `fma` on the active GPU, or returns the portable bitwise-split
+ * `renderFractalDf64` fallback otherwise.
+ */
+export function getRenderFractalDf64(useFma: boolean): typeof renderFractalDf64 {
+  if (!useFma) return renderFractalDf64;
+  if (!cachedRenderFractalDf64Fma) {
+    cachedRenderFractalDf64Fma = wgslFn(
+      buildRenderFractalEntry('renderFractalDf64Fma', 'getFractalDataDf64', 'df64') +
+        WGSL_SHARED_CONSTANTS_AND_ITERS +
+        buildDf64Helpers(true) +
+        WGSL_DF64_KERNELS +
+        WGSL_GET_FRACTAL_DATA_DF64,
+    ) as unknown as typeof renderFractalDf64;
+  }
+  return cachedRenderFractalDf64Fma;
+}

@@ -12,6 +12,7 @@ import {
 } from './dpr';
 
 export type GpuTierId = 'mobile-low' | 'mobile-high' | 'desktop-high';
+export type Df64KernelMode = 'fma' | 'split';
 
 export interface GpuTierConfig {
   id: GpuTierId;
@@ -188,4 +189,169 @@ export function detectGpuTier(renderer?: unknown, envHints?: GpuTierEnvHints): G
   }
 
   return getGpuTierConfig('mobile-high');
+}
+
+const FMA_PROBE_WGSL = `struct I{a:vec4f,b:vec4f,g:vec4f}
+@group(0) @binding(0) var<uniform> u:I;
+@group(0) @binding(1) var<storage,read_write> o:vec4f;
+fn br(x:f32,g:f32)->f32{return bitcast<f32>(bitcast<u32>(x)^bitcast<u32>(abs(g)));}
+@compute @workgroup_size(1) fn main(){let g=u.g.x;let p=vec4f(br(u.a.x*u.b.x,g),br(u.a.y*u.b.y,g),br(u.a.z*u.b.z,g),br(u.a.w*u.b.w,g));o=fma(u.a,u.b,-p);}`;
+
+const FMA_PROBE_IN = new Float32Array([
+  1 + 2 ** -12,
+  1 + 2 ** -11 + 2 ** -13,
+  -(1 + 2 ** -12),
+  1.104089513673785,
+  1 + 2 ** -12,
+  1 + 2 ** -12 + 2 ** -14,
+  1 + 2 ** -12,
+  0.7071067811865476,
+  0,
+  0,
+  0,
+  0,
+]);
+const FMA_PROBE_EXPECTED = [0, 1, 2, 3].map((i) => {
+  const a = FMA_PROBE_IN[i];
+  const b = FMA_PROBE_IN[4 + i];
+  return Math.fround(a * b - Math.fround(a * b));
+});
+const FMA_PROBE_TIMEOUT_MS = 500;
+const fmaProbeCache = new WeakMap<object, Promise<boolean>>();
+
+/**
+ * Checks whether a WebGPU `GPUDevice` exposes the compute APIs needed to run
+ * the runtime single-rounded `fma()` self-test.
+ */
+const FMA_PROBE_DEVICE_FNS = [
+  'createShaderModule',
+  'createComputePipeline',
+  'createBuffer',
+  'createBindGroup',
+  'createCommandEncoder',
+] as const;
+
+export function canProbeHardwareFma(device: unknown): boolean {
+  const d = device as any;
+  return Boolean(
+    d &&
+      typeof d === 'object' &&
+      FMA_PROBE_DEVICE_FNS.every((k) => typeof d[k] === 'function') &&
+      typeof d.queue?.writeBuffer === 'function' &&
+      typeof d.queue?.submit === 'function',
+  );
+}
+
+/**
+ * Runs a 1-thread WebGPU compute self-test (cached per `GPUDevice`) verifying that
+ * `fma(a, b, -dfBarrier(a * b, g))` preserves exact single-rounded IEEE-754 residuals
+ * on the active GPU driver rather than double-rounding to `0.0`.
+ */
+export function probeHardwareFma(device: unknown): Promise<boolean> {
+  if (!canProbeHardwareFma(device)) return Promise.resolve(false);
+  const devObj = device as object;
+  const cached = fmaProbeCache.get(devObj);
+  if (cached) return cached;
+
+  const task = (async (): Promise<boolean> => {
+    const d = device as any;
+    const U =
+      typeof GPUBufferUsage !== 'undefined'
+        ? GPUBufferUsage
+        : { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 };
+    const MAP_READ = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1;
+
+    let inBuf: any = null;
+    let outBuf: any = null;
+    let readBuf: any = null;
+    let mapped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const hasErrorScope =
+      typeof d.pushErrorScope === 'function' && typeof d.popErrorScope === 'function';
+    let scopePushed = false;
+
+    try {
+      if (hasErrorScope) {
+        d.pushErrorScope('validation');
+        scopePushed = true;
+      }
+
+      const mod = d.createShaderModule({ code: FMA_PROBE_WGSL });
+      const pipe = d.createComputePipeline({
+        layout: 'auto',
+        compute: { module: mod, entryPoint: 'main' },
+      });
+
+      inBuf = d.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST });
+      outBuf = d.createBuffer({ size: 16, usage: U.STORAGE | U.COPY_SRC });
+      readBuf = d.createBuffer({ size: 16, usage: U.MAP_READ | U.COPY_DST });
+
+      d.queue.writeBuffer(inBuf, 0, FMA_PROBE_IN);
+      const bindGroup = d.createBindGroup({
+        layout: pipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: inBuf } },
+          { binding: 1, resource: { buffer: outBuf } },
+        ],
+      });
+
+      const enc = d.createCommandEncoder();
+      const pass = enc.beginComputePass();
+      pass.setPipeline(pipe);
+      pass.setBindGroup(0, bindGroup);
+      pass.dispatchWorkgroups(1);
+      pass.end();
+      enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, 16);
+      d.queue.submit([enc.finish()]);
+
+      if (scopePushed) {
+        scopePushed = false;
+        const validationErr = await d.popErrorScope();
+        if (validationErr) return false;
+      }
+
+      const mapOk = await Promise.race<boolean>([
+        Promise.resolve(readBuf.mapAsync(MAP_READ)).then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), FMA_PROBE_TIMEOUT_MS);
+        }),
+      ]);
+      if (!mapOk) return false;
+      mapped = true;
+
+      const out = new Float32Array(readBuf.getMappedRange().slice(0));
+      if (out.length < 4) return false;
+      for (let i = 0; i < 4; i++) {
+        if (!Number.isFinite(out[i]) || Math.abs(out[i] - FMA_PROBE_EXPECTED[i]) > 1e-12) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      if (scopePushed) {
+        scopePushed = false;
+        try {
+          await d.popErrorScope();
+        } catch {
+          // Ignore error-scope cleanup failure on lost devices
+        }
+      }
+      return false;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+      if (mapped) {
+        try {
+          readBuf?.unmap?.();
+        } catch {
+          // Ignore unmap errors on destroyed/lost devices
+        }
+      }
+      inBuf?.destroy?.();
+      outBuf?.destroy?.();
+      readBuf?.destroy?.();
+    }
+  })();
+
+  fmaProbeCache.set(devObj, task);
+  return task;
 }
