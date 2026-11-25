@@ -18,8 +18,9 @@ Follow this workflow whenever modifying `src/shaders/fractalEngine.ts`, `src/uti
 
 1. **[`src/shaders/fractalEngine.ts`](../../../src/shaders/fractalEngine.ts)**:
    - Keep `export const renderFractal = wgslFn(...)` **first** with its exact 28-parameter signature (`struct df3`, `struct tf`, and helpers after).
+   - **Mandatory Backtick-Only WGSL Fragments (`wgslCompactPlugin`)**: Keep **every** WGSL declaration, expression, and snippet in `src/shaders/fractalEngine.ts` inside backtick template literals (`` `...` ``), NEVER single- or double-quoted strings. `vite.config.ts` `wgslCompactPlugin` only compacts backtick literals — putting even a single WGSL identifier (e.g. `maxIterCap` or `df64FloorFrac`) in single quotes silently emits undeclared identifiers in production `dist/` while passing uncompacted dev tests! Enforced by the compacted-WGSL static scope + `f32Mode` audit in `src/shaders/fractalEngine.test.ts` and the live `dist/` DF64 smoke check in `scripts/perf-probe.ts`.
    - Implement both `get<Name>F32(...) -> vec2<f32>` (mode `0`, camera-relative) and `get<Name>Df64(...)` / `Tf(...)` (mode `1`, `df64` or 72-bit `tf`), returning `vec2<f32>(worldDistance, orbitTrapFactor)` (`0.0` cavities -> `baseColor`, `1.0` outer ridges -> `accentColor`).
-   - Wire all three curated knobs (`params.y/z/w` = `param1/param2/param3`; `.x` = `qualityOffset`) identically across `getFractalDataF32` and `getFractalDataDf64`.
+   - Wire `params.x` = `focalLength` (`<= 0.1` defaults to `1.5`, smoothly widening in Fly mode to `0.90` desktop / `0.70` portrait mobile with hoisted `focalOctaves = log2(focalLength / 1.5)` folded into `coneOctaves`) and all three curated knobs (`params.y/z/w` = `param1/param2/param3`) identically across `getFractalDataF32` and `getFractalDataDf64`. Keep `makePointDf` sunk past the unsliced `fractalType == 1` Menger `tf` path and keep View Peel / World Slicer ray-skip `safeGap` tightened to `max(0.0005, 2.0 * effectiveEpsilon * tPlane / max(0.05, dir))`.
 2. **[`src/utils/cpuFractalDE.ts`](../../../src/utils/cpuFractalDE.ts)**:
    - Add matching float64 `eval*64` (including all 3 knobs, quantizing `p1`/`p2`/`p3`/`slicerOffset` via `Math.fround` for exact `>= 1e6x` CPU↔GPU uniform parity) and `getItersPerOctave` slope so `probeRay64` pointer-zoom, 1:1 pan, Dive/Surface/Recentering, and surface-anchored orbit match the GPU shader up to `1e13x`.
 3. **[`src/constants/fractals.ts`](../../../src/constants/fractals.ts)**:
@@ -52,4 +53,5 @@ Both [`src/shaders/fractalEngine.test.ts`](../../../src/shaders/fractalEngine.te
 node .agents/skills/wgsl-fractal-authoring/scripts/probe-raymarch.mjs
 npm run lint && npm test
 npm run build && npm run probe:catalog -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/catalog-probe
+npm run probe:perf -- --out <appDataDir>/brain/<conversation-id>/scratch/perf-report.json
 ```

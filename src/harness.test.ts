@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { checkDistFreshness, parseViewportSpec } from '../scripts/lib/agent-harness';
+import {
+  checkDistFreshness,
+  isWebGpuValidationWarning,
+  parseViewportSpec,
+} from '../scripts/lib/agent-harness';
 import { expandSceneSpec } from '../scripts/ui-probe';
 import { FRACTAL_NAMES } from './constants/fractals';
 
@@ -96,5 +100,25 @@ describe('Playwright Verification Harness Helpers', () => {
 
     expect(() => expandSceneSpec('nonexistent-scene')).toThrow(/Unknown scene/i);
     expect(() => expandSceneSpec('fractal-999')).toThrow(/Unknown fractal id/i);
+  });
+
+  it('classifies Chrome WebGPU/WGSL console warnings as fatal validation errors while ignoring benign warnings', () => {
+    expect(
+      isWebGpuValidationWarning(
+        "Error while parsing WGSL: :123:45 error: unresolved value 'maxIterCap'",
+      ),
+    ).toBe(true);
+    expect(
+      isWebGpuValidationWarning(
+        '[Invalid ShaderModule] is invalid. - While validating [ProgrammableStageDescriptor]',
+      ),
+    ).toBe(true);
+    expect(
+      isWebGpuValidationWarning('GPUValidationError: [Invalid RenderPipeline] in render pass'),
+    ).toBe(true);
+    expect(isWebGpuValidationWarning('WebGPU device lost: destroyed')).toBe(true);
+    expect(isWebGpuValidationWarning('Download the React DevTools for a better experience')).toBe(
+      false,
+    );
   });
 });

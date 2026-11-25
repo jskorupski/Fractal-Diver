@@ -48,14 +48,14 @@ npm run probe:ui -- --view-json '{"fractalType":4,"zoom":0.27,"offset":[-3.0,0.0
 # Full preset matrix across all scenes and viewports
 npm run probe:ui -- --scene catalog,parameters,slicer,debug,select-open --viewports all --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
 
-# Bundle byte audit, 0-RAF idle sleep, and 60-frame orbit+zoom performance benchmark
+# Bundle byte audit, 0-RAF idle sleep, settled/mid-accum drag-start latency, 60-frame orbit+zoom, Fly-hold, and production DF64 smoke check
 npm run probe:perf -- --out <appDataDir>/brain/<conversation-id>/scratch/perf-report.json
 ```
 
 The harness (`scripts/lib/agent-harness.ts`) and `scripts/ui-probe.ts` automatically:
 1. Inject the `globalThis.__name` string shim via `context.addInitScript(...)` so `page.evaluate()` never throws `ReferenceError: __name is not defined`.
 2. Wait until `isSettledQualityLocked === true && settleTime >= 0.99` plus 3 animation frames so WebGPU exponential camera damping and settled refinement finish before capturing.
-3. Audit horizontal overflow (`scrollWidth <= innerWidth`), `<main>`/`<header>`/`<h1>` landmarks, `<canvas>` coverage, control/listbox viewport containment, panel collisions, and zero app console/page/request errors (ignoring offline GA4 tag requests).
+3. Audit horizontal overflow (`scrollWidth <= innerWidth`), `<main>`/`<header>`/`<h1>` landmarks, `<canvas>` coverage, control/listbox viewport containment, panel collisions, and zero app console/page/request errors — **including Chrome WebGPU/WGSL `console.warn` validation failures** (`isWebGpuValidationWarning`, since Chromium logs WGSL parse errors & invalid shader/pipeline warnings at `warning` level rather than `error`, ignoring offline GA4 tag requests).
 4. Measure center-region `nonBlackRatio` and `lumaStdDev` per screenshot (`blackout` fails strict mode when `< 2%` lit pixels) and write `<prefix>probe-contact-sheet.png` whenever `>= 2` screenshots are captured so you can visually inspect every view with a single `read_file` call.
 5. Verify end-to-end PWA Service Worker precaching, `context.setOffline(true)` cold-reload WebGPU settle, and offline `#v=` shared URL restoration (`verifyPwaOfflineReadiness` — skip with `--skip-pwa-check`).
 

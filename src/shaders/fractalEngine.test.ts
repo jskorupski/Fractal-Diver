@@ -2014,6 +2014,31 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
     it('compacts fractalEngine.ts via wgslCompactPlugin with zero unresolved WGSL identifiers across all 3 assembled shaders', () => {
       const enginePath = path.resolve(__dirname, 'fractalEngine.ts');
       const rawSource = fs.readFileSync(enginePath, 'utf8');
+
+      // Guardrail: wgslCompactPlugin only rewrites backtick template literals (`...`), never single/double-quoted
+      // strings. Forbid WGSL statements or compacted private symbols inside quoted strings in fractalEngine.ts.
+      const strippedComments = rawSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+      const quotedLiterals = [...strippedComments.matchAll(/(['"])(?:\\.|(?!\1)[^\\\n])*\1/g)].map(
+        (m) => m[0].slice(1, -1),
+      );
+      const allowedQuoted = new Set([
+        'three/tsl',
+        'dual',
+        'f32',
+        'df64',
+        'renderFractal',
+        'getFractalData',
+        'renderFractalF32',
+        'getFractalDataF32',
+        'renderFractalDf64',
+        'getFractalDataDf64',
+      ]);
+      const unexpectedQuoted = quotedLiterals.filter((lit) => lit.length > 0 && !allowedQuoted.has(lit));
+      expect(
+        unexpectedQuoted,
+        `Non-allowlisted quoted string(s) in fractalEngine.ts (${unexpectedQuoted.join(', ')}) — keep all WGSL fragments in backtick literals so wgslCompactPlugin renames declarations and references identically`,
+      ).toEqual([]);
+
       const plugin = wgslCompactPlugin();
       const transformFn =
         typeof plugin.transform === 'function'

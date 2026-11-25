@@ -344,6 +344,16 @@ export function isThirdPartyAnalyticsUrl(targetUrl: string): boolean {
 }
 
 /**
+ * Detect Chrome WebGPU / WGSL validation warnings (which Chromium logs as `console.warn`,
+ * not `console.error`, including shader parse failures and invalid pipeline/bindgroup usage).
+ */
+export function isWebGpuValidationWarning(message: string): boolean {
+  return /\b(?:WGSL|GPUValidationError|Invalid ShaderModule|Invalid RenderPipeline|Invalid BindGroup|WebGPU)\b|Error while parsing WGSL/i.test(
+    message,
+  );
+}
+
+/**
  * Create a viewport-bound Playwright context with esbuild `__name` shim and error tracking.
  */
 export async function createViewportContext(
@@ -373,18 +383,22 @@ export async function createViewportContext(
     errors.pageErrors.push(err.message);
   });
   page.on('console', (msg) => {
-    if (msg.type() === 'error') {
-      const text = msg.text();
-      const locUrl = msg.location()?.url ?? '';
-      // Ignore third-party Google Analytics tag errors when running offline
-      if (
-        isThirdPartyAnalyticsUrl(locUrl) ||
-        isThirdPartyAnalyticsUrl(text) ||
-        text.includes('Failed to load resource: net::ERR_NAME_NOT_RESOLVED')
-      ) {
-        return;
-      }
+    const type = msg.type();
+    if (type !== 'error' && type !== 'warning') return;
+    const text = msg.text();
+    const locUrl = msg.location()?.url ?? '';
+    // Ignore third-party Google Analytics tag errors when running offline
+    if (
+      isThirdPartyAnalyticsUrl(locUrl) ||
+      isThirdPartyAnalyticsUrl(text) ||
+      text.includes('Failed to load resource: net::ERR_NAME_NOT_RESOLVED')
+    ) {
+      return;
+    }
+    if (type === 'error') {
       errors.consoleErrors.push(text);
+    } else if (isWebGpuValidationWarning(text)) {
+      errors.consoleErrors.push(`[webgpu-warn] ${text}`);
     }
   });
   page.on('requestfailed', (req) => {

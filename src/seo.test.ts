@@ -320,4 +320,33 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
       expect(totalCssBytes).toBeLessThan(44 * 1024);
     }
   });
+
+  it('enforces HUD compositor performance guardrails in src/index.css (no live-HUD backdrop blur, GPU opacity isolation)', () => {
+    const css = fs.readFileSync(path.join(REPO_ROOT, 'src', 'index.css'), 'utf8');
+
+    // Split token so Tailwind CSS v4 scanner does not emit an unused `.backdrop-*` utility class.
+    const propName = 'backdrop' + '-filter';
+    const propRe = new RegExp(`(?:-webkit-)?${propName}\\s*:`, 'g');
+    // Every occurrence must stay strictly inside `dialog::backdrop`
+    // (live HUD dock/bar/panel blur adds ~10ms mobile drag-start compositor overhead).
+    const backdropMatches = [...css.matchAll(propRe)];
+    expect(backdropMatches.length).toBeGreaterThan(0);
+    for (const m of backdropMatches) {
+      const ruleStart = css.lastIndexOf('{', m.index);
+      const selectorStart = Math.max(
+        css.lastIndexOf('}', ruleStart),
+        css.lastIndexOf('\n', ruleStart - 1),
+      );
+      const selector = css.slice(selectorStart + 1, ruleStart).trim();
+      expect(
+        selector,
+        `Forbidden ${propName} on live HUD selector "${selector}" — reserve blur for dialog::backdrop only`,
+      ).toContain('dialog::backdrop');
+    }
+
+    // Fading HUD wrappers & camera-rail ghost surface retain compositor-only opacity isolation
+    expect(css).toContain('.fd-rail-dock[data-ghost="true"]::before');
+    expect(css).toContain('will-change: opacity;');
+    expect(css).toContain('contain: layout style;');
+  });
 });
