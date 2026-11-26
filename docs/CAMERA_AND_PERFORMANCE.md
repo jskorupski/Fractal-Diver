@@ -64,9 +64,9 @@ Keep `App.tsx` importing `getDprBounds` / `getDeepZoomDprBudget` directly from [
 - **Shedding Order (Strictly Non-Destructive)**:
   - **Tier 0**: 1-step bonus-epsilon release on heavy lag (`multiplier > 1.35`).
   - **Tier 1 (`interactiveResolutionScale` → DPR)**: Snaps quantized `0.25×` DPR boundaries and carries real `(prevDpr / nextDpr)²` pixel-ratio spillover directly into Tier 2. Recovery requires 60Hz-achievable headroom (`max(targetFrameTime * recoveryHeadroomRatio, 0.0185)`), upward `0.05` hysteresis, and exponential `dprStepUpHoldUntil` backoff (`2s → 4s → 8s`) preserved across short release gaps.
-  - **Tier 2 (`interactiveSteps`)**: Down to per-fractal `minInteractiveSteps` (cavity-preserving floors: `72` on Mandelbox/Apollonian, `64` on Mandelbulb/Menger/Julia, `56` on Sierpinski).
-  - **Tier 3 (`interactiveEpsilon`)**: Pixel-bounded up to `maxInteractiveEpsilon` (`0.0009` Julia, `0.0012` Sierpinski/Apollonian, `0.0015` others).
-  - **Tier 4 (Emergency `interactiveIterations`)**: Down to `minInteractiveIterations` (Julia `40..48`, Sierpinski `>= 12`, Menger/Apollonian `>= 6`).
+  - **Tier 2 (`interactiveSteps`)**: Down to per-fractal `minInteractiveSteps` (cavity-preserving floors: `72` on Julia/Mandelbox/Apollonian, `64` on Mandelbulb/Menger, `56` on Sierpinski).
+  - **Tier 3 (`interactiveEpsilon`)**: Pixel-bounded up to `maxInteractiveEpsilon` (`0.00055` Julia, `0.0012` Sierpinski/Apollonian, `0.0015` others).
+  - **Tier 4 (Emergency `interactiveIterations`)**: Down to `minInteractiveIterations` (Julia `56..60`, Sierpinski `>= 12`, Menger/Apollonian `>= 6`).
 - **Sticky `forceInteractiveF32` Deep-Zoom Valve**:
   - Available when `tier.allowInteractiveF32Fallback && isDeepZoom && zoom < MAX_F32_FALLBACK_ZOOM (10000)`.
   - Triggers after 2 severe `> 350 ms` stalls or when Tiers 1–4 are exhausted with `smoothedDelta > 45 ms`.

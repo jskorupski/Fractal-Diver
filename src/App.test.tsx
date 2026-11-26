@@ -1752,12 +1752,12 @@ describe('App Component', () => {
     render(<App />);
     const bridge = window.__FRACTAL_DIVER_DEBUG__!;
     await act(async () => {
-      bridge.setFractalType(2); // Julia Set: defaultInteractiveIterations=48, defaultSettledIterations=64
+      bridge.setFractalType(2); // Julia Set: defaultInteractiveIterations=60, defaultSettledIterations=64
     });
 
     const latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     expect(latestProps.fractalType).toBe(2);
-    expect(latestProps.adaptiveIterations).toBe(48);
+    expect(latestProps.adaptiveIterations).toBe(60);
     expect(latestProps.adaptiveSettledIterations).toBe(64);
 
     probeSpy.mockClear();
@@ -1773,9 +1773,9 @@ describe('App Component', () => {
       }
     }
     const postZoomProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
-    expect(postZoomProps.adaptiveIterations).toBe(48);
+    expect(postZoomProps.adaptiveIterations).toBe(60);
 
-    // Switching back from Julia (48 interactive iters) to Mandelbulb (settled baseline 10) must not leak 48 into resolveViewInside
+    // Switching back from Julia (60 interactive iters) to Mandelbulb (settled baseline 10) must not leak 60 into resolveViewInside
     orbitSpy.mockClear();
     await act(async () => {
       bridge.setFractalType(0);

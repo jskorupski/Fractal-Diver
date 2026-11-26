@@ -608,8 +608,8 @@ describe('usePerformanceAdaptation Hook', () => {
 
   it('prevents Julia Set settled carryover lock after deep degradation and pre-seeds clamped tile count', () => {
     const juliaCfg = FRACTAL_CONFIGS['2'];
-    expect(juliaCfg.minInteractiveIterations).toBe(40);
-    expect(juliaCfg.defaultInteractiveIterations).toBe(48);
+    expect(juliaCfg.minInteractiveIterations).toBe(56);
+    expect(juliaCfg.defaultInteractiveIterations).toBe(60);
     expect(juliaCfg.minSettledIterations).toBe(64);
 
     let now = 5_000;
@@ -629,16 +629,16 @@ describe('usePerformanceAdaptation Hook', () => {
       { initialProps: { isInteracting: true, maxTileCount: 16 } }
     );
 
-    // Exhaust all 4 interactive tiers on Julia down to minInteractiveIterations (40), minInteractiveSteps (64), maxInteractiveEpsilon (0.0009)
+    // Exhaust all 4 interactive tiers on Julia down to minInteractiveIterations (56), minInteractiveSteps (72), maxInteractiveEpsilon (0.00055)
     for (let i = 0; i < 45; i++) {
       now += 100;
       act(() => {
         result.current.onFrameTime(0.25, now, { mode: 'interactive' });
       });
     }
-    expect(result.current.interactiveIterations).toBe(40);
-    expect(result.current.interactiveSteps).toBe(64);
-    expect(result.current.interactiveEpsilon).toBeCloseTo(0.0009, 9);
+    expect(result.current.interactiveIterations).toBe(56);
+    expect(result.current.interactiveSteps).toBe(72);
+    expect(result.current.interactiveEpsilon).toBeCloseTo(0.00055, 9);
 
     // Release into settled-slice mode: must restore defaultSettled* (64 iters, 0.0001 eps) and pre-seed K=4
     rerender({ isInteracting: false, maxTileCount: 16 });

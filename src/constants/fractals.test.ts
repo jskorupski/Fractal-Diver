@@ -120,13 +120,13 @@ describe('Fractal Constants', () => {
     expect(menger.minInteractiveIterations).toBeGreaterThanOrEqual(6);
 
     const julia = FRACTAL_CONFIGS['2'];
-    expect(julia.minInteractiveIterations).toBeGreaterThanOrEqual(40);
-    expect(julia.defaultInteractiveIterations).toBeGreaterThanOrEqual(48);
+    expect(julia.minInteractiveIterations).toBeGreaterThanOrEqual(56);
+    expect(julia.defaultInteractiveIterations).toBeGreaterThanOrEqual(60);
     expect(julia.minSettledIterations).toBeGreaterThanOrEqual(64);
-    expect(julia.minInteractiveSteps).toBeGreaterThanOrEqual(64);
+    expect(julia.minInteractiveSteps).toBeGreaterThanOrEqual(72);
     expect(julia.interactiveSteps).toBeGreaterThanOrEqual(96);
     expect(julia.defaultInteractiveEpsilon).toBeLessThanOrEqual(0.0004);
-    expect(julia.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0009);
+    expect(julia.maxInteractiveEpsilon).toBeLessThanOrEqual(0.00055);
 
     const sierpinski = FRACTAL_CONFIGS['3'];
     expect(sierpinski.minInteractiveIterations).toBeGreaterThanOrEqual(12);
