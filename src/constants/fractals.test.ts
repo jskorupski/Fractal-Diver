@@ -129,6 +129,7 @@ describe('Fractal Constants', () => {
     expect(julia.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0009);
 
     const sierpinski = FRACTAL_CONFIGS['3'];
+    expect(sierpinski.minInteractiveIterations).toBeGreaterThanOrEqual(12);
     expect(sierpinski.minInteractiveSteps).toBeGreaterThanOrEqual(56);
     expect(sierpinski.interactiveSteps).toBeGreaterThanOrEqual(80);
     expect(sierpinski.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0012);
@@ -140,7 +141,7 @@ describe('Fractal Constants', () => {
 
     const apollonian = FRACTAL_CONFIGS['5'];
     expect(apollonian.minInteractiveIterations).toBeGreaterThanOrEqual(6);
-    expect(apollonian.minInteractiveSteps).toBeGreaterThanOrEqual(64);
+    expect(apollonian.minInteractiveSteps).toBeGreaterThanOrEqual(72);
     expect(apollonian.interactiveSteps).toBeGreaterThanOrEqual(96);
     expect(apollonian.defaultInteractiveEpsilon).toBeLessThanOrEqual(0.0005);
     expect(apollonian.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0012);

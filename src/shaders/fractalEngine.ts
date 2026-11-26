@@ -51,7 +51,7 @@ function buildRenderFractalEntry(
       let epsFloorFrac = select(f32FloorFrac, df64FloorFrac, uniformPrecisionMode == 1);`;
   const df64StepCapLogic = `var interactiveDfSteps = 80.0;
     var settledDfSteps = 240.0;
-    if (uniformType == 0) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 2) { interactiveDfSteps = 64.0; settledDfSteps = 160.0; } else if (uniformType == 4) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 5) { settledDfSteps = 160.0; }`;
+    if (uniformType == 0) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 2) { interactiveDfSteps = 64.0; settledDfSteps = 160.0; } else if (uniformType == 4) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 5) { settledDfSteps = 180.0; }`;
   const df64StepCapBlock =
     regime === 'f32'
       ? ''
@@ -166,12 +166,14 @@ function buildRenderFractalEntry(
     let effectiveSettle = select(clampedSettle, 0.0, uniformInteracting > 0.5);${df64IterCapBlock}
     let baseIter = mix(uniformAdaptiveIterations, uniformAdaptiveSettledIterations, effectiveSettle);
     let itersPerOctave = getItersPerOctave(uniformType, uniformParameters.y);
-    // Positive-scale Mandelbox box folds alternate derivative signs outside [-1, 1]^3,
-    // making |grad(DE)| ~ (|s|-1)/(|s|+1) (~0.33 at s=2). Track local ray slope down to
-    // a safe scale-aware floor so Mandelbox marches ~30% faster without black step-holes.
+    // Non-exact conservative DEs (Mandelbulb 0, Julia 2, Mandelbox 4, Apollonian 5) have
+    // |grad(DE)| ~ 0.25-0.36 near surfaces; track local ray slope down to a safe floor
+    // (scale-aware for positive-scale Mandelbox) while keeping exact SDFs (1, 3) at 1.0.
     let mboxScaleAbs = abs(uniformParameters.y);
-    let minLip = select(1.0, clamp(((mboxScaleAbs - 1.0) / (mboxScaleAbs + 1.0)) * 1.35, 0.45, 1.0), uniformType == 4);
-    let baseOmega = select(select(1.35, 1.50, uniformType == 2 || uniformType == 3 || uniformType == 5), 1.25, uniformType == 4);
+    let mboxMinLip = clamp(((mboxScaleAbs - 1.0) / (mboxScaleAbs + 1.0)) * 1.35, 0.45, 1.0);
+    let useConservativeLip = uniformType == 0 || uniformType == 2 || uniformType == 4 || uniformType == 5;
+    let minLip = select(1.0, select(0.45, mboxMinLip, uniformType == 4), useConservativeLip);
+    let baseOmega = select(select(1.35, 1.50, uniformType == 3), 1.25, useConservativeLip);
     let escapeDist = mix(50.0, 100.0, clampedSettle) * max(1.0, zoomScale);${df64MinConeBlock}
 
     var phase: i32 = 0;

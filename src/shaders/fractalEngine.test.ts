@@ -2310,6 +2310,38 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       );
       expect(Number.isFinite(pxSliced.x + pxSliced.y + pxSliced.z)).toBe(true);
       expect(pxSliced.x + pxSliced.y + pxSliced.z).toBeGreaterThan(0.02);
+
+      // Sierpinski at its minInteractiveIterations (12) converges cleanly without collapsing into holes
+      const sierpCfg = FRACTAL_CONFIGS['3'];
+      const sierpParams = vec4(1.5, sierpCfg.parameters.param1, sierpCfg.parameters.param2, sierpCfg.parameters.param3);
+      const pxSierp = runShader(
+        vec2(0.5, 0.5), vec2(400, 844), 3,
+        vec3(0.45, 0.45, -0.55), vec3(0, 0, 0), vec3(0, 0, 0),
+        1.0 / 10.0, Math.log2(10.0), mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0,
+        0, vec2(0, 0), 0, 1.0, 1,
+        sierpCfg.minInteractiveIterations, sierpCfg.defaultSettledIterations, 0.0,
+        sierpCfg.minInteractiveSteps, sierpCfg.settledSteps,
+        sierpCfg.defaultInteractiveEpsilon, sierpCfg.defaultSettledEpsilon,
+        0.0, 0.0, 2, sierpParams, baseColor, accentColor,
+      );
+      expect(Number.isFinite(pxSierp.x + pxSierp.y + pxSierp.z)).toBe(true);
+      expect(pxSierp.x + pxSierp.y + pxSierp.z).toBeGreaterThan(0.02);
+
+      // Apollonian at degraded interactive floor (72 steps) converges cleanly via local Lipschitz stepper
+      const apolCfg = FRACTAL_CONFIGS['5'];
+      const apolParams = vec4(1.5, apolCfg.parameters.param1, apolCfg.parameters.param2, apolCfg.parameters.param3);
+      const pxApol = runShader(
+        vec2(0.5, 0.5), vec2(400, 844), 5,
+        vec3(0.2, 0.15, -0.3), vec3(0, 0, 0), vec3(0, 0, 0),
+        1.0 / 100.0, Math.log2(100.0), mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0,
+        0, vec2(0, 0), 0, 1.0, 1,
+        apolCfg.minInteractiveIterations, apolCfg.defaultSettledIterations, 0.0,
+        apolCfg.minInteractiveSteps, apolCfg.settledSteps,
+        apolCfg.defaultInteractiveEpsilon, apolCfg.defaultSettledEpsilon,
+        1.0, 0.0, 2, apolParams, baseColor, accentColor,
+      );
+      expect(Number.isFinite(pxApol.x + pxApol.y + pxApol.z)).toBe(true);
+      expect(pxApol.x + pxApol.y + pxApol.z).toBeGreaterThan(0.02);
     });
   });
 });
