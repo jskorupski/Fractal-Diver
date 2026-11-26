@@ -2045,7 +2045,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       }
     });
 
-    it('compacts fractalEngine.ts via wgslCompactPlugin with zero unresolved WGSL identifiers across all 3 assembled shaders', () => {
+    it('compacts fractalEngine.ts via wgslCompactPlugin with zero unresolved WGSL identifiers across all 4 assembled shaders', () => {
       const enginePath = path.resolve(__dirname, 'fractalEngine.ts');
       const rawSource = fs.readFileSync(enginePath, 'utf8');
 
@@ -2176,6 +2176,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       const [compactDual, compactF32, compactDf64, compactDf64Fma] = capturedWgsl;
       expect(compactDual).not.toContain('df64FloorFrac');
       expect(compactDual).not.toContain('maxIterCap');
+      expect(compactDual).not.toContain('localLip');
+      expect(compactDual).not.toContain('bestRatio');
       expect(compactDf64).not.toContain('df64FloorFrac');
       expect(compactDf64).not.toContain('maxIterCap');
       expect(compactDf64Fma).toMatch(/\bfma\s*\(/);
@@ -2222,7 +2224,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       }
     });
 
-    it('closes oblique 215x Mandelbox canyon holes in interactive f32 and settled df64 via scale-aware local Lipschitz stepping', () => {
+    it('closes Mandelbox, Julia, Apollonian, and Sierpinski interactive holes via local Lipschitz stepping and closest-approach grazing fallback', () => {
       const { vec2, vec3, vec4, mat3x3, renderFractal: runShader } = shaderF32;
       const mboxCfg = FRACTAL_CONFIGS['4'];
       const paramsDefault = vec4(

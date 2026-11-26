@@ -127,6 +127,9 @@ const WGSL_REST_SYMS = [
   'invR', 'pPhi', 'zCurr', 'zPrev', 'ltMin', 'ltFix', 'expR', 'corr', 'jVec',
   'zHi', 'rho', 'sxy', 'sxz', 'syz', 'rDf', 'tmp', 'num', 'den', 'sum',
   'raw', 'inv', 'rim', 'cSq', 'sSq', 'rSq', 'dSq', 'mid', 'val', 'off', 'zeroMask',
+  'localLip', 'minLip', 'consMinLip', 'mboxMinLip', 'mboxScaleAbs', 'useConservativeLip',
+  'useLipStep', 'effRadius', 'prevRawRadius', 'targetLip', 'stepRadius', 'bestRatio',
+  'bestDist', 'bestSigned', 'bestOrbitTrap', 'bestIterFloat', 'bestStepCount', 'curRatio', 'slope',
 ] as const;
 const WGSL_PRIVATE_SYMS = [...WGSL_TOP_SYMS, ...WGSL_REST_SYMS];
 const WGSL_SYM_SINGLE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';

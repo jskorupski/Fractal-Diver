@@ -20,13 +20,20 @@ import { wgslFn } from 'three/tsl';
  *      `getRenderFractalDf64(true)` once `probeHardwareFmaKernel(device)` confirms exact `p + r == a * b`
  *      reconstruction — plus 72-bit triple-float modular folding for Menger Sponge (`type 1`) across `1x`
  *      to `10^13x` magnifications while keeping the primary raymarch loop in single-precision `f32`.
- * 2. Continuous Pixel-Cone Detail & Over-Relaxed Sphere Tracing:
+ * 2. Continuous Pixel-Cone Detail, Local Lipschitz Stepping & Grazing Closure:
  *    - Computes continuous `iterFloat` from `uniformLog2Zoom` and `totalDist`, smoothly blending
  *      adjacent iterations via `smoothstep` (`0` LOD popping) and applying $C^1$-smooth pixel-cone
  *      early exits (`coneRatio` / `derivWorld * coneWorld`).
- *    - Traces with over-relaxation (`omega = 1.35` / `1.50`) and conservative step-back (`0.85 * r`)
- *      preserving `(prevDist, prevSigned, hasPrev)` so hollow-shell secant refinement never punches
- *      through thin geometry, plus the fixed near-clipping window (`totalDist < 0.38`).
+ *    - Keeps exact Euclidean SDFs (`Menger 1` at `omega = 1.35`, `Sierpinski 3` at `omega = 1.50`) on
+ *      standard over-relaxed sphere tracing (`minLip = 1.0`), while non-exact conservative DEs
+ *      (`Mandelbulb 0`, `Julia 2` at `minLip = 0.38`, scale-aware `Mandelbox 4` in `[0.45, 1.0]`,
+ *      `Apollonian 5` at `0.45`) use `omega = 1.25` with local ray-slope Lipschitz relaxation and
+ *      conservative `0.85 * r` step-back preserving `(prevDist, prevSigned, hasPrev)` so hollow-shell
+ *      secant refinement never punches through thin geometry.
+ *    - Pairs the fixed unsliced near-clip window (`totalDist < 0.38`) and final-sample exhaustion
+ *      fallback (`5x` interactive / `12x` settled) with closest-approach grazing closure
+ *      (`bestRatio < 5.0` using `bestStepCount`) so rays grazing foreground lobes never black out
+ *      mid-air behind them while escaped sky rays remain untouched.
  * 3. Curated 3-Knob Parameters, Normals, Stochastic 1-Tap IGN AO, & Scale-Invariant Fog:
  *    - `uniformParameters.(y, z, w)` maps cleanly to bounded per-fractal sliders defined in
  *      `FRACTAL_PARAM_SPECS` (with bit-for-bit identical default renders and CPU float64 parity).
@@ -356,6 +363,8 @@ function buildRenderFractalEntry(
         lastOrbitTrap = data.y;
         lastIterFloat = iterFloat;
 
+        // Track observed local ray slope |d_prev - d| / stepLen so conservative DEs can relax
+        // safely down toward minLip while snapping immediately back to 1.0 on overshoot or steepening.
         if (minLip < 0.999 && hasPrev && prevStepLength > 1e-12) {
           let slope = abs(prevRawRadius - dist) / prevStepLength;
           let targetLip = clamp(slope * 1.35, minLip, 1.0);
@@ -379,6 +388,8 @@ function buildRenderFractalEntry(
           continue;
         }
 
+        // Record closest valid post-clip angular approach strictly AFTER the step-back guard
+        // so rejected over-relaxed samples never pollute bestRatio.
         if (totalDist >= minHitDist && dist >= 0.0) {
           let curRatio = dist / threshold;
           if (curRatio < bestRatio) {
