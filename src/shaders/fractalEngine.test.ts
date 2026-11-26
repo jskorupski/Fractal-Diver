@@ -2221,5 +2221,95 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         expect(px.x + px.y + px.z).toBeGreaterThan(0.05);
       }
     });
+
+    it('closes oblique 215x Mandelbox canyon holes in interactive f32 and settled df64 via scale-aware local Lipschitz stepping', () => {
+      const { vec2, vec3, vec4, mat3x3, renderFractal: runShader } = shaderF32;
+      const mboxCfg = FRACTAL_CONFIGS['4'];
+      const paramsDefault = vec4(
+        1.5,
+        mboxCfg.parameters.param1,
+        mboxCfg.parameters.param2,
+        mboxCfg.parameters.param3,
+      );
+      const baseColor = vec3(0.89, 0.82, 0.90);
+      const accentColor = vec3(0.85, 0.53, 0.78);
+
+      // Oblique 215x grazing canyon camera looking across stacked Mandelbox blocks into a recessed chasm
+      const zoom = 215.0;
+      const worldScale = 1.0 / zoom;
+      const log2Zoom = Math.log2(zoom);
+      const origin: [number, number, number] = [1.464, 2.138, -3.329];
+      const o = splitOrigin3(origin, vec3);
+      const fwd = [-0.28, -0.52, 0.80721744];
+      const right = [0.94491118, 0.0, 0.32732684];
+      const up = [-0.17020996, 0.85416626, 0.49135381];
+      const rotMat = mat3x3(
+        right[0], right[1], right[2],
+        up[0], up[1], up[2],
+        fwd[0], fwd[1], fwd[2],
+      );
+
+      let interHits = 0;
+      let df64SettledHits = 0;
+      let interTotal = 0;
+      let df64Total = 0;
+      for (let iy = 0; iy < 5; iy++) {
+        for (let ix = 0; ix < 5; ix++) {
+          interTotal++;
+          const uv = vec2(0.15 + ix * 0.175, 0.15 + iy * 0.175);
+          // Degraded mobile interactive floor (72 steps, 0.0007 eps, f32)
+          const pxInter = runShader(
+            uv, vec2(400, 844), 4, o.hi, o.lo, o.sub, worldScale, log2Zoom, rotMat, 0.0,
+            0, vec2(0, 0), 0, 1.0, 1,
+            mboxCfg.defaultInteractiveIterations, mboxCfg.defaultSettledIterations, 0.0,
+            mboxCfg.minInteractiveSteps, mboxCfg.settledSteps,
+            mboxCfg.defaultInteractiveEpsilon, mboxCfg.defaultSettledEpsilon,
+            0.0, 0.0, 2, paramsDefault, baseColor, accentColor,
+          );
+          if (pxInter.x + pxInter.y + pxInter.z > 0.02) interHits++;
+
+          // Settled df64 (180-step cap, 0.0001 eps) across a 3x3 subgrid (fast in JS CPU transpiler)
+          if (ix % 2 === 0 && iy % 2 === 0) {
+            df64Total++;
+            const pxDf64 = runShader(
+              uv, vec2(400, 844), 4, o.hi, o.lo, o.sub, worldScale, log2Zoom, rotMat, 0.0,
+              1, vec2(0, 0), 0, 0.0, 0,
+              mboxCfg.defaultInteractiveIterations, mboxCfg.defaultSettledIterations, 1.0,
+              mboxCfg.minInteractiveSteps, mboxCfg.settledSteps,
+              mboxCfg.defaultInteractiveEpsilon, mboxCfg.defaultSettledEpsilon,
+              0.0, 0.0, 2, paramsDefault, baseColor, accentColor,
+            );
+            if (pxDf64.x + pxDf64.y + pxDf64.z > 0.02) df64SettledHits++;
+          }
+        }
+      }
+
+      expect(interHits / interTotal).toBeGreaterThanOrEqual(0.92);
+      expect(df64SettledHits / df64Total).toBeGreaterThanOrEqual(0.88);
+
+      // High-scale (3.8) and sliced Mandelbox remain clean, finite, and non-black
+      const paramsHigh = vec4(1.5, 3.8, 0.135, 1.0);
+      const pxHigh = runShader(
+        vec2(0.5, 0.5), vec2(400, 400), 4,
+        vec3(0, 0, -20.0), vec3(0, 0, 0), vec3(0, 0, 0),
+        1.0 / 0.25, Math.log2(0.25), mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0,
+        0, vec2(0, 0), 0, 0.0, 0,
+        24, 36, 1.0, 72, 600, 0.0007, 0.0001,
+        0.0, 0.0, 2, paramsHigh, baseColor, accentColor,
+      );
+      expect(Number.isFinite(pxHigh.x + pxHigh.y + pxHigh.z)).toBe(true);
+      expect(pxHigh.x + pxHigh.y + pxHigh.z).toBeGreaterThan(0.02);
+
+      const pxSliced = runShader(
+        vec2(0.5, 0.5), vec2(400, 400), 4,
+        vec3(0, 0, -25.0), vec3(0, 0, 0), vec3(0, 0, 0),
+        1.0 / 0.2, Math.log2(0.2), mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0,
+        0, vec2(0, 0), 0, 0.0, 0,
+        24, 36, 1.0, 72, 600, 0.0007, 0.0001,
+        1.0, 0.0, 2, paramsDefault, baseColor, accentColor,
+      );
+      expect(Number.isFinite(pxSliced.x + pxSliced.y + pxSliced.z)).toBe(true);
+      expect(pxSliced.x + pxSliced.y + pxSliced.z).toBeGreaterThan(0.02);
+    });
   });
 });

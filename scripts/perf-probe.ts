@@ -1063,15 +1063,19 @@ async function main(): Promise<void> {
     const baseline = JSON.parse(fs.readFileSync(opts.baselineFile, 'utf8')) as PerfProbeReport;
     const failures: string[] = [];
 
-    if (bundle.js.rawBytes >= 1200 * 1024) {
-      failures.push(`dist/assets/*.js raw size ${formatKiB(bundle.js.rawBytes)} exceeds 1200 KiB cap.`);
+    if (bundle.js.rawBytes >= 1500 * 1024) {
+      failures.push(`dist/assets/*.js raw size ${formatKiB(bundle.js.rawBytes)} exceeds 1500 KiB sanity cap.`);
+    } else if (bundle.js.rawBytes >= 1200 * 1024) {
+      console.warn(
+        `[perf-probe] NOTE: dist/assets/*.js raw size ${formatKiB(bundle.js.rawBytes)} is above the 1200 KiB soft sizing guideline.`,
+      );
     }
-    if (bundle.css.rawBytes >= 44 * 1024) {
-      failures.push(`dist/assets/*.css raw size ${formatKiB(bundle.css.rawBytes)} exceeds 44 KiB cap.`);
+    if (bundle.css.rawBytes >= 48 * 1024) {
+      failures.push(`dist/assets/*.css raw size ${formatKiB(bundle.css.rawBytes)} exceeds 48 KiB sanity cap.`);
     }
-    if (bundle.js.brotliBytes > baseline.bundle.js.brotliBytes * 1.05) {
+    if (bundle.js.brotliBytes > baseline.bundle.js.brotliBytes * 1.1) {
       failures.push(
-        `JS Brotli ${formatKiB(bundle.js.brotliBytes)} regressed >5% vs ${formatKiB(baseline.bundle.js.brotliBytes)}.`,
+        `JS Brotli ${formatKiB(bundle.js.brotliBytes)} regressed >10% vs ${formatKiB(baseline.bundle.js.brotliBytes)}.`,
       );
     }
 

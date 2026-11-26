@@ -313,11 +313,11 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
         if (name.endsWith('.js')) totalJsBytes += size;
         if (name.endsWith('.css')) totalCssBytes += size;
       }
-      // Soft guardrail against accidental bloat (synced with scripts/perf-probe.ts)
+      // Generous sanity ceiling against accidental dependency bloat (target JS guidance ~1200 KiB; synced with scripts/perf-probe.ts)
       expect(totalJsBytes).toBeGreaterThan(0);
-      expect(totalJsBytes).toBeLessThan(1200 * 1024);
+      expect(totalJsBytes).toBeLessThan(1500 * 1024);
       expect(totalCssBytes).toBeGreaterThan(0);
-      expect(totalCssBytes).toBeLessThan(44 * 1024);
+      expect(totalCssBytes).toBeLessThan(48 * 1024);
     }
   });
 

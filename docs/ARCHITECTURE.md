@@ -34,7 +34,7 @@ flowchart TD
 | `1` | **Menger Sponge** | `getMengerSpongeF32` / `Tf` | Scale (`3.48`, `[3.0, 8.0]`) | Carve (`1.0`, `[0.0, 1.45]`) | Phase Shift (`0.0`, `[-0.5, 0.5]`) | `1.0` | Off | `64–120` | `0.0015` | `14–32` |
 | `2` | **Julia Set** | `getJuliaF32` / `Df64` | C Depth (`0.1`, `[-0.45, 0.45]`) | C Real (`-0.8`, `[-0.9, 0.55]`) | C Imag (`0.156`, `[-0.5, 0.5]`) | `1.2` | On (Z=0) | `64–96` | `0.0009` | `64–128` |
 | `3` | **Sierpinski** | `getSierpinskiF32` / `Df64` | Scale (`1.75`, `[1.25, 2.15]`) | Spiral Twist (`0.0`, `[-3.14, 3.14]`) | Apex Stretch (`1.0`, `[0.5, 1.35]`) | `1.0` | Off | `56–80` | `0.0012` | `20–48` |
-| `4` | **Mandelbox** | `getMandelboxF32` / `Df64` | Scale (`2.0`, `[1.65, 3.8]`) | Min Radius (`0.135`, `[0.01, 1.1]`) | Fixed Radius (`1.0`, `[0.5, 1.65]`) | `0.15` | Off | `56–100` | `0.0015` | `36–80` |
+| `4` | **Mandelbox** | `getMandelboxF32` / `Df64` | Scale (`2.0`, `[1.65, 3.8]`) | Min Radius (`0.135`, `[0.01, 1.1]`) | Fixed Radius (`1.0`, `[0.5, 1.65]`) | `0.15` | Off | `72–100` | `0.0015` | `36–80` |
 | `5` | **Apollonian** | `getApollonianF32` / `Df64` | Scale (`1.0`, `[0.75, 1.85]`) | Lattice Twist (`0.0`, `[-1.0, 1.0]`) | Cell Shift (`0.0`, `[-1.0, 1.0]`) | `1.5` | On (Z=0) | `64–96` | `0.0012` | `14–48` |
 
 Every parameter transformation is mirrored bit-for-bit across WGSL `f32`, WGSL `df64`/`72-bit tf`, and CPU `float64` (with `Math.fround` uniform quantization). See [docs/SHADER_MATH.md §4](./SHADER_MATH.md#4-continuous-pixel-cone-lod-derivative-rescaling--per-fractal-rules) for each fractal's exact formulas, bailouts, and clamps.
@@ -60,7 +60,7 @@ Every parameter transformation is mirrored bit-for-bit across WGSL `f32`, WGSL `
 
 ## 4. Offline PWA & Build Pipeline
 
-- **Production Bundle Budgets (`vite.config.ts`, `src/seo.test.ts`)**: Bare `three` aliases to `three/webgpu`; `/*#__PURE__*/` + `wgslCompactPlugin()` compact static backtick WGSL templates and tree-shake test-only entrypoints, keeping fresh `dist/` strictly under **`1,200 KiB` JS** and **`44 KiB` CSS**.
+- **Production Bundle Sizing (`vite.config.ts`, `src/seo.test.ts`)**: Bare `three` aliases to `three/webgpu`; `/*#__PURE__*/` + `wgslCompactPlugin()` compact static backtick WGSL templates and tree-shake test-only entrypoints, targeting **~`1,200 KiB` JS** (soft sizing guideline, `1,500 KiB` sanity ceiling) and **`< 48 KiB` CSS**.
 - **Silent Offline PWA (`public/sw.js`, `src/utils/pwa.ts`, `vite.config.ts`)**:
   - `pwaAutoVersionPlugin` stamps a SHA-256 build hash into `dist/sw.js`.
   - `public/sw.js` aborts installation if critical shell assets (`'/'`, `'/index.html'`, `/assets/*`) fail to precache, scopes `activate` cleanup strictly to `fractal-diver-*`, serves 3s Network-First HTML navigation + Cache-First hashed assets, and bypasses `:3000`/`:3443` dev servers plus `/cdn-cgi/*` & cross-origin traffic.

@@ -51,7 +51,7 @@ function buildRenderFractalEntry(
       let epsFloorFrac = select(f32FloorFrac, df64FloorFrac, uniformPrecisionMode == 1);`;
   const df64StepCapLogic = `var interactiveDfSteps = 80.0;
     var settledDfSteps = 240.0;
-    if (uniformType == 0) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 2) { interactiveDfSteps = 64.0; settledDfSteps = 160.0; } else if (uniformType == 4) { interactiveDfSteps = 64.0; settledDfSteps = 136.0; } else if (uniformType == 5) { settledDfSteps = 160.0; }`;
+    if (uniformType == 0) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 2) { interactiveDfSteps = 64.0; settledDfSteps = 160.0; } else if (uniformType == 4) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 5) { settledDfSteps = 160.0; }`;
   const df64StepCapBlock =
     regime === 'f32'
       ? ''
@@ -138,8 +138,10 @@ function buildRenderFractalEntry(
     var prevSigned = 0.0;
     var hasPrev = false;
     var wasOverRelaxed = false;
+    var prevRawRadius = 0.0;
     var prevStepRadius = 0.0;
     var prevStepLength = 0.0;
+    var localLip = 1.0;
     var relaxCooldown = 0;
     var stepCount = 0;
     var isHit = false;
@@ -164,7 +166,12 @@ function buildRenderFractalEntry(
     let effectiveSettle = select(clampedSettle, 0.0, uniformInteracting > 0.5);${df64IterCapBlock}
     let baseIter = mix(uniformAdaptiveIterations, uniformAdaptiveSettledIterations, effectiveSettle);
     let itersPerOctave = getItersPerOctave(uniformType, uniformParameters.y);
-    let baseOmega = select(1.35, 1.50, uniformType == 2 || uniformType == 3 || uniformType == 5);
+    // Positive-scale Mandelbox box folds alternate derivative signs outside [-1, 1]^3,
+    // making |grad(DE)| ~ (|s|-1)/(|s|+1) (~0.33 at s=2). Track local ray slope down to
+    // a safe scale-aware floor so Mandelbox marches ~30% faster without black step-holes.
+    let mboxScaleAbs = abs(uniformParameters.y);
+    let minLip = select(1.0, clamp(((mboxScaleAbs - 1.0) / (mboxScaleAbs + 1.0)) * 1.35, 0.45, 1.0), uniformType == 4);
+    let baseOmega = select(select(1.35, 1.50, uniformType == 2 || uniformType == 3 || uniformType == 5), 1.25, uniformType == 4);
     let escapeDist = mix(50.0, 100.0, clampedSettle) * max(1.0, zoomScale);${df64MinConeBlock}
 
     var phase: i32 = 0;
@@ -331,11 +338,23 @@ function buildRenderFractalEntry(
         lastOrbitTrap = data.y;
         lastIterFloat = iterFloat;
 
-        if (wasOverRelaxed && (prevStepLength > (prevStepRadius + max(0.0, dist)) * 0.95 || (hasPrev && prevSigned * signedDist < 0.0))) {
-          totalDist = prevDist + 0.85 * prevStepRadius;
+        if (minLip < 0.999 && hasPrev && prevStepLength > 1e-12) {
+          let slope = abs(prevRawRadius - dist) / prevStepLength;
+          let targetLip = clamp(slope * 1.35, minLip, 1.0);
+          if (targetLip > localLip) {
+            localLip = targetLip;
+          } else if (relaxCooldown == 0) {
+            localLip = localLip + (targetLip - localLip) * 0.4;
+          }
+        }
+        let effRadius = select(dist, dist / localLip, minLip < 0.999);
+
+        if (wasOverRelaxed && (prevStepLength > (prevStepRadius + max(0.0, effRadius)) * 0.95 || (hasPrev && prevSigned * signedDist < 0.0) || (minLip < 0.999 && prevRawRadius - dist > prevStepLength * localLip * 1.05))) {
+          totalDist = prevDist + 0.85 * prevRawRadius;
           lastDist = 1e30;
           hasValidLastDist = false;
           wasOverRelaxed = false;
+          localLip = 1.0;
           relaxCooldown = 4;
           stepIdx = stepIdx + 1;
           stepCount = stepCount + 1;
@@ -351,6 +370,7 @@ function buildRenderFractalEntry(
             hasValidLastDist = false;
             hasPrev = false;
             wasOverRelaxed = false;
+            localLip = 1.0;
             stepIdx = stepIdx + 1;
             continue;
           }
@@ -370,6 +390,7 @@ function buildRenderFractalEntry(
             hasValidLastDist = false;
             hasPrev = false;
             wasOverRelaxed = false;
+            localLip = 1.0;
             stepIdx = stepIdx + 1;
             continue;
           }
@@ -382,7 +403,9 @@ function buildRenderFractalEntry(
           continue;
         }
 
-        let baseStep = max(threshold * 0.25, dist);
+        let useLipStep = minLip < 0.999 && totalDist >= 0.60 && dist >= threshold * 4.0 && relaxCooldown == 0;
+        let stepRadius = select(dist, effRadius, useLipStep);
+        let baseStep = max(threshold * 0.25, stepRadius);
         var activeOmega = baseOmega;
         if (totalDist < 0.60 || dist < threshold * 12.0 || relaxCooldown > 0) {
           activeOmega = 1.0;
@@ -393,8 +416,9 @@ function buildRenderFractalEntry(
         prevDist = totalDist;
         prevSigned = signedDist;
         hasPrev = true;
-        wasOverRelaxed = activeOmega > 1.01;
-        prevStepRadius = dist;
+        wasOverRelaxed = select(activeOmega > 1.01, stepLen > dist * 1.01, minLip < 0.999);
+        prevRawRadius = dist;
+        prevStepRadius = stepRadius;
         prevStepLength = stepLen;
         totalDist = totalDist + stepLen;
         stepIdx = stepIdx + 1;

@@ -126,7 +126,7 @@ Open [`http://localhost:3000`](http://localhost:3000) in a WebGPU-capable browse
 | `npm test` | Run all Vitest unit, SEO, PWA, harness, and CPU WGSL shader tests |
 | `npx vitest run --coverage` | Run the full test suite with V8 code coverage |
 | `npm run lint` | Run strict TypeScript type checking (`tsc --noEmit`) |
-| `npm run build` | Build the production bundle into `dist/` (strict `< 1,200 KiB` JS / `< 44 KiB` CSS) |
+| `npm run build` | Build the production bundle into `dist/` |
 | `npm run preview` | Build and preview locally via Cloudflare Wrangler |
 | `npm run probe:ui -- --out-dir <dir>` | Headless WebGPU visual probe, blackout check, offline `#v=` PWA check, & layout audit (`dist/` required) |
 | `npm run probe:catalog -- --out-dir <dir>` | Render all 6 fractals in one contact sheet (`dist/` required) |

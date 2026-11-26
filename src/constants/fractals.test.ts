@@ -133,6 +133,11 @@ describe('Fractal Constants', () => {
     expect(sierpinski.interactiveSteps).toBeGreaterThanOrEqual(80);
     expect(sierpinski.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0012);
 
+    const mandelbox = FRACTAL_CONFIGS['4'];
+    expect(mandelbox.minInteractiveSteps).toBeGreaterThanOrEqual(72);
+    expect(mandelbox.interactiveSteps).toBeGreaterThanOrEqual(100);
+    expect(mandelbox.defaultInteractiveEpsilon).toBeLessThanOrEqual(0.0008);
+
     const apollonian = FRACTAL_CONFIGS['5'];
     expect(apollonian.minInteractiveIterations).toBeGreaterThanOrEqual(6);
     expect(apollonian.minInteractiveSteps).toBeGreaterThanOrEqual(64);
