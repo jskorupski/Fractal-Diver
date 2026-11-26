@@ -51,7 +51,7 @@ function buildRenderFractalEntry(
       let epsFloorFrac = select(f32FloorFrac, df64FloorFrac, uniformPrecisionMode == 1);`;
   const df64StepCapLogic = `var interactiveDfSteps = 80.0;
     var settledDfSteps = 240.0;
-    if (uniformType == 0) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 2) { interactiveDfSteps = 64.0; settledDfSteps = 160.0; } else if (uniformType == 4) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 5) { settledDfSteps = 180.0; }`;
+    if (uniformType == 0) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 2) { interactiveDfSteps = 72.0; settledDfSteps = 160.0; } else if (uniformType == 4) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 5) { settledDfSteps = 180.0; }`;
   const df64StepCapBlock =
     regime === 'f32'
       ? ''
@@ -154,6 +154,12 @@ function buildRenderFractalEntry(
     var lastSigned: f32 = 1.0;
     var lastOrbitTrap = 0.0;
     var lastIterFloat = 1.0;
+    var bestRatio = 1e30;
+    var bestDist = 0.25;
+    var bestSigned: f32 = 1.0;
+    var bestOrbitTrap = 0.0;
+    var bestIterFloat = 1.0;
+    var bestStepCount: i32 = 0;
 
     let clampedSettle = clamp(uniformSettleTime, 0.0, 1.0);
     let interactiveTargetSteps = clamp(uniformInteractiveSteps, 1.0, 800.0);
@@ -168,11 +174,12 @@ function buildRenderFractalEntry(
     let itersPerOctave = getItersPerOctave(uniformType, uniformParameters.y);
     // Non-exact conservative DEs (Mandelbulb 0, Julia 2, Mandelbox 4, Apollonian 5) have
     // |grad(DE)| ~ 0.25-0.36 near surfaces; track local ray slope down to a safe floor
-    // (scale-aware for positive-scale Mandelbox) while keeping exact SDFs (1, 3) at 1.0.
+    // (0.38 for Julia folds, scale-aware for positive-scale Mandelbox) while keeping exact SDFs (1, 3) at 1.0.
     let mboxScaleAbs = abs(uniformParameters.y);
     let mboxMinLip = clamp(((mboxScaleAbs - 1.0) / (mboxScaleAbs + 1.0)) * 1.35, 0.45, 1.0);
     let useConservativeLip = uniformType == 0 || uniformType == 2 || uniformType == 4 || uniformType == 5;
-    let minLip = select(1.0, select(0.45, mboxMinLip, uniformType == 4), useConservativeLip);
+    let consMinLip = select(select(0.45, 0.38, uniformType == 2), mboxMinLip, uniformType == 4);
+    let minLip = select(1.0, consMinLip, useConservativeLip);
     let baseOmega = select(select(1.35, 1.50, uniformType == 3), 1.25, useConservativeLip);
     let escapeDist = mix(50.0, 100.0, clampedSettle) * max(1.0, zoomScale);${df64MinConeBlock}
 
@@ -250,6 +257,15 @@ function buildRenderFractalEntry(
             hitOrbitTrap = lastOrbitTrap;
             hitIterFloat = lastIterFloat;
             hitSign = select(select(1.0, -1.0, lastSigned < 0.0), 1.0, uniformSlicerEnabled > 0.5);
+            phase = 1;
+          } else if (stepCount > 0 && bestRatio < 5.0 && bestDist >= minHitDist && bestDist < escapeDist) {
+            // Closest valid angular approach fallback closes grazing silhouette holes when rays exhaust steps mid-air behind a foreground lobe.
+            totalDist = bestDist;
+            isHit = true;
+            hitOrbitTrap = bestOrbitTrap;
+            hitIterFloat = bestIterFloat;
+            hitSign = select(select(1.0, -1.0, bestSigned < 0.0), 1.0, uniformSlicerEnabled > 0.5);
+            stepCount = bestStepCount;
             phase = 1;
           } else {
             break;
@@ -361,6 +377,18 @@ function buildRenderFractalEntry(
           stepIdx = stepIdx + 1;
           stepCount = stepCount + 1;
           continue;
+        }
+
+        if (totalDist >= minHitDist && dist >= 0.0) {
+          let curRatio = dist / threshold;
+          if (curRatio < bestRatio) {
+            bestRatio = curRatio;
+            bestDist = totalDist;
+            bestSigned = signedDist;
+            bestOrbitTrap = data.y;
+            bestIterFloat = iterFloat;
+            bestStepCount = stepCount;
+          }
         }
 
         if (totalDist >= minHitDist && hasPrev && prevSigned * signedDist < 0.0 && abs(prevSigned) < max(0.2, (totalDist - prevDist) * 2.0)) {

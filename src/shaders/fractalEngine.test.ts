@@ -2342,6 +2342,66 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       );
       expect(Number.isFinite(pxApol.x + pxApol.y + pxApol.z)).toBe(true);
       expect(pxApol.x + pxApol.y + pxApol.z).toBeGreaterThan(0.02);
+
+      // Deep 1.2e5x oblique Julia fold in interactive df64 closes grazing silhouette holes via closest-approach + 0.38 minLip
+      // without filling empty sky on the open overview silhouette.
+      const juliaCfg = FRACTAL_CONFIGS['2'];
+      const juliaParams = vec4(1.5, juliaCfg.parameters.param1, juliaCfg.parameters.param2, juliaCfg.parameters.param3);
+      const jZoom = 120000.0;
+      const jWs = 1.0 / jZoom;
+      const jLog2 = Math.log2(jZoom);
+      const jFwdLen = Math.hypot(0.35, -0.25, 0.9);
+      const jFwd = [0.35 / jFwdLen, -0.25 / jFwdLen, 0.9 / jFwdLen];
+      const jRightLen = Math.hypot(jFwd[2], 0, -jFwd[0]);
+      const jRight = [jFwd[2] / jRightLen, 0, -jFwd[0] / jRightLen];
+      const jUp = [
+        jRight[1] * jFwd[2] - jRight[2] * jFwd[1],
+        jRight[2] * jFwd[0] - jRight[0] * jFwd[2],
+        jRight[0] * jFwd[1] - jRight[1] * jFwd[0],
+      ];
+      const jRot = mat3x3(
+        jRight[0], jRight[1], jRight[2],
+        jUp[0], jUp[1], jUp[2],
+        jFwd[0], jFwd[1], jFwd[2],
+      );
+      const jOrigin = splitOrigin3(
+        [
+          -0.13818698 - jFwd[0] * 3.5 * jWs,
+          0.24877425 - jFwd[1] * 3.5 * jWs,
+          0.41165055 - jFwd[2] * 3.5 * jWs,
+        ],
+        vec3,
+      );
+      let juliaFoldHits = 0;
+      const juliaFoldSamples = 9;
+      for (let iy = 0; iy < 3; iy++) {
+        for (let ix = 0; ix < 3; ix++) {
+          const uv = vec2(0.25 + ix * 0.25, 0.25 + iy * 0.25);
+          const pxJ = runShader(
+            uv, vec2(400, 844), 2, jOrigin.hi, jOrigin.lo, jOrigin.sub, jWs, jLog2, jRot, 0.0,
+            1, vec2(0, 0), 0, 1.0, 1,
+            juliaCfg.defaultInteractiveIterations, juliaCfg.defaultSettledIterations, 0.0,
+            juliaCfg.interactiveSteps, juliaCfg.settledSteps,
+            juliaCfg.defaultInteractiveEpsilon, juliaCfg.defaultSettledEpsilon,
+            1.0, 0.0, 2, juliaParams, baseColor, accentColor,
+          );
+          if (pxJ.x + pxJ.y + pxJ.z > 0.01) juliaFoldHits++;
+        }
+      }
+      expect(juliaFoldHits / juliaFoldSamples).toBeGreaterThanOrEqual(0.88);
+
+      // Open sky far outside Julia silhouette stays strictly black (closest-approach never triggers on escaped sky rays)
+      const pxJuliaSky = runShader(
+        vec2(0.05, 0.05), vec2(400, 400), 2,
+        vec3(0, 0, -5.0 / 1.2), vec3(0, 0, 0), vec3(0, 0, 0),
+        1.0 / 1.2, Math.log2(1.2), mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0,
+        0, vec2(0, 0), 0, 1.0, 1,
+        juliaCfg.minInteractiveIterations, juliaCfg.defaultSettledIterations, 0.0,
+        juliaCfg.minInteractiveSteps, juliaCfg.settledSteps,
+        juliaCfg.maxInteractiveEpsilon, juliaCfg.defaultSettledEpsilon,
+        1.0, 0.0, 2, juliaParams, baseColor, accentColor,
+      );
+      expect(pxJuliaSky.x + pxJuliaSky.y + pxJuliaSky.z).toBe(0);
     });
   });
 });
