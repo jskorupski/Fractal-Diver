@@ -45,7 +45,7 @@ import {
 } from './utils/cpuFractalDE';
 import { getDeepZoomDprBudget, getDprBounds } from './utils/dpr';
 import type { Df64KernelMode, GpuTierConfig } from './utils/gpuTier';
-import { takeWallpaperScreenshot } from './utils/screenshot';
+import { getWallpaperDimensions, takeWallpaperScreenshot } from './utils/screenshot';
 import { PWA_RELOAD_VIEW_STORAGE_KEY, setPwaReloadHooks } from './utils/pwa';
 import {
   type DecodedViewHash,
@@ -394,6 +394,7 @@ export default function App() {
   const topRightRef = useRef<HTMLDivElement | null>(null);
   const dockOverlayRef = useRef<HTMLDivElement | null>(null);
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
+  const [captureDims, setCaptureDims] = useState<{ finalWidth: number; finalHeight: number } | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [navNotice, setNavNotice] = useState<string | null>(null);
   const [navMode, setNavMode] = useState<'inspect' | 'fly'>('inspect');
@@ -2043,6 +2044,8 @@ export default function App() {
   const handleScreenshot = async () => {
     if (isCapturingRef.current || isWebGpuUnavailable) return;
     setCaptureError(null);
+    const { finalWidth, finalHeight } = getWallpaperDimensions();
+    setCaptureDims({ finalWidth, finalHeight });
     isCapturingRef.current = true;
     setIsCapturing(true);
     try {
@@ -2229,10 +2232,12 @@ export default function App() {
           <div className="fd-surface-dialog px-8 py-7 flex flex-col items-center text-center max-w-sm w-full">
             <Icon name="spinner" size={44} className="fd-accent-text animate-spin motion-reduce:animate-none mb-5" />
             <h2 id="capture-overlay-title" className="font-serif text-2xl font-normal fd-ink mb-1.5">
-              Rendering 4K Wallpaper
+              Rendering Wallpaper
             </h2>
             <p className="font-sans text-[11px] uppercase tracking-widest fd-muted tabular-nums">
-              3840 × 2160 · ACES HDR
+              {captureDims
+                ? `${captureDims.finalWidth} × ${captureDims.finalHeight} px`
+                : 'Native Resolution'}
             </p>
           </div>
         </div>
@@ -2302,11 +2307,11 @@ export default function App() {
             type="button"
             onClick={handleScreenshot}
             disabled={isCapturing || isWebGpuUnavailable}
-            aria-label="Download Ultra-HD Wallpaper"
+            aria-label="Save Wallpaper"
             title={
               isWebGpuUnavailable
                 ? 'WebGPU unavailable — wallpaper export disabled'
-                : 'Download Ultra-HD Wallpaper (4K)'
+                : 'Save Native-Resolution Wallpaper'
             }
             className={`${navBtnCls} ${isCapturing ? 'fd-accent-text cursor-wait' : ''}`}
           >

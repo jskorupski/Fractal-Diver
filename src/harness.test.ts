@@ -1,12 +1,20 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   checkDistFreshness,
   isWebGpuValidationWarning,
   parseViewportSpec,
 } from '../scripts/lib/agent-harness';
+import {
+  DEFAULT_REMOTE_PREVIEW_MAX_BYTES,
+  REMOTE_PROXY_HARD_LIMIT_BYTES,
+  ensureRemoteSafePreviewImage,
+  ensureRemoteSafePreviewTargets,
+  hasNativeSips,
+} from '../scripts/lib/preview-image-limit';
 import { expandSceneSpec } from '../scripts/ui-probe';
 import { FRACTAL_NAMES } from './constants/fractals';
 
@@ -120,5 +128,108 @@ describe('Playwright Verification Harness Helpers', () => {
     expect(isWebGpuValidationWarning('Download the React DevTools for a better experience')).toBe(
       false,
     );
+  });
+
+  it('passes through preview images within budget and compresses oversized PNGs below the remote proxy cap', () => {
+    expect(DEFAULT_REMOTE_PREVIEW_MAX_BYTES).toBeLessThan(REMOTE_PROXY_HARD_LIMIT_BYTES * 0.72);
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fd-preview-limit-'));
+    tempDirs.push(tmpRoot);
+
+    // Helper to synthesize a valid multi-color RGBA PNG without external deps
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+    const crc32 = (buf: Buffer): number => {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const pngChunk = (type: string, data: Buffer): Buffer => {
+      const typeBuf = Buffer.from(type, 'ascii');
+      const lenBuf = Buffer.alloc(4);
+      lenBuf.writeUInt32BE(data.length, 0);
+      const crcBuf = Buffer.alloc(4);
+      crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+      return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+    };
+    const makeGradientDetailPng = (w: number, h: number): Buffer => {
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(w, 0);
+      ihdr.writeUInt32BE(h, 4);
+      ihdr[8] = 8; // bit depth
+      ihdr[9] = 2; // RGB
+      const raw = Buffer.alloc(h * (1 + w * 3));
+      for (let y = 0; y < h; y++) {
+        const row = y * (1 + w * 3);
+        raw[row] = 0;
+        for (let x = 0; x < w; x++) {
+          const wave = Math.sin(x * 0.08) * Math.cos(y * 0.08);
+          raw[row + 1 + x * 3] = Math.round(((x / w) * 0.65 + (wave * 0.5 + 0.5) * 0.35) * 255);
+          raw[row + 2 + x * 3] = Math.round(((y / h) * 0.6 + ((x ^ y) & 15) / 40) * 255);
+          raw[row + 3 + x * 3] = Math.round((((x + y) % 127) / 127) * 255);
+        }
+      }
+      const idat = zlib.deflateSync(raw, { level: 0 });
+      return Buffer.concat([
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+        pngChunk('IHDR', ihdr),
+        pngChunk('IDAT', idat),
+        pngChunk('IEND', Buffer.alloc(0)),
+      ]);
+    };
+
+    const smallPath = path.join(tmpRoot, 'small.png');
+    const bigPath = path.join(tmpRoot, 'oversized.png');
+    fs.writeFileSync(smallPath, makeGradientDetailPng(32, 32));
+    fs.writeFileSync(bigPath, makeGradientDetailPng(360, 240));
+
+    const smallBytes = fs.statSync(smallPath).size;
+    const bigBytes = fs.statSync(bigPath).size;
+    expect(smallBytes).toBeLessThan(20_000);
+    expect(bigBytes).toBeGreaterThan(80_000);
+
+    // 1. Pass-through check for files already within budget
+    const smallRes = ensureRemoteSafePreviewImage(smallPath, { maxBytes: 25_000 });
+    expect(smallRes.status).toBe('ok');
+    expect(smallRes.compressed).toBe(false);
+    expect(smallRes.previewPath).toBe(smallPath);
+    expect(smallRes.finalBytes).toBe(smallBytes);
+
+    if (hasNativeSips()) {
+      // 2. Sibling-copy compression mode leaves original intact and emits valid JPEG under budget
+      const bigRes = ensureRemoteSafePreviewImage(bigPath, { maxBytes: 25_000 });
+      expect(bigRes.status).toBe('compressed');
+      expect(bigRes.compressed).toBe(true);
+      expect(bigRes.previewPath).toBe(path.join(tmpRoot, 'oversized.jpg'));
+      expect(bigRes.finalBytes).toBeLessThanOrEqual(25_000);
+      expect(fs.existsSync(bigPath)).toBe(true);
+      const jpegHeader = fs.readFileSync(bigRes.previewPath).subarray(0, 2);
+      expect(jpegHeader[0]).toBe(0xff);
+      expect(jpegHeader[1]).toBe(0xd8);
+
+      // 3. Directory sweep with replace=true keeps small.png untouched and removes oversized PNG
+      const replaceDir = path.join(tmpRoot, 'replace-dir');
+      fs.mkdirSync(replaceDir);
+      fs.copyFileSync(smallPath, path.join(replaceDir, 'ok.png'));
+      fs.copyFileSync(bigPath, path.join(replaceDir, 'huge.png'));
+
+      const batch = ensureRemoteSafePreviewTargets([replaceDir], {
+        maxBytes: 25_000,
+        replace: true,
+      });
+      expect(batch).toHaveLength(2);
+      const hugeEntry = batch.find((r) => r.originalPath.endsWith('huge.png'));
+      const okEntry = batch.find((r) => r.originalPath.endsWith('ok.png'));
+      expect(okEntry?.status).toBe('ok');
+      expect(hugeEntry?.status).toBe('compressed');
+      expect(hugeEntry?.previewPath.endsWith('huge.jpg')).toBe(true);
+      expect(fs.existsSync(path.join(replaceDir, 'huge.png'))).toBe(false);
+      expect(fs.existsSync(path.join(replaceDir, 'huge.jpg'))).toBe(true);
+      expect(fs.existsSync(path.join(replaceDir, 'ok.png'))).toBe(true);
+    }
   });
 });

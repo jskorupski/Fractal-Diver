@@ -36,7 +36,7 @@ describe('HelpDialog', () => {
 
     const closeBtn = screen.getByRole('button', { name: /Close navigation guide/i });
     expect(document.activeElement).toBe(closeBtn);
-    expect(screen.getByText(/Share & 4K Export/i)).toBeInTheDocument();
+    expect(screen.getByText(/Save & Share/i)).toBeInTheDocument();
 
     // Switching to Touch mode reveals touch gesture bindings
     await act(async () => {

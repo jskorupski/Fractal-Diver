@@ -4,7 +4,7 @@ High-level architecture guide for **Fractal Diver**, a real-time 3D fractal expl
 
 ### Deep-Dive Documentation Index
 - **[docs/SHADER_MATH.md](./SHADER_MATH.md)** — 3-limb eye splitting, dual-regime `f32`/`df64`/`72-bit tf` math, hoisted `zeroMask: u32`, runtime GPU `FMA` self-test vs lean 4/3-barrier `SPLIT`, hollow-shell raymarching, View Peel, continuous pixel-cone LOD, linear HDR, and `wgslCompactPlugin` rules.
-- **[docs/CAMERA_AND_PERFORMANCE.md](./CAMERA_AND_PERFORMANCE.md)** — Canonical `CameraState64`, Powers-of-Ten zoom, unified 4-regime orbit, Inspect vs Fly wide-angle lens & 360° Free-Look, hardware tiering, DPR budgeting, 4-tier EMA + `forceInteractiveF32` controller, ping-pong `WebGPURenderer` lifecycle, and tiled 4K export.
+- **[docs/CAMERA_AND_PERFORMANCE.md](./CAMERA_AND_PERFORMANCE.md)** — Canonical `CameraState64`, Powers-of-Ten zoom, unified 4-regime orbit, Inspect vs Fly wide-angle lens & 360° Free-Look, hardware tiering, DPR budgeting, 4-tier EMA + `forceInteractiveF32` controller, ping-pong `WebGPURenderer` lifecycle, and tiled wallpaper export.
 - **[AGENTS.md](../AGENTS.md)** — Workspace map, non-negotiable guardrails, skill routing, and verification commands.
 
 ---
@@ -50,7 +50,7 @@ Every parameter transformation is mirrored bit-for-bit across WGSL `f32`, WGSL `
 - **Dual-Zone Spatial Layout (`App.tsx`)**:
   - **Bottom Studio Dock**: `[ World Gallery ▾ | Undo | Redo | Slice | Sculpt ]` with `>= 44×44px` tap targets anchoring mutually-exclusive popovers (desktop), bottom sheets (mobile portrait), or right-edge drawers (mobile landscape).
   - **Right-Edge Vernier Camera Rail (`camera-rail`)**: Default **Inspect** mode (`+` / ticked `scale-readout` + `Max` / `−` / pure-camera `Fit` / calm `Fly` toggle) vs opt-in **Fly** mode (`M` or `fly-mode-btn`, `Esc` exit — brass-active `Fly`, swapping `+`/`−` in-place to tap/hold `▲ Fwd` / `▼ Back` thrusters, widening lens FOV, and switching drag to 360° Free-Look). Auto-hides on narrow/short viewports when a sheet opens (`<main data-panel-open="true">`).
-  - **Top-Right Utility Bar**: Desktop `Share`, camera-only 4K Wallpaper button, `?` segmented `Mouse & Keys` / `Touch` `<dialog closedby="any">` Navigation Guide (`HelpDialog.tsx`), and `⋯` overflow (`Share View` on mobile, `Reset View`, `Engine Telemetry`, `Hide UI` `H`, GitHub link).
+  - **Top-Right Utility Bar**: Desktop `Share`, camera-only native-resolution Wallpaper button, `?` segmented `Mouse & Keys` / `Touch` `<dialog closedby="any">` Navigation Guide (`HelpDialog.tsx`), and `⋯` overflow (`Share View` on mobile, `Reset View`, `Engine Telemetry`, `Hide UI` `H`, GitHub link).
   - **Engine Telemetry (`DebugPanel.tsx`)**: Top-right popover / mobile bottom sheet polling at 2 Hz, showing FPS, frame ms, `FMA`/`SPLIT` kernel badge (`df64-kernel-badge`) beside unchanged `F32`/`DF64`/`TF72` `.fd-accent-pill`, DPR/Tiles/Tier/Buffer, Settle bar, and a 2-column `Interactive`/`Settled` deferred Enter/Blur override matrix (`Auto` → `resetKnobs()`).
 - **Orthogonal Slicer & View Peel (`SlicerControls.tsx`)**: `X | Y | Z | View` (`axis 0..3`) is strictly user-controlled — navigation (`Fly`, `Fit`, `Dive`, `WASD`) never silently disables or re-enables Slicer.
 - **Compositor Performance Guardrails**: Live HUD docks, bars, rails, and panels never use `backdrop-filter: blur(...)` (reserved strictly for `dialog::backdrop`, enforced in `src/seo.test.ts`). Fading fixed HUD wrappers use `contain: layout style` + `will-change: opacity`, and dragging sliders dissolves panel chrome around the active control.

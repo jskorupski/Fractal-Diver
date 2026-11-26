@@ -477,18 +477,37 @@ describe('App Component', () => {
     vi.restoreAllMocks();
   });
 
-  it('handles screenshot capture', async () => {
-    // Mock the screenshot utility
+  it('handles screenshot capture and displays actual native resolution in capture overlay', async () => {
     const screenshotUtils = await import('./utils/screenshot');
-    vi.spyOn(screenshotUtils, 'takeWallpaperScreenshot').mockResolvedValue(undefined);
+    vi.spyOn(screenshotUtils, 'getWallpaperDimensions').mockReturnValue({
+      finalWidth: 1440,
+      finalHeight: 900,
+      renderWidth: 2880,
+      renderHeight: 1800,
+    });
+    let resolveCapture!: () => void;
+    vi.spyOn(screenshotUtils, 'takeWallpaperScreenshot').mockImplementation(
+      () =>
+        new Promise<void>((res) => {
+          resolveCapture = res;
+        }),
+    );
 
     render(<App />);
 
-    const screenshotButton = screen.getByTitle(/Download Ultra-HD Wallpaper/i);
+    const screenshotButton = screen.getByTitle(/Save Native-Resolution Wallpaper/i);
     expect(screenshotButton).toBeInTheDocument();
 
-    await act(async () => {
+    act(() => {
       fireEvent.click(screenshotButton);
+    });
+
+    expect(screen.getByText('Rendering Wallpaper')).toBeInTheDocument();
+    expect(screen.getByText('1440 × 900 px')).toBeInTheDocument();
+    expect(screen.queryByText(/4K|3840 × 2160|ACES/)).toBeNull();
+
+    await act(async () => {
+      resolveCapture();
     });
 
     expect(screenshotUtils.takeWallpaperScreenshot).toHaveBeenCalled();
@@ -563,7 +582,7 @@ describe('App Component', () => {
     vi.spyOn(screenshotUtils, 'takeWallpaperScreenshot').mockRejectedValueOnce(new Error('GPU OOM'));
 
     render(<App />);
-    const screenshotButton = screen.getByTitle(/Download Ultra-HD Wallpaper/i);
+    const screenshotButton = screen.getByTitle(/Save Native-Resolution Wallpaper/i);
 
     await act(async () => {
       fireEvent.click(screenshotButton);
@@ -1644,7 +1663,7 @@ describe('App Component', () => {
       new Error('WebGPU lost'),
     );
     await act(async () => {
-      fireEvent.click(screen.getByTitle(/Download Ultra-HD Wallpaper/i));
+      fireEvent.click(screen.getByTitle(/Save Native-Resolution Wallpaper/i));
     });
     const alertEl = screen.getByTestId('capture-error-alert');
     expect(alertEl).toHaveAttribute('role', 'alert');

@@ -10,6 +10,10 @@ import {
   waitForFractalSettled,
   type PreviewServerHandle,
 } from './lib/agent-harness.js';
+import {
+  ensureRemoteSafePreviewImage,
+  formatByteSize,
+} from './lib/preview-image-limit.js';
 
 interface CliOptions {
   outDir: string;
@@ -433,10 +437,10 @@ async function composeOgImage(
 
         ctx.fillStyle = '#B5AFA4';
         ctx.font = '400 19px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillText('64-bit deep zoom, CSG slicing, interior flight & 4K export.', bx, 406);
+        ctx.fillText('64-bit deep zoom, CSG slicing, interior flight & wallpapers.', bx, 406);
 
         // Functional capability plates (sharp 2px double-hairline Copperplate Folio tags)
-        const tags = ['10¹³× Zoom', '6 Worlds', 'CSG Slicer', '4K Export'];
+        const tags = ['10¹³× Zoom', '6 Worlds', 'CSG Slicer', 'Wallpapers'];
         let tx = bx;
         const ty = 446;
         ctx.font = '500 13.5px ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -709,12 +713,20 @@ async function main(): Promise<void> {
       ogBytes: ogJpg.length,
       faviconSvgBytes: Buffer.byteLength(faviconSvg, 'utf8'),
     });
-    const sheetPath = path.join(opts.outDir, 'launcher-and-og-preview.png');
-    fs.writeFileSync(sheetPath, contactSheet);
+    const rawSheetPath = path.join(opts.outDir, 'launcher-and-og-preview.png');
+    fs.writeFileSync(rawSheetPath, contactSheet);
+    const checkedSheet = ensureRemoteSafePreviewImage(rawSheetPath, { replace: true });
+    const sheetPath = checkedSheet.previewPath;
 
     console.log(`[generate-icons] Wrote public/og-image.jpg (${(ogJpg.length / 1024).toFixed(1)} KB)`);
     console.log(`[generate-icons] Wrote public/favicon.ico (16/32/48) & PNG/SVG icons (${Buffer.byteLength(faviconSvg, 'utf8')} B)`);
-    console.log(`[generate-icons] Wrote verification sheet -> ${sheetPath}`);
+    if (checkedSheet.status === 'compressed') {
+      console.log(
+        `[generate-icons] Compressed oversized verification sheet (${formatByteSize(checkedSheet.originalBytes)} -> ${formatByteSize(checkedSheet.finalBytes)}) -> ${sheetPath}`,
+      );
+    } else {
+      console.log(`[generate-icons] Wrote verification sheet -> ${sheetPath}`);
+    }
   } finally {
     await browser.close().catch(() => {});
     if (server) {

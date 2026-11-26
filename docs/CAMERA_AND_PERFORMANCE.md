@@ -30,7 +30,7 @@ All regimes use FOV/parallax-normalized `computeOrbitSensitivity` (`G_target = 1
 ### Inspect vs. Fly Mode & Push-Through Flight
 - **Inspect Mode (Default)**: Studio `focalLength = 1.5` (`INSPECT_FOCAL_LENGTH`); double-click/double-tap (`computeDiveTarget(..., allowPhase = false)`) dives radially with `0°` roll drift while staying safely outside surfaces; right rail shows `+` (`computeZoomInTarget`), ticked `scale-readout` + `Max`, `−` (`computeSurfaceTarget`), pure-camera `Fit` (`computeFitEscapeTarget`), and muted `Fly`.
 - **Fly Mode (`M` or `fly-mode-btn`, `Esc` exits)**:
-  - Smoothly widens `uniformParameters.x` via `getCameraFocalLength` (`0.90` landscape / `0.70` portrait mobile), synchronized across WGSL `pixelScale` / `focalOctaves`, 1:1 drag sensitivity, `screenToRay`, and 4K export.
+  - Smoothly widens `uniformParameters.x` via `getCameraFocalLength` (`0.90` landscape / `0.70` portrait mobile), synchronized across WGSL `pixelScale` / `focalOctaves`, 1:1 drag sensitivity, `screenToRay`, and wallpaper export.
   - Short-circuits canvas drag to a **zero-ray static `look`** session (negated `dx/dy` direct-manipulation 360° Free-Look, skipping end-of-drag `refreshInteriorFromView` when `position`/`focusDist` didn't change).
   - Swaps `+`/`−` in-place to symmetric tap/hold **`Fwd` (`▲`)** / **`Back` (`▼`)** thrusters (`computeFlyStep`, `0.18 * D` tap / `0.55 * D/s` continuous RAF glide) with automatic tight-crevice slowdown, open-space cruise speed ramp, and push-through across unsliced crusts, thin world-sliced ribs, and live `View` Peel cuts. Continuous hold ticks pass `{ skipInsideResolve: isRepeat || slicer.enabled, curInsideHint }` to avoid 60Hz interior-resolve churn and refresh interior state once on release.
   - `W`/`S` (`↑`/`↓`) fly anytime, `A`/`D` (`←`/`→`) call `computeStrafeStep`, `Q`/`E` call `computeRollStep` (`+Z` local barrel roll), and `Fit` (`F`/`0`) re-frames cleanly without ever silently toggling Slicer.
@@ -112,9 +112,9 @@ Shared uniform/material builders live in [`src/utils/fractalPipeline.ts`](../src
 
 ---
 
-## 5. Tiled 4K Wallpaper Export (`src/utils/screenshot.ts`)
+## 5. Tiled Native-Resolution Wallpaper Export (`src/utils/screenshot.ts`)
 
-`takeWallpaperScreenshot` renders an independent, ultra-sharp capture up to `3840 px` wide:
+`takeWallpaperScreenshot` renders an independent, supersampled capture matched to the display's native physical screen size (`getWallpaperDimensions()`, capped at `3840 px` on the longest edge):
 1. Validates finite `cameraPosition` and accepts canonical `(cameraPosition, focusDist)` (with legacy `zoom`/`offset` fallback) plus active `focalLength` (`getCameraFocalLength`), slicer/View Peel, and curated params.
 2. Runs `probeHardwareFma(device)` in `df64` mode to match live hardware-`fma` vs lean `SPLIT` acceleration.
 3. Accumulates **4 Halton linear-HDR samples** into `HalfFloatType` ping-pong `RenderTarget`s in `~400k` (`f32`) / `~80k` (`df64`) px horizontal scissor strips (with `onSubmittedWorkDone()` + `setTimeout(0)` yields + `device.lost` guards per sample).

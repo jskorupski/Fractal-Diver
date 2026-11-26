@@ -17,6 +17,7 @@
     "probe:ui": "tsx scripts/ui-probe.ts",
     "probe:catalog": "tsx scripts/ui-probe.ts --scene catalog --viewports desktop",
     "probe:perf": "tsx scripts/perf-probe.ts",
+    "preview:compress": "tsx scripts/optimize-preview-images.ts",
     "generate:icons": "tsx scripts/generate-icons.ts",
     "deploy": "npm run build && wrangler deploy"
   },

@@ -34,7 +34,7 @@ Switch between six distinct mathematical structures anytime from the bottom dock
 - **Inspect Mode & Wide-Angle Fly Mode**: Start in **Inspect** mode to orbit outer forms, surface formations, and interior rooms cleanly without accidentally clipping through walls. Switch to **Fly** mode anytime (`M` or the right-rail Fly button) for a wide-angle explorer lens, **360° Free-Look**, and continuous **Fwd / Back** thrusters to cruise through arches, tunnels, and hollow interiors on both touchscreens and desktops.
 - **Cross-Section Slicer & View Peel**: Cut cleanly along world **X**, **Y**, or **Z** planes to inspect internal symmetry, or switch to **View Peel** to shave away front layers right along your line of sight at any magnification.
 - **Live Geometry & Color Sculpting**: Reshape each fractal and customize its palette in real time. Dragging any slider dissolves the surrounding panel chrome so the live fractal dominates the viewport, and each world's geometric emblem in the gallery adapts live to your chosen colors.
-- **Undo / Redo, Shareable Links & 4K Wallpapers**: Step backward and forward through your exploration history, share exact deep-zoom discoveries with a single URL link (preserving coordinates, sculpted shape, colors, and slice plane), or save supersampled **4K JPEG wallpapers**.
+- **Undo / Redo, Shareable Links & Native Wallpapers**: Step backward and forward through your exploration history, share exact deep-zoom discoveries with a single URL link (preserving coordinates, sculpted shape, colors, and slice plane), or save supersampled **JPEG wallpapers** matched to your screen's native resolution.
 - **Works Offline (PWA)**: Install Fractal Diver to your home screen or desktop to launch and explore offline.
 
 ---
@@ -55,7 +55,7 @@ Switch between six distinct mathematical structures anytime from the bottom dock
 | **Undo / Redo View** | Bottom dock **Undo** / **Redo**, `⌘Z` / `⌘⇧Z`, or `Backspace` | Bottom dock **Undo** / **Redo** |
 | **Slice & View Peel** | **Slice** (`X`) | **Slice** |
 | **Sculpt & Colors** | **Sculpt** (`P`) | **Sculpt** |
-| **Save 4K Wallpaper** | Top-right camera button | Top-right camera button |
+| **Save Wallpaper** | Top-right camera button | Top-right camera button |
 | **Share Current View** | Top-right **Share** button | **⋯** menu → **Share View** |
 | **Navigation Guide** | Top-right **?** button or `?` key | Top-right **?** button |
 | **Reset / Hide UI / Telemetry** | **⋯** menu (`Shift+R` Reset · `H` Hide UI · `Alt+D` Telemetry) | **⋯** menu |
@@ -124,7 +124,7 @@ Open [`http://localhost:3000`](http://localhost:3000) in a WebGPU-capable browse
 
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System topology, fractal parameter catalog, HUD & PWA architecture, and verification strategy.
 - **[docs/SHADER_MATH.md](docs/SHADER_MATH.md)** — Dual-regime `f32`/`df64`/`72-bit tf` math, runtime `FMA` vs. lean `SPLIT`, raymarching, LOD, and WGSL compaction rules.
-- **[docs/CAMERA_AND_PERFORMANCE.md](docs/CAMERA_AND_PERFORMANCE.md)** — Canonical `CameraState64`, 4-regime orbit, Inspect vs. Fly physics, hardware tiering, adaptive control, ping-pong lifecycle, and 4K export.
+- **[docs/CAMERA_AND_PERFORMANCE.md](docs/CAMERA_AND_PERFORMANCE.md)** — Canonical `CameraState64`, 4-regime orbit, Inspect vs. Fly physics, hardware tiering, adaptive control, ping-pong lifecycle, and native wallpaper export.
 - **[AGENTS.md](AGENTS.md)** — Concise contributor & AI-agent workspace guide and skill routing.
 
 ## License

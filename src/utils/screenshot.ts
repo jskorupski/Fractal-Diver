@@ -69,16 +69,16 @@ function positiveFinite(val: unknown, fallback: number): number {
 }
 
 /**
- * Renders and downloads an Ultra-HD JPEG wallpaper of the current fractal view.
- *
- * Creates an isolated offscreen `WebGPURenderer`, allocates ping-pong `HalfFloatType`
- * `RenderTarget`s, accumulates 4 Halton-jittered samples in horizontal scissor strips
- * (`~400k` px / yield every 5 strips in `f32`, or `~80k` px / yield every strip in `df64`
- * with `device.lost` guards), blits once to the tone-mapped `SRGBColorSpace` +
- * `ACESFilmicToneMapping` canvas, synchronously captures & bicubic-downsamples to native
- * resolution (capped at `3840px`), and disposes all offscreen resources before `renderer.dispose()`.
+ * Computes the offscreen render and output dimensions for a native-resolution wallpaper capture:
+ * matches the display's physical screen pixels (`screen * devicePixelRatio`), supersamples `2×` on
+ * `1×`-DPR screens, and caps the longest edge at `3840px`.
  */
-export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) => {
+export function getWallpaperDimensions(): {
+  finalWidth: number;
+  finalHeight: number;
+  renderWidth: number;
+  renderHeight: number;
+} {
   const safeDpr = positiveFinite(window.devicePixelRatio, 1);
   const rawScreenW = positiveFinite(window.screen?.width, positiveFinite(window.innerWidth, 1920));
   const rawScreenH = positiveFinite(window.screen?.height, positiveFinite(window.innerHeight, 1080));
@@ -95,6 +95,21 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
   const finalHeight = Math.max(1, Math.round(Math.min(nativeHeight, nativeHeight * scale)));
   const renderWidth = Math.max(1, Math.round(nativeWidth * scale));
   const renderHeight = Math.max(1, Math.round(nativeHeight * scale));
+  return { finalWidth, finalHeight, renderWidth, renderHeight };
+}
+
+/**
+ * Renders and downloads a native-resolution JPEG wallpaper of the current fractal view.
+ *
+ * Creates an isolated offscreen `WebGPURenderer`, allocates ping-pong `HalfFloatType`
+ * `RenderTarget`s, accumulates 4 Halton-jittered samples in horizontal scissor strips
+ * (`~400k` px / yield every 5 strips in `f32`, or `~80k` px / yield every strip in `df64`
+ * with `device.lost` guards), blits once to the tone-mapped `SRGBColorSpace` +
+ * `ACESFilmicToneMapping` canvas, synchronously captures & bicubic-downsamples to native
+ * screen resolution (capped at `3840px`), and disposes all offscreen resources before `renderer.dispose()`.
+ */
+export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) => {
+  const { finalWidth, finalHeight, renderWidth, renderHeight } = getWallpaperDimensions();
 
   const renderCanvas = document.createElement('canvas');
   renderCanvas.width = renderWidth;

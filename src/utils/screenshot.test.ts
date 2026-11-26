@@ -1,4 +1,4 @@
-import { takeWallpaperScreenshot } from './screenshot';
+import { getWallpaperDimensions, takeWallpaperScreenshot } from './screenshot';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as THREE from 'three';
 import { WebGPURenderer, RenderTarget } from 'three/webgpu';
@@ -429,5 +429,47 @@ describe('takeWallpaperScreenshot', () => {
     for (const v of vec3Calls) {
       expect(Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)).toBe(true);
     }
+  });
+
+  it('computes accurate native-resolution wallpaper dimensions capped at 3840px across DPR tiers', () => {
+    // 1x 1920x1080 desktop -> 2x supersampled render, native 1920x1080 output
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
+    Object.defineProperty(window, 'screen', { value: { width: 1920, height: 1080 }, configurable: true });
+    expect(getWallpaperDimensions()).toEqual({
+      finalWidth: 1920,
+      finalHeight: 1080,
+      renderWidth: 3840,
+      renderHeight: 2160,
+    });
+
+    // 2x 1440x900 laptop -> native 2880x1800 output (not falsely 3840x2160)
+    Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+    Object.defineProperty(window, 'screen', { value: { width: 1440, height: 900 }, configurable: true });
+    expect(getWallpaperDimensions()).toEqual({
+      finalWidth: 2880,
+      finalHeight: 1800,
+      renderWidth: 2880,
+      renderHeight: 1800,
+    });
+
+    // 3x 390x844 phone -> native 1170x2532 portrait output
+    Object.defineProperty(window, 'devicePixelRatio', { value: 3, configurable: true });
+    Object.defineProperty(window, 'screen', { value: { width: 390, height: 844 }, configurable: true });
+    expect(getWallpaperDimensions()).toEqual({
+      finalWidth: 1170,
+      finalHeight: 2532,
+      renderWidth: 1170,
+      renderHeight: 2532,
+    });
+
+    // 2x 2560x1440 (5K) -> capped to 3840x2160
+    Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+    Object.defineProperty(window, 'screen', { value: { width: 2560, height: 1440 }, configurable: true });
+    expect(getWallpaperDimensions()).toEqual({
+      finalWidth: 3840,
+      finalHeight: 2160,
+      renderWidth: 3840,
+      renderHeight: 2160,
+    });
   });
 });

@@ -17,6 +17,11 @@ import {
   type ViewportPreset,
 } from './lib/agent-harness.js';
 import { FRACTAL_NAMES } from '../src/constants/fractals.js';
+import {
+  DEFAULT_REMOTE_PREVIEW_MAX_BYTES,
+  ensureRemoteSafePreviewImage,
+  formatByteSize,
+} from './lib/preview-image-limit.js';
 
 const BUILTIN_SCENES = new Set([
   'default',
@@ -63,6 +68,8 @@ interface CliOptions {
   panels: string[];
   contactSheet: boolean;
   pwaCheck: boolean;
+  compressPreviews: boolean;
+  maxPreviewBytes: number;
 }
 
 /**
@@ -136,6 +143,8 @@ Options:
   --view-json <json>    JSON object passed to window.__FRACTAL_DIVER_DEBUG__.setView(...)
   --panels <list>       Comma-separated HUD panels to open: params,slicer,debug
   --no-contact-sheet    Disable generating probe-contact-sheet.png when >= 2 captures run
+  --no-compress-previews Disable auto-compressing oversized preview PNGs (> 1.4 MB) to JPEG
+  --max-preview-bytes <n> Byte ceiling for auto-compressing preview outputs (Default: ${DEFAULT_REMOTE_PREVIEW_MAX_BYTES})
   --skip-pwa-check      Skip offline Service Worker & PWA readiness check
   --port <number>       Base local preview port (Default: 4180)
   --prefix <string>     Optional filename prefix (e.g. "after-")
@@ -160,6 +169,8 @@ function parseArgs(argv: string[]): CliOptions {
   let panels: string[] = [];
   let contactSheet = true;
   let pwaCheck = true;
+  let compressPreviews = true;
+  let maxPreviewBytes = DEFAULT_REMOTE_PREVIEW_MAX_BYTES;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -196,6 +207,14 @@ function parseArgs(argv: string[]): CliOptions {
       panels = tokens;
     } else if (arg === '--no-contact-sheet') {
       contactSheet = false;
+    } else if (arg === '--no-compress-previews') {
+      compressPreviews = false;
+    } else if (arg === '--max-preview-bytes') {
+      const parsedMax = Number(argv[++i]);
+      if (!Number.isFinite(parsedMax) || parsedMax <= 0) {
+        throw new Error('--max-preview-bytes must be a positive integer.');
+      }
+      maxPreviewBytes = Math.floor(parsedMax);
     } else if (arg === '--skip-pwa-check') {
       pwaCheck = false;
     } else if (arg === '--lan') {
@@ -225,6 +244,8 @@ function parseArgs(argv: string[]): CliOptions {
     panels,
     contactSheet,
     pwaCheck,
+    compressPreviews,
+    maxPreviewBytes,
   };
 }
 
@@ -522,8 +543,20 @@ async function main(): Promise<void> {
               scene === 'hud-hidden' ? null : await auditViewportGeometry(page, viewport);
 
             const filename = `${opts.prefix}${scene}--${viewport.name}.png`;
-            const filePath = path.join(opts.outDir, filename);
+            let filePath = path.join(opts.outDir, filename);
             const png = await page.screenshot({ path: filePath, type: 'png' });
+            if (opts.compressPreviews) {
+              const checked = ensureRemoteSafePreviewImage(filePath, {
+                maxBytes: opts.maxPreviewBytes,
+                replace: true,
+              });
+              if (checked.status === 'compressed') {
+                console.log(
+                  `[ui-probe] compressed oversized preview ${filename} (${formatByteSize(checked.originalBytes)} -> ${formatByteSize(checked.finalBytes)}) -> ${path.basename(checked.previewPath)}`,
+                );
+                filePath = checked.previewPath;
+              }
+            }
 
             const snapshotErrors: RuntimeErrorCollector = {
               pageErrors: [...errors.pageErrors],
@@ -589,9 +622,22 @@ async function main(): Promise<void> {
           }
 
           if (opts.contactSheet && captured.length >= 2) {
-            const sheetPath = path.join(opts.outDir, `${opts.prefix}probe-contact-sheet.png`);
-            await renderContactSheet(utilPage, captured, sheetPath);
-            console.log(`[ui-probe] wrote contact sheet -> ${sheetPath}`);
+            const rawSheetPath = path.join(opts.outDir, `${opts.prefix}probe-contact-sheet.png`);
+            await renderContactSheet(utilPage, captured, rawSheetPath);
+            let finalSheetPath = rawSheetPath;
+            if (opts.compressPreviews) {
+              const checked = ensureRemoteSafePreviewImage(rawSheetPath, {
+                maxBytes: opts.maxPreviewBytes,
+                replace: true,
+              });
+              if (checked.status === 'compressed') {
+                finalSheetPath = checked.previewPath;
+                console.log(
+                  `[ui-probe] compressed oversized contact sheet (${formatByteSize(checked.originalBytes)} -> ${formatByteSize(checked.finalBytes)}) -> ${finalSheetPath}`,
+                );
+              }
+            }
+            console.log(`[ui-probe] wrote contact sheet -> ${finalSheetPath}`);
           }
         } finally {
           await utilContext.close();

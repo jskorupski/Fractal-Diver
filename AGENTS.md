@@ -23,7 +23,7 @@ Load the matching reference before editing a subsystem:
 | :--- | :--- | :--- |
 | System topology, fractal catalog, HUD, PWA, build pipeline | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | — |
 | WGSL raymarching, `f32`/`df64`/`tf` precision, `FMA` vs Lean `SPLIT`, LOD, DE clamps, `wgslCompactPlugin` | [`docs/SHADER_MATH.md`](./docs/SHADER_MATH.md) | `wgsl-fractal-authoring` |
-| Camera physics (`cpuFractalDE`), Inspect vs Fly, hardware tiering, DPR, EMA adaptation, ping-pong `WebGPURenderer`, 4K export | [`docs/CAMERA_AND_PERFORMANCE.md`](./docs/CAMERA_AND_PERFORMANCE.md) | `adaptive-performance-and-camera` |
+| Camera physics (`cpuFractalDE`), Inspect vs Fly, hardware tiering, DPR, EMA adaptation, ping-pong `WebGPURenderer`, wallpaper export | [`docs/CAMERA_AND_PERFORMANCE.md`](./docs/CAMERA_AND_PERFORMANCE.md) | `adaptive-performance-and-camera` |
 | Headless WebGPU UI/catalog probes, layout audits, SVG/ICO/PNG icons, `og-image.jpg` | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | `visual-probe-and-icons` |
 | Ephemeral HTTPS LAN preview (mobile/external WebGPU), pre-release verification, Cloudflare deploy | — | `lan-webgpu-preview-and-deploy` |
 
@@ -45,7 +45,7 @@ Load the matching reference before editing a subsystem:
 | `src/components/FractalCanvas.tsx` | Direct `depth: false` `WebGPURenderer` demand RAF loop, ping-pong `accumRT[0..1]`, scissor tiling (`K ∈ {1..32}`), coupled collinear zoom glide + Chasles arc orbit, zero-flash `flushPendingCanvasResize`, lazy `FMA` swap, `0`-RAF idle lock, and `device.lost` recovery (`MAX_INIT_RETRIES = 3`). |
 | `src/hooks/usePerformanceAdaptation.ts` | Asymmetric EMA controller: Tier 0 + 4-tier interactive cascade (`DPR → Steps → Epsilon → Iterations`), sticky `forceInteractiveF32` valve (`< 10000×`), `'settled-slice'` `K` tile splitting + per-fractal tile memory, `manualSettledOverride`, and `resetKnobs()`. |
 | `src/hooks/useFractalInteraction.ts` | Mouse, wheel, and touch handlers powered by `probeRay64`: pointer-centered Powers-of-Ten zoom, 1:1 pan with clearance cushion, unified 4-regime orbit, zero-ray Fly 360° Look, dive/surface/two-finger-tap gestures, and `touchcancel`/`blur` recovery. |
-| `src/utils/screenshot.ts` | Offscreen `WebGPURenderer` tiled 4K JPEG wallpaper capture (`<= 3840px`, 4 Halton linear-HDR samples, synchronous post-blit `drawImage` readback). |
+| `src/utils/screenshot.ts` | Offscreen `WebGPURenderer` tiled native-resolution JPEG wallpaper capture (`<= 3840px`, 4 Halton linear-HDR samples, synchronous post-blit `drawImage` readback). |
 | `src/components/*.tsx` & `src/utils/theme.ts` | Copperplate Folio HUD: `InteractionInstructions` (Title Lockup A), `FractalSelector` + live geometric `FractalSpecimen` SVGs, `ParameterControls`, `SlicerControls` (`X/Y/Z/View`), `DebugPanel` (`FMA`/`SPLIT` + `F32`/`DF64`/`TF72` + overrides), `HelpDialog` (`<dialog closedby="any">`), `AnchorReticle`, and zero-dependency `Icons`. |
 | `public/sw.js` & `src/utils/pwa.ts` | Silent offline Service Worker (`pwaAutoVersionPlugin` SHA-256 stamp, strict shell precache abort, `fractal-diver-*` cache pruning, `:3000`/`:3443` bypass) + `sessionStorage` view-preserving idle-wake reload hooks. |
 | `src/seo.test.ts` & `src/harness.test.ts` | Enforces SEO/OG/Twitter/JSON-LD/GA4/manifest/icons, MIT license parity, banned bloat packages, fresh `dist/` bundle sanity ceilings (`~1200 KiB` JS guidance), blur-free live HUD guardrails, harness helpers, and `REPO-PORTABILITY-01`. |
@@ -71,6 +71,7 @@ Load the matching reference before editing a subsystem:
 - **Never Stage or Read in `/tmp`, `/private/tmp`, `/var/tmp`, or `/var/folders`**: Never write temporary files to `/tmp` or `/var/tmp`, and never call native file tools (`read_file`, `list_dir`, `grep_search`, `find_by_name`) on `/tmp`, `/private/tmp`, `/var/tmp`, or `/var/folders`.
 - **Route `os.tmpdir()` CLIs into `scratch/`**: When invoking CLIs (such as `modern-web-guidance`) that write overflow files to `os.tmpdir()`, ensure `<appDataDir>/brain/<conversation-id>/scratch` exists first and pass literal `TMPDIR=<appDataDir>/brain/<conversation-id>/scratch` (no `$VAR` expansion or `env` wrapper).
 - **Self-Contained Repository — Never Read Sibling Projects (`ShredBlocks` / `krista-game`, etc.)**: Fractal Diver's Playwright harness (`scripts/`), icon/OG generator (`scripts/generate-icons.ts`), SEO/bundle suite (`src/seo.test.ts`), and offline PWA (`public/sw.js`, `src/utils/pwa.ts`) are 100% self-contained. Never read, list, grep, or copy from sibling repositories (`ShredBlocks` / `krista-game`, `personal-site`, etc.) unless the user explicitly asks in the current turn.
+- **Remote-Safe Preview Images (`<= 1.4 MB`)**: Antigravity Remote's upstream proxy enforces a `2 MiB` (`2,097,152`-byte) reassembly cap. `probe:ui` and `generate:icons` automatically keep preview PNGs `<= 1.4 MB` untouched and compress oversized previews/contact sheets to crisp `.jpg`. Whenever linking any ad-hoc scratch screenshot or contact sheet to the user, run `npm run preview:compress -- <path...>` first and link the returned remote-safe path.
 
 ---
 
@@ -81,7 +82,8 @@ Load the matching reference before editing a subsystem:
 - `node .agents/skills/wgsl-fractal-authoring/scripts/probe-raymarch.mjs` — Fast CPU WGSL raymarch diagnostic across all 6 fractals.
 - `npm run dev` — Local Vite dev server (`0.0.0.0:3000`; WebGPU requires `localhost` or HTTPS).
 - `npm run build` / `npm run preview` / `npm run deploy` — Production bundle and Cloudflare Workers SPA deploy.
-- `npm run probe:ui -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe` — Headless Metal WebGPU visual probe, blackout check, offline PWA check, & layout audit against fresh `dist/`.
+- `npm run probe:ui -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe` — Headless Metal WebGPU visual probe, blackout check, offline PWA check, & layout audit against fresh `dist/` (auto-compresses oversized previews `> 1.4 MB` to JPEG).
 - `npm run probe:catalog -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/catalog-probe` — Render all 6 fractals in one contact sheet against fresh `dist/`.
 - `npm run probe:perf -- --out <appDataDir>/brain/<conversation-id>/scratch/perf-report.json [--baseline <file>]` — Bundle budgets, 0-idle GPU/RAF lock, drag-start latency, 60-frame orbit+zoom & Fly-hold FPS, and live `dist/` `DF64` smoke check.
+- `npm run preview:compress -- <file-or-dir...> [--replace]` — Pass-through check & progressive JPEG compression for any preview image exceeding `1.4 MB` (keeps smaller PNGs untouched).
 - `npm run generate:icons -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/icons` — Regenerate favicons, PWA icons, and `public/og-image.jpg` (optional `--capture-live-og`).

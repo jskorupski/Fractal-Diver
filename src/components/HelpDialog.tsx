@@ -42,7 +42,7 @@ const DESKTOP_SECTIONS: readonly { title: string; wide?: boolean; items: readonl
       ['Switch World', 'Jump directly across all 6 forms', 'fit', ['1', '6']],
       ['Sculpt Parameters', 'Tune geometry & live palette', 'sculpt', ['P']],
       ['Hide UI / Telemetry', 'Clean view or live metrics', 'camera', ['H', '⌥D']],
-      ['Share & 4K Export', 'Copy #v= link or click camera icon', 'camera'],
+      ['Save & Share', 'Copy #v= link or save wallpaper', 'camera'],
     ],
   },
 ];

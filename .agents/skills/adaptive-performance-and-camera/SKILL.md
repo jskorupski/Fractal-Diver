@@ -3,14 +3,14 @@ name: adaptive-performance-and-camera
 description: >-
   Tune and debug Fractal Diver's hardware-tiered adaptive performance controller, ping-pong
   progressive slice accumulation, demand-driven WebGPURenderer lifecycle, DPR budgeting, Powers-of-Ten
-  camera physics, DebugPanel overrides, and tiled 4K wallpaper export. Use when modifying
+  camera physics, DebugPanel overrides, and tiled native-resolution wallpaper export. Use when modifying
   gpuTier.ts, dpr.ts, usePerformanceAdaptation.ts, useFractalInteraction.ts, cpuFractalDE.ts,
   FractalCanvas.tsx, DebugPanel.tsx, App.tsx frame-timing/locking logic, or screenshot.ts.
 ---
 
 # Adaptive Performance, WebGPURenderer Lifecycle & Camera Physics
 
-Use this runbook when tuning hardware tiers, ping-pong accumulation slicing, DPR budgeting, resize/idle-sleep behavior, Powers-of-Ten camera physics, Inspect vs Fly navigation, or 4K wallpaper export.
+Use this runbook when tuning hardware tiers, ping-pong accumulation slicing, DPR budgeting, resize/idle-sleep behavior, Powers-of-Ten camera physics, Inspect vs Fly navigation, or native-resolution wallpaper export.
 
 > **Complete Reference**: Read [`docs/CAMERA_AND_PERFORMANCE.md`](../../../docs/CAMERA_AND_PERFORMANCE.md) for all tier tables, DPR formulas, 4-tier cascade thresholds, `forceInteractiveF32` rules, 4-regime orbit geometry, and WebGPURenderer lifecycle details.
 
@@ -32,7 +32,7 @@ Use this runbook when tuning hardware tiers, ping-pong accumulation slicing, DPR
 4. **Camera Physics, Inspect vs Fly & HUD Compositor Hygiene ([`cpuFractalDE.ts`](../../../src/utils/cpuFractalDE.ts), [`useFractalInteraction.ts`](../../../src/hooks/useFractalInteraction.ts), [`src/index.css`](../../../src/index.css))**:
    - Keep `evalFractalDE64` `Math.fround`-synced with WGSL, feed settled-grade `getCpuNavIterations` to CPU nav probes, preserve unified 4-regime orbit (`turntable` / `surface` / `cavity` / `look`), keep Fly drags short-circuited to zero-ray static `look`, cache `ViewportBounds` per gesture, pass `skipInsideResolve` during hold-to-Fly repeats, and keep Slicer 100% user-controlled.
    - Never add `backdrop-filter: blur(...)` to always-visible HUD docks/bars/rails/panels (reserved solely for `dialog::backdrop`, enforced in `src/seo.test.ts`).
-5. **Tiled 4K Wallpaper Export ([`screenshot.ts`](../../../src/utils/screenshot.ts))**:
+5. **Tiled Native-Resolution Wallpaper Export ([`screenshot.ts`](../../../src/utils/screenshot.ts))**:
    - Validate finite `cameraPosition`, accumulate 4 Halton linear-HDR samples in `~400k` (`f32`) / `~80k` (`df64`) px scissor strips (with `probeHardwareFma` in `df64`), blit once to ACES/sRGB, and call **`ctx.drawImage(renderCanvas, ...)` synchronously immediately after the final blit** (no post-blit `await`, which expires WebGPU swapchain textures to black).
 
 ---

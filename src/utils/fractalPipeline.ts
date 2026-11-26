@@ -11,7 +11,7 @@ import type { renderFractalDf64 } from '../shaders/fractalEngine';
 /**
  * Shared Three.js TSL uniform bindings, node materials, ping-pong render-target
  * options, and Halton sub-pixel sampling helpers shared by both live rendering
- * (`FractalCanvas.tsx`) and offscreen 4K wallpaper capture (`screenshot.ts`).
+ * (`FractalCanvas.tsx`) and offscreen wallpaper capture (`screenshot.ts`).
  */
 
 /** Full 28-uniform contract consumed by `renderFractal*` WGSL entrypoints. */
