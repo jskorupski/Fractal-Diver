@@ -1719,6 +1719,117 @@ describe('cpuFractalDE', () => {
       const minD = getPrecisionMinFocusDist(0, homeCam.position);
       expect(computeZoomInTarget(0, { ...homeCam, focusDist: minD }, bulbParams, 10)).toBeNull();
 
+      // Consistent ~3x visual zoom steps across deep Julia Set folds without exhausted-ray slowdown spiral
+      const juliaCfg = FRACTAL_CONFIGS['2'];
+      const juliaRot = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.92, -1.50, 0)).normalize();
+      let jCam = legacyToCamera({ zoom: juliaCfg.zoom, offset: [0, 0, 0], rotation: juliaRot });
+      let jStepsCompleted = 0;
+      for (let step = 0; step < 22; step++) {
+        const jFwd = getCameraBasis(jCam.rotation).forward;
+        const beforeHit = probeRay64(
+          2,
+          jCam.position,
+          [jFwd.x, jFwd.y, jFwd.z],
+          jCam.focusDist,
+          juliaCfg.parameters,
+          juliaCfg.defaultSettledIterations,
+          juliaCfg.slicer,
+          { maxSteps: 512 }
+        );
+        const nextCam = computeZoomInTarget(
+          2,
+          jCam,
+          juliaCfg.parameters,
+          juliaCfg.defaultSettledIterations,
+          juliaCfg.slicer
+        );
+        expect(nextCam).not.toBeNull();
+        const afterHit = probeRay64(
+          2,
+          nextCam!.position,
+          [jFwd.x, jFwd.y, jFwd.z],
+          nextCam!.focusDist,
+          juliaCfg.parameters,
+          juliaCfg.defaultSettledIterations,
+          juliaCfg.slicer,
+          { maxSteps: 512 }
+        );
+        if (beforeHit.hit && afterHit.hit && nextCam!.focusDist > getPrecisionMinFocusDist(2, nextCam!.position) * 2) {
+          const visualRatio = beforeHit.dist / afterHit.dist;
+          expect(visualRatio).toBeGreaterThan(2.0);
+          expect(visualRatio).toBeLessThan(6.0);
+        }
+        jCam = nextCam!;
+        jStepsCompleted++;
+      }
+      expect(jStepsCompleted).toBe(22);
+      expect(5.0 / jCam.focusDist).toBeGreaterThan(1e10);
+
+      // Mandelbox angled crevice also sustains uniform ~3x visual steps without exhausted-ray slowdown
+      const mboxCfg = FRACTAL_CONFIGS['4'];
+      const mboxRot = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.35, -0.45, 0.05)).normalize();
+      let mbCam = legacyToCamera({ zoom: mboxCfg.zoom, offset: [-0.28, -0.22, 0.15], rotation: mboxRot });
+      for (let step = 0; step < 12; step++) {
+        const mbFwd = getCameraBasis(mbCam.rotation).forward;
+        const beforeHit = probeRay64(
+          4,
+          mbCam.position,
+          [mbFwd.x, mbFwd.y, mbFwd.z],
+          mbCam.focusDist,
+          mboxCfg.parameters,
+          mboxCfg.defaultSettledIterations,
+          mboxCfg.slicer,
+          { maxSteps: 512 }
+        );
+        const nextCam = computeZoomInTarget(
+          4,
+          mbCam,
+          mboxCfg.parameters,
+          mboxCfg.defaultSettledIterations,
+          mboxCfg.slicer
+        );
+        expect(nextCam).not.toBeNull();
+        const afterHit = probeRay64(
+          4,
+          nextCam!.position,
+          [mbFwd.x, mbFwd.y, mbFwd.z],
+          nextCam!.focusDist,
+          mboxCfg.parameters,
+          mboxCfg.defaultSettledIterations,
+          mboxCfg.slicer,
+          { maxSteps: 512 }
+        );
+        if (step >= 8 && beforeHit.hit && afterHit.hit) {
+          expect(beforeHit.dist / afterHit.dist).toBeGreaterThan(2.0);
+        }
+        mbCam = nextCam!;
+      }
+
+      // Menger Sponge central tunnel cross-ray lock advances cleanly into corridor without stalling on click 1
+      const mengerCfg = FRACTAL_CONFIGS['1'];
+      const mengerHome = legacyToCamera({
+        zoom: mengerCfg.zoom,
+        offset: mengerCfg.offset,
+        rotation: new THREE.Quaternion().setFromEuler(mengerCfg.rotation).normalize(),
+      });
+      const mengerStep1 = computeZoomInTarget(
+        1,
+        mengerHome,
+        mengerCfg.parameters,
+        mengerCfg.defaultSettledIterations,
+        mengerCfg.slicer
+      );
+      expect(mengerStep1).not.toBeNull();
+      expect(mengerStep1!.focusDist).toBeLessThan(mengerHome.focusDist * 0.5);
+
+      // Aiming into empty outer space far from geometry still returns null
+      const skyCam: CameraState64 = {
+        position: [0, 0, -homeD],
+        focusDist: homeD,
+        rotation: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI, 0)).normalize(),
+      };
+      expect(computeZoomInTarget(0, skyCam, bulbParams, 10)).toBeNull();
+
       // 2. Lateral strafing translates cleanly along camera right (+1 / -1)
       const strafeR = computeStrafeStep(0, homeCam, 1, 0.18, bulbParams, 10);
       const strafeL = computeStrafeStep(0, homeCam, -1, 0.18, bulbParams, 10);

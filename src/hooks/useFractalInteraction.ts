@@ -623,7 +623,9 @@ export function useFractalInteraction({
 
       const D = cam.focusDist;
       const C = cam.position;
-      const hit = probeRay64(fractalType, C, dRayTuple, D, params, baseIterations, slicer);
+      const hit = probeRay64(fractalType, C, dRayTuple, D, params, baseIterations, slicer, {
+        maxSteps: 160,
+      });
       const eyeIter = computeEyeIterFloat(
         fractalType,
         D,
@@ -638,11 +640,8 @@ export function useFractalInteraction({
         let zTarget: number;
         let moveDir = dRay;
         let hasForwardHit = hit.hit || hit.exhausted;
-        if (hit.hit) {
+        if (hit.hit || hit.exhausted) {
           dTarget = hit.dist;
-          zTarget = Math.max(MIN_FOCUS_DIST, dTarget * cosRay);
-        } else if (hit.exhausted) {
-          dTarget = Math.min(hit.dist * 0.5, D);
           zTarget = Math.max(MIN_FOCUS_DIST, dTarget * cosRay);
         } else {
           const centerHit = probeRay64(
@@ -652,12 +651,13 @@ export function useFractalInteraction({
             D,
             params,
             baseIterations,
-            slicer
+            slicer,
+            { maxSteps: 160 }
           );
           if (centerHit.hit || centerHit.exhausted) {
             moveDir = basis.forward;
             hasForwardHit = true;
-            dTarget = centerHit.hit ? centerHit.dist : Math.min(centerHit.dist * 0.5, D);
+            dTarget = centerHit.dist;
             zTarget = Math.max(MIN_FOCUS_DIST, dTarget);
           } else {
             let bestCrossDist = Infinity;

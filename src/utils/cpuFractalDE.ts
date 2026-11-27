@@ -571,7 +571,7 @@ function getMaxCpuIters(type: number): number {
   if (type === 0) return 32;
   if (type === 5) return 36;
   if (type === 3 || type === 4) return 56;
-  if (type === 2) return 192;
+  if (type === 2) return 248;
   return 64;
 }
 
@@ -2488,7 +2488,9 @@ export function computeDiveTarget(
   const ulpFloor = getUlpFloor(C);
   const worldScale = D / 5.0;
 
-  const hit = probeRay64(type, C, [rx, ry, rz], D, params, baseIterations, slicer);
+  const hit = probeRay64(type, C, [rx, ry, rz], D, params, baseIterations, slicer, {
+    maxSteps: 288,
+  });
 
   // Open sky vs portal tunnel dive when close to geometry (and destination stays near structure)
   if (!hit.hit && !hit.exhausted) {
@@ -2508,7 +2510,7 @@ export function computeDiveTarget(
     return null;
   }
 
-  const hitDist = hit.hit ? hit.dist : Math.min(hit.dist * 0.5, D);
+  const hitDist = hit.dist;
   const pHit: Vec3Tuple = [C[0] + rx * hitDist, C[1] + ry * hitDist, C[2] + rz * hitDist];
 
   const allowPhaseThrough =
@@ -3228,9 +3230,9 @@ export interface FitEscapeResult {
 }
 
 /**
- * Symmetric inverse of `computeSurfaceTarget`: steps `focusDist` inward (~3.2x shallower -> deeper)
- * along camera center gaze while respecting wall standoff and precision limits (never pierces walls
- * or toggles the slicer).
+ * Symmetric inverse of `computeSurfaceTarget`: steps camera inward by a consistent visual
+ * magnification (~3.2x closer to center geometry) along camera gaze while respecting wall
+ * standoff and precision limits (never pierces walls or toggles the slicer).
  */
 export function computeZoomInTarget(
   type: number,
@@ -3243,7 +3245,7 @@ export function computeZoomInTarget(
   const D = clampFocusDist(cam.focusDist);
   const C: Vec3Tuple = toFiniteVec3Tuple(cam.position);
   const unitRot = normalizeQuaternion(cam.rotation);
-  const { forward } = getCameraBasis(unitRot);
+  const { right, up, forward } = getCameraBasis(unitRot);
   const fwdTuple: Vec3Tuple = [forward.x, forward.y, forward.z];
 
   const eyeMinD = getPrecisionMinFocusDist(type, C);
@@ -3251,49 +3253,133 @@ export function computeZoomInTarget(
     return null;
   }
 
-  const hit = probeRay64(type, C, fwdTuple, D, params, baseIterations, slicer);
+  const curClear = evalClearance64(type, C, D, params, baseIterations, slicer);
+
+  // Use a generous step budget for discrete single-ray zoom steps so conservative DEs
+  // (Julia Set, Mandelbulb, Mandelbox, Apollonian) resolve real surface depth instead of
+  // exhausting short and causing focusDist to decouple from visual distance.
+  const hit = probeRay64(type, C, fwdTuple, D, params, baseIterations, slicer, {
+    maxSteps: 288,
+  });
+
   if (hit.hit || hit.exhausted) {
-    const hitDist = hit.hit ? hit.dist : Math.min(hit.dist * 0.5, D);
+    // When a ray still exhausts after 288 steps, hit.dist is verified open travel distance
+    // toward the surface (never halve/cap it at D, which causes a runaway slowdown spiral).
+    const targetDist = hit.dist;
     const pHit: Vec3Tuple = [
-      C[0] + forward.x * hitDist,
-      C[1] + forward.y * hitDist,
-      C[2] + forward.z * hitDist,
+      C[0] + forward.x * targetDist,
+      C[1] + forward.y * targetDist,
+      C[2] + forward.z * targetDist,
     ];
     const pMinD = getPrecisionMinFocusDist(type, pHit);
     if (D <= pMinD * (1 + 1e-6)) {
       return null;
     }
 
-    const candidates = [
-      clampFocusDist(Math.max(pMinD, Math.min(D / 3.2, hitDist * 0.42))),
-      clampFocusDist(Math.max(pMinD, Math.min(D * 0.55, hitDist * 0.65))),
-    ];
-    for (const DNext of candidates) {
-      if (DNext >= D * 0.99) continue;
+    const divisors = [3.2, 2.2, 1.6, 1.25] as const;
+    for (const div of divisors) {
+      const lCand = Math.max(pMinD, targetDist / div);
+      const step = Math.max(0, targetDist - lCand);
+      // Keep focusDist synced to the post-step surface distance when closer than D,
+      // while ensuring focusDist never increases if the gaze just opened onto a deeper wall.
+      const DNext = clampFocusDist(Math.max(pMinD, Math.min(lCand, D * 0.92)));
+      if (DNext >= D * 0.99 && step <= 1e-15 * Math.max(1.0, targetDist)) continue;
+
       const nextPos: Vec3Tuple = [
-        pHit[0] - forward.x * DNext,
-        pHit[1] - forward.y * DNext,
-        pHit[2] - forward.z * DNext,
+        C[0] + forward.x * step,
+        C[1] + forward.y * step,
+        C[2] + forward.z * step,
       ];
-      if (evalCameraClearance64(type, nextPos, unitRot, DNext, params, baseIterations, rawSlicer) >= 0.015 * DNext) {
+
+      const nextClear = evalCameraClearance64(
+        type,
+        nextPos,
+        unitRot,
+        DNext,
+        params,
+        baseIterations,
+        rawSlicer
+      );
+      // Since probeRay64 already verified open space along [C, pHit], guard only against
+      // landing directly on a side wall while allowing conservative DEs (e.g., tight Julia
+      // folds where DE underestimates Euclidean distance by 3x-8x) to zoom smoothly.
+      const minClear = Math.max(
+        1e-4 * DNext,
+        Math.min(0.004 * Math.min(lCand, DNext), curClear * 0.4)
+      );
+      if (nextClear >= minClear) {
         return { position: nextPos, rotation: unitRot, focusDist: DNext };
       }
     }
     return null;
   }
 
-  // Open sightline (e.g., corridor or looking past rim): glide forward only when near geometry
-  const cClear = evalClearance64(type, C, D, params, baseIterations, slicer);
-  if (cClear < 1.6 * D) {
+  // Center ray missed (e.g., Menger/Sierpinski central tunnel or Julia spiral gap):
+  // probe a tight 4-ray cross around screen center to lock onto surrounding corridor geometry.
+  let bestCrossDist = Infinity;
+  const crossOffset = 0.16;
+  const cosCross = INSPECT_FOCAL_LENGTH / Math.hypot(crossOffset, INSPECT_FOCAL_LENGTH);
+  for (const [ox, oy] of [
+    [crossOffset, 0],
+    [-crossOffset, 0],
+    [0, crossOffset],
+    [0, -crossOffset],
+  ] as const) {
+    const dirX = forward.x * INSPECT_FOCAL_LENGTH + right.x * ox + up.x * oy;
+    const dirY = forward.y * INSPECT_FOCAL_LENGTH + right.y * ox + up.y * oy;
+    const dirZ = forward.z * INSPECT_FOCAL_LENGTH + right.z * ox + up.z * oy;
+    const crossHit = probeRay64(type, C, [dirX, dirY, dirZ], D, params, baseIterations, slicer, {
+      maxSteps: 160,
+    });
+    if (crossHit.hit || crossHit.exhausted) {
+      const projDist = crossHit.dist * cosCross;
+      if (projDist < bestCrossDist) {
+        bestCrossDist = projDist;
+      }
+    }
+  }
+
+  if (bestCrossDist < Infinity) {
+    const crossDivisors = [2.8, 2.0, 1.5, 1.25] as const;
+    for (const div of crossDivisors) {
+      const lCand = Math.max(eyeMinD, bestCrossDist / div);
+      const step = Math.max(0, bestCrossDist - lCand);
+      const DNext = clampFocusDist(Math.max(eyeMinD, Math.min(lCand, D * 0.92)));
+      if (DNext >= D * 0.99 && step <= 1e-15 * Math.max(1.0, bestCrossDist)) continue;
+      const candPos: Vec3Tuple = [
+        C[0] + forward.x * step,
+        C[1] + forward.y * step,
+        C[2] + forward.z * step,
+      ];
+      if (
+        evalCameraClearance64(type, candPos, unitRot, DNext, params, baseIterations, rawSlicer) >=
+        0.015 * DNext
+      ) {
+        return { position: candPos, rotation: unitRot, focusDist: DNext };
+      }
+    }
+  }
+
+  // Open sightline (e.g., looking past a rim): glide forward only when approaching nearby geometry
+  if (curClear < 1.6 * D) {
     const DNext = clampFocusDist(Math.max(eyeMinD, D / 2.2));
     if (DNext >= D * 0.99) return null;
-    const step = Math.min(0.45 * D, Math.max(0.05 * D, cClear * 0.65));
+    const step = Math.min(0.55 * D, Math.max(0.10 * D, curClear * 0.65));
     const candPos: Vec3Tuple = [
       C[0] + forward.x * step,
       C[1] + forward.y * step,
       C[2] + forward.z * step,
     ];
-    if (evalCameraClearance64(type, candPos, unitRot, DNext, params, baseIterations, rawSlicer) >= 0.02 * DNext) {
+    const candClear = evalCameraClearance64(
+      type,
+      candPos,
+      unitRot,
+      DNext,
+      params,
+      baseIterations,
+      rawSlicer
+    );
+    if (candClear >= 0.02 * DNext && (candClear < curClear * 0.98 || candClear <= 0.25 * DNext)) {
       return { position: candPos, rotation: unitRot, focusDist: DNext };
     }
   }
