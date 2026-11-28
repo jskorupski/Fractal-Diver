@@ -555,7 +555,7 @@ export function getItersPerOctave(type: number, param1: number): number {
     case 1:
       return 1.0 / Math.max(0.5, Math.log2(Math.max(1.5, param1)));
     case 2:
-      return 5.5;
+      return 10.0;
     case 3:
       return 1.0 / Math.max(0.3, Math.log2(Math.max(1.25, param1)));
     case 4:
@@ -567,11 +567,18 @@ export function getItersPerOctave(type: number, param1: number): number {
   }
 }
 
-function getMaxCpuIters(type: number): number {
-  if (type === 0) return 32;
-  if (type === 5) return 36;
-  if (type === 3 || type === 4) return 56;
-  if (type === 2) return 248;
+function getMaxCpuIters(type: number, param1: number = 2.0): number {
+  if (type === 0) {
+    const mbScale = 3.0 / Math.max(0.85, Math.log2(Math.max(1.5, param1)));
+    return Math.min(96, Math.max(42, Math.round(42 * mbScale)));
+  }
+  if (type === 1) return 64;
+  if (type === 2) return 560;
+  if (type === 3) {
+    return Math.min(160, Math.max(64, Math.round(64 / Math.max(0.32, Math.log2(Math.max(1.25, param1))))));
+  }
+  if (type === 4) return 80;
+  if (type === 5) return 56;
   return 64;
 }
 
@@ -588,7 +595,7 @@ function computeCpuIterAtLocal(
     Math.log2(5.0 / safeD) + Math.log2(5.0 / Math.max(0.25, tLocal))
   );
   return Math.min(
-    getMaxCpuIters(type),
+    getMaxCpuIters(type, param1),
     Math.max(1.0, baseIterations + coneOctaves * getItersPerOctave(type, param1))
   );
 }
@@ -636,6 +643,8 @@ function evalMandelbulb64(
   let zy = py;
   let zz = pz;
   let derivative = 1.0;
+  let derivBias = cMix;
+  let derivShift = 0;
   let r2 = zx * zx + zy * zy + zz * zz;
   let radius = Math.sqrt(r2);
 
@@ -643,6 +652,7 @@ function evalMandelbulb64(
   const totalSteps = hasBlend ? n + 1 : n;
   let prevRadius = radius;
   let prevDeriv = derivative;
+  let prevDerivShift = derivShift;
   let escapedEarly = false;
   const isIntPow = Math.abs(safePower - Math.round(safePower)) < 1e-12;
   const intPow = Math.round(safePower);
@@ -650,7 +660,7 @@ function evalMandelbulb64(
   const cosPPi = isIntPow ? (Math.abs(intPow) % 2 === 0 ? 1.0 : -1.0) : Math.cos(safePower * Math.PI);
 
   for (let i = 0; i < totalSteps; i++) {
-    if (radius > 4.0 || derivative > 1e150) {
+    if (radius > 4.0) {
       escapedEarly = true;
       break;
     }
@@ -658,10 +668,17 @@ function evalMandelbulb64(
     if (hasBlend && i === n) {
       prevRadius = radius;
       prevDeriv = derivative;
+      prevDerivShift = derivShift;
+    }
+
+    if (derivative > 1e100) {
+      derivative *= POW2_NEG256;
+      derivBias *= POW2_NEG256;
+      derivShift += 256;
     }
 
     if (radius < 1e-12) {
-      derivative = Math.max(1e-20, safePower <= 1.0 ? derivative + cMix : cMix);
+      derivative = Math.max(1e-20, safePower <= 1.0 ? derivative + derivBias : derivBias);
       zx = cx;
       zy = cy;
       zz = cz;
@@ -676,7 +693,7 @@ function evalMandelbulb64(
       const cosTp = zz >= 0.0 ? ca : cosPPi * ca + sinPPi * sa;
       const phi = zx === 0.0 && zy === 0.0 ? 0.0 : Math.atan2(zy, zx);
 
-      derivative = Math.max(1e-20, Math.pow(safeRadius, safePower - 1.0) * safePower * derivative + cMix);
+      derivative = Math.max(1e-20, Math.pow(safeRadius, safePower - 1.0) * safePower * derivative + derivBias);
 
       const zr = Math.pow(safeRadius, safePower);
       const pp = phi * safePower;
@@ -699,20 +716,21 @@ function evalMandelbulb64(
   }
 
   const pLen = Math.sqrt(px * px + py * py + pz * pz);
-  const computeDist = (r: number, deriv: number): number => {
+  const computeDist = (r: number, deriv: number, shift: number): number => {
     const safeR = r < 1.0 ? Math.max(0.25, r) : r;
     const factor = r < 1.0 ? 0.3 : 0.8;
-    const rawDist = (0.5 * Math.log(safeR) * safeR) / Math.max(1e-10, deriv) * factor;
+    const baseDist = ((0.5 * Math.log(safeR) * safeR) / Math.max(1e-10, deriv)) * factor;
+    const rawDist = shift > 0 ? baseDist * Math.pow(2, -shift) : baseDist;
     return pLen > 2.2
       ? Math.max(-2.0, Math.min(rawDist, pLen - 2.05))
       : Math.max(-2.0, Math.min(2.5, rawDist));
   };
 
-  const dNext = computeDist(radius, derivative);
+  const dNext = computeDist(radius, derivative, derivShift);
   if (!hasBlend || escapedEarly) {
     return dNext;
   }
-  const dPrev = computeDist(prevRadius, prevDeriv);
+  const dPrev = computeDist(prevRadius, prevDeriv, prevDerivShift);
   return dPrev + (dNext - dPrev) * sf;
 }
 
@@ -775,16 +793,18 @@ function evalJulia64(
   let zy = py;
   let zz = pz;
   let derivative = 1.0;
+  let derivShift = 0;
   let radius = Math.sqrt(zx * zx + zy * zy + zz * zz);
 
   const hasBlend = sf > 1e-6;
   const totalSteps = hasBlend ? n + 1 : n;
   let prevRadius = radius;
   let prevDeriv = derivative;
+  let prevDerivShift = derivShift;
   let escapedEarly = false;
 
   for (let i = 0; i < totalSteps; i++) {
-    if (radius > 4.0 || derivative > 1e150) {
+    if (radius > 4.0) {
       escapedEarly = true;
       break;
     }
@@ -792,6 +812,12 @@ function evalJulia64(
     if (hasBlend && i === n) {
       prevRadius = radius;
       prevDeriv = derivative;
+      prevDerivShift = derivShift;
+    }
+
+    if (derivative > 1e100) {
+      derivative *= POW2_NEG256;
+      derivShift += 256;
     }
 
     derivative = Math.max(1e-20, 2.0 * radius * derivative);
@@ -805,20 +831,21 @@ function evalJulia64(
   }
 
   const pLen = Math.sqrt(px * px + py * py + pz * pz);
-  const computeDist = (r: number, deriv: number): number => {
+  const computeDist = (r: number, deriv: number, shift: number): number => {
     const safeR = r < 1.0 ? Math.max(0.25, r) : r;
     const factor = r < 1.0 ? 0.2 : 0.5;
-    const rawDist = (factor * safeR * Math.log(safeR)) / Math.max(1e-10, deriv);
+    const baseDist = (factor * safeR * Math.log(safeR)) / Math.max(1e-10, deriv);
+    const rawDist = shift > 0 ? baseDist * Math.pow(2, -shift) : baseDist;
     return pLen > 2.0
       ? Math.max(-2.0, Math.min(rawDist, pLen - 1.8))
       : Math.max(-2.0, Math.min(rawDist, 2.5));
   };
 
-  const dNext = computeDist(radius, derivative);
+  const dNext = computeDist(radius, derivative, derivShift);
   if (!hasBlend || escapedEarly) {
     return dNext;
   }
-  const dPrev = computeDist(prevRadius, prevDeriv);
+  const dPrev = computeDist(prevRadius, prevDeriv, prevDerivShift);
   return dPrev + (dNext - dPrev) * sf;
 }
 
@@ -1212,7 +1239,7 @@ export function probeRay64(
 
   const itersPerOctave = getItersPerOctave(type, p1);
   // Keep CPU depth probe under ~60us per ray even at 1e12x zoom
-  const maxCpuIters = getMaxCpuIters(type);
+  const maxCpuIters = getMaxCpuIters(type, p1);
   const baseIterations = Math.max(1.0, iterations);
 
   const startLocal = options?.startLocal ?? 0.25;

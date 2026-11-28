@@ -464,11 +464,12 @@ describe('cpuFractalDE', () => {
       const bulbCfg = FRACTAL_CONFIGS['0'];
       const focusDist = 5e-10; // 1e10x
       const eyePos: [number, number, number] = [0.1, 0.1, -0.9854886466366202 - focusDist];
+      const coarseUnboosted = 4;
       const rawUnboosted = evalFractalDE64(
         0,
         eyePos,
         bulbCfg.parameters,
-        bulbCfg.defaultInteractiveIterations,
+        coarseUnboosted,
         bulbCfg.slicer
       );
       expect(rawUnboosted).toBeLessThan(0);
@@ -476,10 +477,11 @@ describe('cpuFractalDE', () => {
       const eyeIter = computeEyeIterFloat(
         0,
         focusDist,
-        bulbCfg.defaultInteractiveIterations,
+        coarseUnboosted,
         bulbCfg.parameters.param1
       );
-      expect(eyeIter).toBeGreaterThan(25);
+      expect(eyeIter).toBeGreaterThan(20);
+      expect(eyeIter).toBeGreaterThan(coarseUnboosted + 15);
       const deAtEye = evalFractalDE64(
         0,
         eyePos,
@@ -919,13 +921,13 @@ describe('cpuFractalDE', () => {
           expect(Number.isFinite(deSample)).toBe(true);
 
           let hits = 0;
-          for (let iy = -2; iy <= 2; iy++) {
-            for (let ix = -2; ix <= 2; ix++) {
+          for (let iy = -4; iy <= 4; iy++) {
+            for (let ix = -4; ix <= 4; ix++) {
               const rayDir = forward
                 .clone()
                 .multiplyScalar(1.5)
-                .addScaledVector(right, ix * 0.22)
-                .addScaledVector(up, iy * 0.22)
+                .addScaledVector(right, ix * 0.11)
+                .addScaledVector(up, iy * 0.11)
                 .normalize();
               const res = probeRay64(
                 type,
@@ -1636,7 +1638,7 @@ describe('cpuFractalDE', () => {
     });
 
     it('fixes Mandelbox 0.04x far bailout, increases Julia iteration slope, and matches Apollonian period-2 shortcut exactly', () => {
-      expect(getItersPerOctave(2, 0.1)).toBe(5.5);
+      expect(getItersPerOctave(2, 0.1)).toBe(10.0);
 
       const mboxParams = FRACTAL_CONFIGS['4'].parameters;
       for (const r of [125, 150]) {
@@ -1969,6 +1971,44 @@ describe('cpuFractalDE', () => {
       }
       // 25 frames (~400ms) must stay smoothly bounded (shrink <= 2.5x instead of old >100x slingshot)
       expect(startHoldD / holdCam.focusDist).toBeLessThan(2.5);
+
+      // 10. High-iteration POW2_NEG256 rescaling keeps evalJulia64 (400 iters) and evalMandelbulb64 (96 iters)
+      // finite and accurate, and resolves the 4.9e4x sliced Julia spiral hub cleanly
+      const dJulia400 = evalFractalDE64(2, [-0.19437373, 0.49062119, 0.0], juliaCfg.parameters, 400);
+      expect(Number.isFinite(dJulia400)).toBe(true);
+      expect(dJulia400).toBeGreaterThan(0);
+
+      const dBulb96 = evalFractalDE64(0, [0.5, 0.4, 0.3], { param1: 2.5, param2: 0, param3: 0.4 }, 96);
+      expect(Number.isFinite(dBulb96)).toBe(true);
+
+      const dBulbLow = evalFractalDE64(0, [0.5, 0.4, 0.3], { param1: 2.0, param2: 0, param3: 0 }, 96);
+      expect(Number.isFinite(dBulbLow)).toBe(true);
+      expect(computeEyeIterFloat(0, 5e-11, 22, 2.0)).toBeGreaterThan(38);
+      expect(computeEyeIterFloat(3, 5e-11, 48, 1.25)).toBeGreaterThan(56);
+      expect(computeEyeIterFloat(4, 5e-11, 80, 2.0)).toBe(80);
+      expect(computeEyeIterFloat(5, 5e-11, 48, 1.0)).toBe(56);
+
+      const j49kProbe = probeRay64(
+        2,
+        [-0.19437373, 0.49062119, -5.0 / 49000],
+        [0, 0, 1],
+        5.0 / 49000,
+        juliaCfg.parameters,
+        juliaCfg.defaultSettledIterations,
+        juliaCfg.slicer,
+      );
+      expect(j49kProbe.hit).toBe(true);
+      expect(Number.isFinite(j49kProbe.dist)).toBe(true);
+
+      // 3D period-2 Julia hub at 560 iterations resolves cleanly without integer bailout
+      const dPeriod2Hub560 = evalFractalDE64(
+        2,
+        [-0.847798 + 1e-4, 0.224268, 0.143762],
+        juliaCfg.parameters,
+        560,
+      );
+      expect(Number.isFinite(dPeriod2Hub560)).toBe(true);
+      expect(dPeriod2Hub560).toBeGreaterThan(0);
     });
   });
 });

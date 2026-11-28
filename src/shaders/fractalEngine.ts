@@ -58,7 +58,7 @@ function buildRenderFractalEntry(
       let epsFloorFrac = select(f32FloorFrac, df64FloorFrac, uniformPrecisionMode == 1);`;
   const df64StepCapLogic = `var interactiveDfSteps = 80.0;
     var settledDfSteps = 240.0;
-    if (uniformType == 0) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 2) { interactiveDfSteps = 72.0; settledDfSteps = 160.0; } else if (uniformType == 4) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 5) { settledDfSteps = 180.0; }`;
+    if (uniformType == 0) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 2) { interactiveDfSteps = 72.0; settledDfSteps = 192.0; } else if (uniformType == 4) { interactiveDfSteps = 64.0; settledDfSteps = 180.0; } else if (uniformType == 5) { settledDfSteps = 180.0; }`;
   const df64StepCapBlock =
     regime === 'f32'
       ? ''
@@ -73,19 +73,22 @@ function buildRenderFractalEntry(
       : regime === 'df64'
         ? `\n    ${maxOriginTopExpr}\n    let df64MinConeWorld = select(0.0, 12.0 * maxOriginAbsTop * 3.5527137e-15 * zoomScale, uniformType != 1 && uniformType != 3);`
         : `\n    ${maxOriginTopExpr}\n    let df64MinConeWorld = select(0.0, 12.0 * maxOriginAbsTop * 3.5527137e-15 * zoomScale, uniformPrecisionMode == 1 && uniformType != 1 && uniformType != 3);`;
-  const df64IterCapLogic = `if (uniformType == 0) { maxIterCap = mix(24.0, 38.0, effectiveSettle); }
+  const df64IterCapLogic = `if (uniformType == 0) {
+        let mbScale = 3.0 / max(0.85, log2(max(1.5, uniformParameters.y)));
+        maxIterCap = mix(clamp(24.0 * mbScale, 24.0, 56.0), clamp(42.0 * mbScale, 42.0, 96.0), effectiveSettle);
+      }
       else if (uniformType == 1) { maxIterCap = mix(26.0, 36.0, effectiveSettle); }
-      else if (uniformType == 2) { maxIterCap = mix(160.0, 248.0, effectiveSettle); }
-      else if (uniformType == 3) { maxIterCap = clamp(64.0 / max(0.5, log2(max(1.25, uniformParameters.y))), 64.0, 128.0); }
-      else if (uniformType == 4) { maxIterCap = mix(clamp(uniformLog2Zoom + 8.0, 32.0, 48.0), 48.0, effectiveSettle); }
-      else if (uniformType == 5) { maxIterCap = mix(26.0, 36.0, effectiveSettle); }`;
+      else if (uniformType == 2) { maxIterCap = mix(320.0, 560.0, effectiveSettle); }
+      else if (uniformType == 3) { maxIterCap = clamp(64.0 / max(0.32, log2(max(1.25, uniformParameters.y))), 64.0, 160.0); }
+      else if (uniformType == 4) { maxIterCap = mix(clamp(uniformLog2Zoom + 12.0, 36.0, 56.0), 80.0, effectiveSettle); }
+      else if (uniformType == 5) { maxIterCap = mix(32.0, 56.0, effectiveSettle); }`;
   const df64IterCapBlock =
     regime === 'f32'
       ? ''
       : regime === 'df64'
-        ? `\n    var maxIterCap = 250.0;\n    ${df64IterCapLogic}`
-        : `\n    var maxIterCap = 250.0;\n    if (uniformPrecisionMode == 1) {\n      ${df64IterCapLogic}\n    }`;
-  const iterUpperBound = regime === 'f32' ? `250.0` : `maxIterCap`;
+        ? `\n    var maxIterCap = 384.0;\n    ${df64IterCapLogic}`
+        : `\n    var maxIterCap = 384.0;\n    if (uniformPrecisionMode == 1) {\n      ${df64IterCapLogic}\n    }`;
+  const iterUpperBound = regime === 'f32' ? `384.0` : `maxIterCap`;
   const sMaskExpr = `let sMask = select(select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), uniformSlicerAxis == 1), vec3<f32>(1.0, 0.0, 0.0), uniformSlicerAxis == 0);
       let dirAxis = dot(rayDirection, sMask);`;
   const slicerOriginBlock =
@@ -155,6 +158,7 @@ function buildRenderFractalEntry(
     var hitOrbitTrap = 0.0;
     var hitIterFloat = 1.0;
     var hitSign: f32 = 1.0;
+    var hitCenterSigned: f32 = 0.0;
     var lastDist = 1e30;
     var lastValidDist = 0.25;
     var hasValidLastDist = false;
@@ -174,7 +178,7 @@ function buildRenderFractalEntry(
     let baseSteps = mix(interactiveTargetSteps, settledTargetSteps, clampedSettle);
     var maxSteps = i32(baseSteps);${df64StepCapBlock}
 
-    let pixelScale = 1.0 / max(300.0, resolution.y * focalLength);
+    let pixelScale = 1.0 / max(720.0, resolution.y * focalLength);
     let effectiveEpsilon = max(pixelScale * 0.35, mix(uniformInteractiveEpsilon, uniformSettledEpsilon, clampedSettle));
     let effectiveSettle = select(clampedSettle, 0.0, uniformInteracting > 0.5);${df64IterCapBlock}
     let baseIter = mix(uniformAdaptiveIterations, uniformAdaptiveSettledIterations, effectiveSettle);
@@ -194,9 +198,14 @@ function buildRenderFractalEntry(
     var stepIdx: i32 = 0;
     var hitGeomInit = false;
     var hitDeltaFrac = vec3<f32>(0.0, 0.0, 0.0);
+    var normalEpsWorld: f32 = 0.0;
     var normalEpsFrac: f32 = 0.0;
     var hitNormalConeWorld: f32 = 0.0;
     var hitAoConeWorld: f32 = 0.0;
+    var sliceOrigAxisFrac: f32 = 0.0;
+    var sliceDirAxis: f32 = 0.0;
+    var sliceNormalVec = vec3<f32>(0.0, 0.0, -1.0);
+    let fastNormal = uniformInteracting > 0.5;
     var d1: f32 = 0.0;
     var d2: f32 = 0.0;
     var d3: f32 = 0.0;
@@ -213,6 +222,7 @@ function buildRenderFractalEntry(
     let isViewPeel = uniformSlicerEnabled > 0.5 && uniformSlicerAxis == 3;
     if (uniformSlicerEnabled > 0.5) {
       if (uniformSlicerAxis == 3) {
+        sliceNormalVec = -camForward;
         let dirFwd = dot(rayDirection, camForward);
         if (dirFwd > 1e-6) {
           let tPlane = peelDepthWorld / dirFwd;
@@ -229,6 +239,9 @@ function buildRenderFractalEntry(
         }
       } else {
         ${slicerOriginBlock}
+        sliceOrigAxisFrac = origAxisFrac;
+        sliceDirAxis = dirAxis;
+        sliceNormalVec = -sMask;
         let startPlaneFrac = origAxisFrac + dirAxis * (totalDist * uniformWorldScale);
         if (startPlaneFrac < 0.0) {
           if (dirAxis <= 1e-12) {
@@ -264,6 +277,7 @@ function buildRenderFractalEntry(
             hitOrbitTrap = lastOrbitTrap;
             hitIterFloat = lastIterFloat;
             hitSign = select(select(1.0, -1.0, lastSigned < 0.0), 1.0, uniformSlicerEnabled > 0.5);
+            hitCenterSigned = lastSigned;
             phase = 1;
           } else if (stepCount > 0 && bestRatio < 5.0 && bestDist >= minHitDist && bestDist < escapeDist) {
             // Closest valid angular approach fallback closes grazing silhouette holes when rays exhaust steps mid-air behind a foreground lobe.
@@ -272,6 +286,7 @@ function buildRenderFractalEntry(
             hitOrbitTrap = bestOrbitTrap;
             hitIterFloat = bestIterFloat;
             hitSign = select(select(1.0, -1.0, bestSigned < 0.0), 1.0, uniformSlicerEnabled > 0.5);
+            hitCenterSigned = bestSigned;
             stepCount = bestStepCount;
             phase = 1;
           } else {
@@ -293,25 +308,38 @@ function buildRenderFractalEntry(
           hitDeltaFrac = rayDirection * (totalDist * uniformWorldScale);
           let hitThreshold = max(0.0000005, effectiveEpsilon * totalDist);
           let hitConeWorld = max(pixelScale * 0.35, effectiveEpsilon) * totalDist;
-          hitNormalConeWorld = max(hitConeWorld * 0.25, df64MinConeWorld);
+          hitNormalConeWorld = select(max(hitConeWorld * 0.25, df64MinConeWorld), max(hitConeWorld, df64MinConeWorld), fastNormal);
           hitAoConeWorld = max(hitConeWorld * 0.5, df64MinConeWorld);
           let pixelFootprint = pixelScale * totalDist;
           let maxOriginAbs = max(1.0, max(abs(uniformOriginHi.x), max(abs(uniformOriginHi.y), abs(uniformOriginHi.z))));
           let f32FloorFrac = 4.0 * maxOriginAbs * 1.1920929e-7;
           ${epsFloorBlock}
           let epsFloorWorld = epsFloorFrac / max(1e-30, uniformWorldScale);
-          let normalEpsWorld = max(max(hitThreshold * 2.5, pixelFootprint * 0.75), epsFloorWorld);
+          normalEpsWorld = max(max(hitThreshold * 2.5, pixelFootprint * 0.75), epsFloorWorld);
           normalEpsFrac = normalEpsWorld * uniformWorldScale;
+          if (uniformSlicerEnabled > 0.5) {
+            let hitPlaneWorld = select(
+              (sliceOrigAxisFrac + sliceDirAxis * (totalDist * uniformWorldScale)) * zoomScale,
+              dot(hitDeltaFrac, camForward) * zoomScale - peelDepthWorld,
+              isViewPeel
+            );
+            if (abs(hitPlaneWorld) <= max(hitThreshold * 4.0, normalEpsWorld * 0.75)) {
+              phase = 6;
+            }
+          }
         }
         iterFloat = hitIterFloat;
-        if (phase == 1) {
-          evalDelta = hitDeltaFrac + k1 * normalEpsFrac;
+        if (phase == 6) {
+          evalDelta = hitDeltaFrac;
+          evalCone = hitNormalConeWorld;
+        } else if (phase == 1) {
+          evalDelta = select(hitDeltaFrac + k1 * normalEpsFrac, hitDeltaFrac + vec3<f32>(normalEpsFrac, 0.0, 0.0), fastNormal);
           evalCone = hitNormalConeWorld;
         } else if (phase == 2) {
-          evalDelta = hitDeltaFrac + k2 * normalEpsFrac;
+          evalDelta = select(hitDeltaFrac + k2 * normalEpsFrac, hitDeltaFrac + vec3<f32>(0.0, normalEpsFrac, 0.0), fastNormal);
           evalCone = hitNormalConeWorld;
         } else if (phase == 3) {
-          evalDelta = hitDeltaFrac + k3 * normalEpsFrac;
+          evalDelta = select(hitDeltaFrac + k3 * normalEpsFrac, hitDeltaFrac + vec3<f32>(0.0, 0.0, normalEpsFrac), fastNormal);
           evalCone = hitNormalConeWorld;
         } else if (phase == 4) {
           evalDelta = hitDeltaFrac + k4 * normalEpsFrac;
@@ -340,14 +368,14 @@ function buildRenderFractalEntry(
           iterFloat,
           evalCone,
           effectiveSettle,
-          select(uniformSlicerEnabled, 0.0, uniformSlicerAxis == 3),
+          select(select(uniformSlicerEnabled, 0.0, uniformSlicerAxis == 3), 0.0, phase == 6),
           uniformSlicerOffset,
           uniformSlicerAxis,
           uniformLog2Zoom,
           uniformZeroGuard,
           uniformPrecisionMode
         );
-        if (isViewPeel) {
+        if (isViewPeel && phase != 6) {
           data.x = max(data.x, -peelWorld);
         }
       }
@@ -420,6 +448,7 @@ function buildRenderFractalEntry(
           hitOrbitTrap = data.y;
           hitIterFloat = iterFloat;
           hitSign = select(select(1.0, -1.0, prevSigned < 0.0), 1.0, uniformSlicerEnabled > 0.5);
+          hitCenterSigned = 0.0;
           phase = 1;
           continue;
         }
@@ -440,6 +469,7 @@ function buildRenderFractalEntry(
           hitIterFloat = iterFloat;
           let approachSign = select(signedDist, prevSigned, hasPrev);
           hitSign = select(select(1.0, -1.0, approachSign < 0.0), 1.0, uniformSlicerEnabled > 0.5);
+          hitCenterSigned = signedDist;
           phase = 1;
           continue;
         }
@@ -466,6 +496,20 @@ function buildRenderFractalEntry(
         stepCount = stepCount + 1;
 
         if (totalDist > escapeDist) { break; }
+      } else if (phase == 6) {
+        if (data.x < -normalEpsWorld * 2.0) {
+          hitNormal = select(sliceNormalVec, -sliceNormalVec, dot(sliceNormalVec, rayDirection) > 0.0);
+          if (uniformInteracting < 0.5 && clampedSettle > 0.01) {
+            aoDistScale = max(0.05, totalDist / 5.0);
+            let ign = fract(52.9829189 * fract(dot(vUv * resolution, vec2<f32>(0.06711056, 0.00583715)) + f32(uniformSampleIndex) * 0.61803398875));
+            hrWorld = (0.015 + 0.060 * clamp(0.15 + 0.85 * ign, 0.05, 1.0)) * aoDistScale;
+            phase = 5;
+          } else {
+            break;
+          }
+        } else {
+          phase = 1;
+        }
       } else if (phase == 1) {
         d1 = data.x;
         phase = 2;
@@ -474,6 +518,14 @@ function buildRenderFractalEntry(
         phase = 3;
       } else if (phase == 3) {
         d3 = data.x;
+        if (fastNormal) {
+          let rawNormal = vec3<f32>(d1 - hitCenterSigned, d2 - hitCenterSigned, d3 - hitCenterSigned);
+          let rawNorm2 = dot(rawNormal, rawNormal);
+          let safeRaw = select(-rayDirection, rawNormal, rawNorm2 > 1e-24);
+          let unitNormal = normalize(safeRaw);
+          hitNormal = select(unitNormal, -unitNormal, dot(unitNormal, rayDirection) > 0.0);
+          break;
+        }
         phase = 4;
       } else if (phase == 4) {
         d4 = data.x;
@@ -549,7 +601,7 @@ const WGSL_SHARED_CONSTANTS_AND_ITERS = `
     } else if (fractalType == 1) {
       return 1.0 / max(0.5, log2(max(1.5, param1)));
     } else if (fractalType == 2) {
-      return 5.5;
+      return 10.0;
     } else if (fractalType == 3) {
       return 1.0 / max(0.3, log2(max(1.25, param1)));
     } else if (fractalType == 4) {
@@ -1197,7 +1249,7 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
     var trapPrev = 0.0;
     var blendW = sf;
 
-    for (var i: i32 = 0; i < 256; i = i + 1) {
+    for (var i: i32 = 0; i < 392; i = i + 1) {
       if (r2 > 16.0) { break; }
       if (coneWorld > 0.0 && i >= 2 && r2 > 4.0) {
         let derivWorld = derivative * exp2(derivLog2 - log2Zoom);
@@ -1421,7 +1473,7 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
     var scaleLog2: f32 = 0.0;
     var orbitTrap: f32 = 1e10;
 
-    let clampedIter = clamp(iterFloat, 1.0, 48.0);
+    let clampedIter = clamp(iterFloat, 1.0, 56.0);
     let n = i32(floor(clampedIter));
     let sf = smoothstep(0.0, 1.0, fract(clampedIter));
 
@@ -1432,7 +1484,7 @@ const WGSL_F32_KERNELS_AND_DISPATCH = `
     var prevScaleLog2 = scaleLog2;
     var prevTrap = orbitTrap;
 
-    for (var i: i32 = 0; i < 49; i = i + 1) {
+    for (var i: i32 = 0; i < 57; i = i + 1) {
       if (i == n && sf < 1e-5) { break; }
 
       prevZy = z.y;
@@ -1801,7 +1853,7 @@ const WGSL_DF64_KERNELS = `
     var trapPrev = 0.0;
     var blendW = sf;
 
-    for (var i: i32 = 0; i < 256; i = i + 1) {
+    for (var i: i32 = 0; i < 568; i = i + 1) {
       if (r2Approx > 16.0) { break; }
       if (coneWorld > 0.0 && i >= 2 && r2Approx > 4.0) {
         let derivWorld = derivative * exp2(derivLog2 - log2Zoom);
@@ -2195,7 +2247,7 @@ const WGSL_GET_FRACTAL_DATA_DF64 = `
   ) -> vec2<f32> {
     var data: vec2<f32> = vec2<f32>(10.0, 0.0);
     let zeroMask = bitcast<u32>(abs(zeroGuard));
-    let kConeDf = mix(3.0, 8.0, effectiveSettle);
+    let kConeDf = mix(4.5, 8.0, effectiveSettle);
     if (fractalType == 1) {
       data = getMengerSpongeTf(originHi, originLo, originSub, deltaFrac, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroMask);
       if (slicerEnabled <= 0.5) {

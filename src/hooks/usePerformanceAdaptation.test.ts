@@ -601,16 +601,25 @@ describe('usePerformanceAdaptation Hook', () => {
       result.current.onFrameTime(0.04, now, { mode: 'settled-slice', tileCount: 16 });
     });
     expect(result.current.settledTileCount).toBe(32);
-    // Settled target restores defaultSettled* quality (not coarse interactive floor) and pre-seeds K=4 when recovering from deep degradation
-    expect(result.current.settledIterations).toBe(config.defaultSettledIterations);
-    expect(result.current.settledEpsilon).toBe(config.defaultSettledEpsilon);
+    // Settled target is tier-deterministic (minSettledEpsilon + mobile-high mid-iter) independent of interactive degradation, and pre-seeds K=4
+    const expectedMidIter = Math.min(
+      config.maxSettledIterations,
+      Math.round((config.defaultSettledIterations + config.maxSettledIterations) * 0.5)
+    );
+    expect(result.current.settledIterations).toBe(expectedMidIter);
+    expect(result.current.settledEpsilon).toBe(config.minSettledEpsilon);
   });
 
-  it('prevents Julia Set settled carryover lock after deep degradation and pre-seeds clamped tile count', () => {
+  it('prevents Julia Set settled carryover lock after deep degradation, keeps settled fidelity path-independent across all 6 fractals, and clamps lag floors to config bounds', () => {
     const juliaCfg = FRACTAL_CONFIGS['2'];
-    expect(juliaCfg.minInteractiveIterations).toBe(56);
-    expect(juliaCfg.defaultInteractiveIterations).toBe(60);
-    expect(juliaCfg.minSettledIterations).toBe(64);
+    expect(juliaCfg.minInteractiveIterations).toBe(88);
+    expect(juliaCfg.defaultInteractiveIterations).toBe(104);
+    expect(juliaCfg.minSettledIterations).toBe(104);
+    expect(juliaCfg.defaultSettledIterations).toBe(120);
+    const expectedJuliaMid = Math.min(
+      juliaCfg.maxSettledIterations,
+      Math.round((juliaCfg.defaultSettledIterations + juliaCfg.maxSettledIterations) * 0.5)
+    );
 
     let now = 5_000;
     const { result, rerender } = renderHook(
@@ -629,24 +638,24 @@ describe('usePerformanceAdaptation Hook', () => {
       { initialProps: { isInteracting: true, maxTileCount: 16 } }
     );
 
-    // Exhaust all 4 interactive tiers on Julia down to minInteractiveIterations (56), minInteractiveSteps (72), maxInteractiveEpsilon (0.00055)
+    // Exhaust all 4 interactive tiers on Julia down to minInteractiveIterations (88), minInteractiveSteps (72), maxInteractiveEpsilon (0.00045)
     for (let i = 0; i < 45; i++) {
       now += 100;
       act(() => {
         result.current.onFrameTime(0.25, now, { mode: 'interactive' });
       });
     }
-    expect(result.current.interactiveIterations).toBe(56);
+    expect(result.current.interactiveIterations).toBe(88);
     expect(result.current.interactiveSteps).toBe(72);
-    expect(result.current.interactiveEpsilon).toBeCloseTo(0.00055, 9);
+    expect(result.current.interactiveEpsilon).toBeCloseTo(0.00045, 9);
 
-    // Release into settled-slice mode: must restore defaultSettled* (64 iters, 0.0001 eps) and pre-seed K=4
+    // Release into settled-slice mode: settled fidelity stays tier-deterministic (144 iters, 0.00005 eps) while pre-seeding K=4
     rerender({ isInteracting: false, maxTileCount: 16 });
-    expect(result.current.settledIterations).toBe(juliaCfg.defaultSettledIterations);
-    expect(result.current.settledEpsilon).toBe(juliaCfg.defaultSettledEpsilon);
+    expect(result.current.settledIterations).toBe(expectedJuliaMid);
+    expect(result.current.settledEpsilon).toBe(juliaCfg.minSettledEpsilon);
     expect(result.current.settledTileCount).toBe(4);
 
-    // Pre-seeded tile count respects smaller maxTileCount (e.g. 2)
+    // Pre-seeded tile count respects smaller maxTileCount (e.g. 2) without lowering settled fidelity
     rerender({ isInteracting: true, maxTileCount: 2 });
     for (let i = 0; i < 45; i++) {
       now += 100;
@@ -655,8 +664,96 @@ describe('usePerformanceAdaptation Hook', () => {
       });
     }
     rerender({ isInteracting: false, maxTileCount: 2 });
-    expect(result.current.settledIterations).toBe(juliaCfg.defaultSettledIterations);
+    expect(result.current.settledIterations).toBe(expectedJuliaMid);
+    expect(result.current.settledEpsilon).toBe(juliaCfg.minSettledEpsilon);
     expect(result.current.settledTileCount).toBe(2);
+
+    // Path-independence across all 6 fractals and mobile-high / desktop-high tiers:
+    // Explored-after-DRS arrival matches cold-mount settledIterations and settledEpsilon identically
+    for (const tierId of ['mobile-high', 'desktop-high'] as const) {
+      for (const fType of [0, 1, 2, 3, 4, 5]) {
+        const cfg = FRACTAL_CONFIGS[String(fType)];
+        const opts = {
+          minInteractiveScale: 0.35,
+          minSettledScale: 0.5,
+          tierId,
+          interactiveTargetMs: tierId === 'desktop-high' ? 1000 / 45 : 1000 / 30,
+          sliceBudgetMs: tierId === 'desktop-high' ? 28 : 24,
+          maxTileCount: 16,
+          defaultSettledSamples: tierId === 'desktop-high' ? 16 : 10,
+        };
+        const cold = renderHook(() => usePerformanceAdaptation(fType, false, opts));
+        const explored = renderHook(
+          ({ interacting }) => usePerformanceAdaptation(fType, interacting, opts),
+          { initialProps: { interacting: true } }
+        );
+        for (let i = 0; i < 45; i++) {
+          now += 100;
+          act(() => {
+            explored.result.current.onFrameTime(0.25, now, { mode: 'interactive' });
+          });
+        }
+        explored.rerender({ interacting: false });
+        expect(explored.result.current.settledIterations).toBe(cold.result.current.settledIterations);
+        expect(explored.result.current.settledEpsilon).toBe(cold.result.current.settledEpsilon);
+        expect(explored.result.current.settledTileCount).toBeGreaterThanOrEqual(4);
+        cold.unmount();
+        explored.unmount();
+        expect(cfg).toBeDefined();
+      }
+    }
+
+    // Moderate 120ms early Sample 0 slices (< 160ms severeSliceFloorSec) on minSettledScale=1.0 must NOT degrade settled fidelity,
+    // and emergency 250ms degradation floors at config.minSettledIterations (104), never state.interactiveIterations (88)
+    const minScaleHook = renderHook(
+      ({ interacting }) =>
+        usePerformanceAdaptation(2, interacting, {
+          minInteractiveScale: 0.35,
+          minSettledScale: 1.0,
+          tierId: 'mobile-high',
+          interactiveTargetMs: 1000 / 30,
+          sliceBudgetMs: 24,
+          maxTileCount: 32,
+          defaultSettledSamples: 2,
+          isDeepZoom: true,
+        }),
+      { initialProps: { interacting: true } }
+    );
+    for (let i = 0; i < 45; i++) {
+      now += 100;
+      act(() => {
+        minScaleHook.result.current.onFrameTime(0.25, now, { mode: 'interactive' });
+      });
+    }
+    expect(minScaleHook.result.current.interactiveIterations).toBe(88);
+    minScaleHook.rerender({ interacting: false });
+    for (let i = 0; i < 2; i++) {
+      now += 120;
+      act(() => {
+        minScaleHook.result.current.onFrameTime(0.12, now, {
+          mode: 'settled-slice',
+          tileCount: 32,
+          sampleIndex: 0,
+          tileIndex: i,
+        });
+      });
+    }
+    expect(minScaleHook.result.current.settledIterations).toBe(expectedJuliaMid);
+    expect(minScaleHook.result.current.settledEpsilon).toBe(juliaCfg.minSettledEpsilon);
+
+    for (let i = 0; i < 12; i++) {
+      now += 250;
+      act(() => {
+        minScaleHook.result.current.onFrameTime(0.25, now, {
+          mode: 'settled-slice',
+          tileCount: 32,
+          sampleIndex: 0,
+          tileIndex: i % 4,
+        });
+      });
+    }
+    expect(minScaleHook.result.current.settledIterations).toBeGreaterThanOrEqual(juliaCfg.minSettledIterations);
+    minScaleHook.unmount();
   });
 
   it('clamps overrideKnobs, sheds bonus epsilon before DPR, resets tiles, and enforces f32 cooldown anti-sawtooth', () => {

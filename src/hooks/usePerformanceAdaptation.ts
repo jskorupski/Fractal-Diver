@@ -132,8 +132,10 @@ function createDefaultExtraState(): ExtraFractalState {
 /**
  * Selects settled target parameters ONCE on transition into settled-slice mode
  * so multi-pass accumulation never invalidates its history buffer mid-convergence.
- * Returns `true` when prior interactive pressure or mobile heavy-fractal load warrants
- * pre-splitting Sample 0 horizontal scissor tiles (`K >= 4`) to prevent long GPU queue stalls.
+ * Settled geometric fidelity (`settledIterations`, `settledEpsilon`, `settledSteps`) is
+ * strictly deterministic per hardware tier — independent of interactive exploration history —
+ * while prior interactive pressure or mobile heavy-fractal load pre-splits Sample 0
+ * horizontal scissor tiles (`K >= 4`) to prevent long GPU queue stalls.
  */
 function selectSettledTargetOnce(
   fractalType: number,
@@ -144,36 +146,31 @@ function selectSettledTargetOnce(
   state.settledResolutionScale = 1.0;
   state.settledSteps = config.settledSteps;
 
-  const hitDeepDegradation =
-    state.interactiveIterations < config.defaultInteractiveIterations ||
-    state.interactiveEpsilon > config.defaultInteractiveEpsilon;
-
-  if (hitDeepDegradation) {
+  if (tierId === 'mobile-low') {
     state.settledEpsilon = config.defaultSettledEpsilon;
     state.settledIterations = config.defaultSettledIterations;
-    return true;
+  } else {
+    state.settledEpsilon = config.minSettledEpsilon;
+    state.settledIterations =
+      tierId === 'desktop-high'
+        ? config.maxSettledIterations
+        : Math.min(
+            config.maxSettledIterations,
+            Math.round((config.defaultSettledIterations + config.maxSettledIterations) * 0.5)
+          );
   }
 
-  const hadMildPressure =
-    tierId === 'mobile-low' ||
+  const hadInteractivePressure =
+    state.interactiveIterations < config.defaultInteractiveIterations ||
+    state.interactiveEpsilon > config.defaultInteractiveEpsilon ||
     state.interactiveResolutionScale < 1.0 ||
     state.interactiveSteps < config.interactiveSteps;
 
-  if (hadMildPressure) {
-    state.settledEpsilon = config.defaultSettledEpsilon;
-    state.settledIterations = config.defaultSettledIterations;
-    return true;
-  }
-
-  state.settledEpsilon = config.minSettledEpsilon;
-  state.settledIterations =
-    tierId === 'desktop-high'
-      ? config.maxSettledIterations
-      : Math.min(
-          config.maxSettledIterations,
-          Math.round((config.defaultSettledIterations + config.maxSettledIterations) * 0.5)
-        );
-  return tierId === 'mobile-high' && isHeavyF32Fractal(fractalType);
+  return (
+    tierId === 'mobile-low' ||
+    hadInteractivePressure ||
+    (tierId === 'mobile-high' && isHeavyF32Fractal(fractalType))
+  );
 }
 
 function applySettledSliceEntry(
@@ -208,10 +205,10 @@ function applySettledSliceEntry(
  *   Recovers in strict reverse order (stopping iterations at `defaultInteractiveIterations`,
  *   with sub-pixel epsilon polish only after resolution scale and steps are fully restored).
  * - **Settled Progressive Slice Mode (`tierId` provided) & Legacy Fallback**:
- *   In `'settled-slice'` mode, selects settled targets ONCE on settle entry (zero mid-accumulation
- *   iteration-ramp resets — restoring `defaultSettled*` quality and pre-seeding `min(maxTileCount, 4)`
- *   tiles if interaction hit Tier 3–4 degradation instead of locking coarse floors), splits
- *   horizontal scissor tiles (`K in {1, 2, 4, 8, 16, 32}`, up to `maxTileCount`) when
+ *   In `'settled-slice'` mode, selects deterministic tier-based settled targets ONCE on settle entry
+ *   (path-independent of prior interactive pressure and zero mid-accumulation resets, while
+ *   pre-seeding `min(maxTileCount, 4)` tiles when interaction shed load or on heavy mobile worlds),
+ *   splits horizontal scissor tiles (`K in {1, 2, 4, 8, 16, 32}`, up to `maxTileCount`) when
  *   `sliceMs > 1.25 * sliceBudgetMs`, and only degrades settled resolution/quality if
  *   `atMaxTileCount && multiplier > 2.5` (while protecting `manualSettledOverride` until the next
  *   user interaction). When `tierId` is omitted, preserves the legacy 5 FPS settled ramp.
@@ -663,8 +660,9 @@ export function usePerformanceAdaptation(
           extra.tilesAtMaxCount += 1;
         }
 
+        const severeSliceFloorSec = Math.max(0.16, sliceTargetSec * 5);
         if (now - lastUpdateRef.current < 66) return 'waiting';
-        if (sampleCountRef.current < 3 && delta <= 0.1) return 'waiting';
+        if (sampleCountRef.current < 3 && delta <= severeSliceFloorSec) return 'waiting';
 
         lastUpdateRef.current = now;
 
@@ -679,7 +677,6 @@ export function usePerformanceAdaptation(
         let updated = false;
         const isEarlySampleZero =
           (sliceMeta?.sampleIndex ?? 0) === 0 && (sliceMeta?.tileIndex ?? 0) < 4;
-        const severeSliceFloorSec = Math.max(0.1, sliceTargetSec * 4);
         if (
           extra.settledTileCount >= maxTileCount &&
           multiplier > 2.5 &&
@@ -689,6 +686,7 @@ export function usePerformanceAdaptation(
         ) {
           updated = applySettledLagDegradation(
             state,
+            config,
             splitMultiplier,
             scaleFloorsRef.current.minSettledScale,
             Boolean(opts?.isDeepZoom)
@@ -1209,13 +1207,16 @@ function applyInteractiveRecovery(
 
 /**
  * Severe-lag degradation in settled mode: sheds resolution scale first before relaxing
- * epsilon, iterations, and raymarch steps down toward the interactive baseline.
+ * epsilon, iterations, and raymarch steps down toward fixed config floors (path-independent
+ * of prior interactive drag state in `'settled-slice'` mode).
  */
 function applySettledLagDegradation(
   state: AdaptationState,
+  config: FractalConfig,
   splitMultiplier: number,
   minSettledScale: number,
-  isDeepZoom: boolean = false
+  isDeepZoom: boolean = false,
+  respectInteractiveFloors: boolean = false
 ): boolean {
   let updated = false;
   const dampenedMultiplier = Math.pow(splitMultiplier, 0.5);
@@ -1234,16 +1235,22 @@ function applySettledLagDegradation(
 
   if (remaining > 1.001) {
     const remSplit = Math.sqrt(remaining);
-    if (state.settledEpsilon < state.interactiveEpsilon) {
-      const nextEps = Math.min(state.interactiveEpsilon, state.settledEpsilon * remSplit);
+    const maxLagEps = respectInteractiveFloors
+      ? state.interactiveEpsilon
+      : Math.max(config.defaultSettledEpsilon, config.defaultInteractiveEpsilon);
+    if (state.settledEpsilon < maxLagEps) {
+      const nextEps = Math.min(maxLagEps, state.settledEpsilon * remSplit);
       if (nextEps > state.settledEpsilon) {
         state.settledEpsilon = nextEps;
         updated = true;
       }
     }
-    if (state.settledIterations > state.interactiveIterations) {
+    const minLagIters = respectInteractiveFloors
+      ? state.interactiveIterations
+      : config.minSettledIterations;
+    if (state.settledIterations > minLagIters) {
       const nextIter = Math.max(
-        state.interactiveIterations,
+        minLagIters,
         Math.floor(state.settledIterations / remSplit)
       );
       if (nextIter < state.settledIterations) {
@@ -1254,7 +1261,12 @@ function applySettledLagDegradation(
     const baseSettledSteps = isDeepZoom
       ? Math.min(state.settledSteps, 180)
       : state.settledSteps;
-    const minLagSteps = isDeepZoom ? Math.min(96, state.interactiveSteps) : state.interactiveSteps;
+    const baseInteractiveSteps = respectInteractiveFloors
+      ? state.interactiveSteps
+      : config.interactiveSteps;
+    const minLagSteps = isDeepZoom
+      ? Math.min(96, baseInteractiveSteps)
+      : baseInteractiveSteps;
     if (baseSettledSteps > minLagSteps) {
       const nextSteps = Math.max(minLagSteps, Math.floor(baseSettledSteps / remSplit));
       if (nextSteps < state.settledSteps) {
@@ -1315,7 +1327,14 @@ function applySettledAdjustment(
       }
     }
   } else if (multiplier > 2.5) {
-    updated = applySettledLagDegradation(state, splitMultiplier, minSettledScale);
+    updated = applySettledLagDegradation(
+      state,
+      config,
+      splitMultiplier,
+      minSettledScale,
+      false,
+      true
+    );
   }
 
   return updated;

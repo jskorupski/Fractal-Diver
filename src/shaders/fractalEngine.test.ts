@@ -1721,10 +1721,10 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         juliaCfg.parameters.param3
       );
 
-      // 1. Even at minInteractiveIterations (40) and maxInteractiveEpsilon (0.0009), Julia swirl cross-section remains <15% solid
+      // 1. Even at minInteractiveIterations (88) and maxInteractiveEpsilon (0.00045), Julia swirl cross-section remains <15% solid
       const zoom = 6.0;
       const log2Zoom = Math.log2(zoom);
-      const iterFloat = juliaCfg.minInteractiveIterations + log2Zoom * 5.5;
+      const iterFloat = juliaCfg.minInteractiveIterations + log2Zoom * 10.0;
       const coneWorld = juliaCfg.maxInteractiveEpsilon * 5.0;
       const gridN = 25;
       let solidCount = 0;
@@ -2221,8 +2221,128 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         );
         expect(px.w).toBe(1.0);
         expect(px.x + px.y + px.z).toBeGreaterThan(0.05);
+
+        // Julia 4.9e4x spiral hub (>256 iter cap up to 560) + scaled df64 headroom on fractals 0, 3, 4, 5
+        const juliaCfg = FRACTAL_CONFIGS['2'];
+        const oJulia49k = splitOrigin3([-0.19437373, 0.49062119, -5.0 / 49000], mod.vec3);
+        const pxJuliaCenter = mod[entryName](
+          mod.vec2(0.5, 0.5), mod.vec2(412, 760), 2,
+          oJulia49k.hi, oJulia49k.lo, oJulia49k.sub,
+          1 / 49000, Math.log2(49000), mod.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
+          mod.vec2(0, 0), 0, 0.0, 0, juliaCfg.defaultInteractiveIterations, 144, 1.0, 72, 320,
+          juliaCfg.defaultInteractiveEpsilon, juliaCfg.minSettledEpsilon,
+          1.0, 0.0, 2,
+          mod.vec4(1.5, juliaCfg.parameters.param1, juliaCfg.parameters.param2, juliaCfg.parameters.param3),
+          mod.vec3(0.76, 0.48, 0.88), mod.vec3(0.11, 0.05, 0.13)
+        );
+        expect(Number.isFinite(pxJuliaCenter.x + pxJuliaCenter.y + pxJuliaCenter.z)).toBe(true);
+        expect(pxJuliaCenter.w).toBe(1.0);
+
+        const oBulbLow = splitOrigin3([0.42, 0.57, -5.0 / 5000], mod.vec3);
+        const pxBulbLow = mod[entryName](
+          mod.vec2(0.5, 0.5), mod.vec2(400, 400), 0,
+          oBulbLow.hi, oBulbLow.lo, oBulbLow.sub,
+          1 / 5000, Math.log2(5000), mod.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
+          mod.vec2(0, 0), 0, 0.0, 0, 10, 22, 1.0, 64, 180, 0.0005, 0.00005,
+          0.0, 0.0, 2, mod.vec4(1.5, 2.0, 0.0, 0.0), mod.vec3(0.8, 0.6, 0.5), mod.vec3(0.7, 0.4, 0.2)
+        );
+        expect(Number.isFinite(pxBulbLow.x + pxBulbLow.y + pxBulbLow.z)).toBe(true);
+
+        const oApolTw = splitOrigin3([0.31, 0.0, 0.27 - 5.0 / 5000], mod.vec3);
+        const pxApolTw = mod[entryName](
+          mod.vec2(0.5, 0.5), mod.vec2(400, 400), 5,
+          oApolTw.hi, oApolTw.lo, oApolTw.sub,
+          1 / 5000, Math.log2(5000), mod.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
+          mod.vec2(0, 0), 0, 0.0, 0, 12, 48, 1.0, 80, 180, 0.00045, 0.00005,
+          1.0, 0.0, 2, mod.vec4(1.5, 1.0, 0.5, 0.0), mod.vec3(0.78, 0.7, 0.64), mod.vec3(0.98, 0.6, 0.35)
+        );
+        expect(Number.isFinite(pxApolTw.x + pxApolTw.y + pxApolTw.z)).toBe(true);
+
+        // Period-2 Julia hub at 40k interactive (0.25x DPR, minInteractiveIterations=88) and 92k settled (144 base)
+        // resolves shading variation across crevices rather than a solid flat constant blob
+        const hubBase: [number, number, number] = [-0.847798, 0.224268, 0.143762];
+        const oHub40k = splitOrigin3([hubBase[0], hubBase[1], hubBase[2] - 5.0 / 40000], mod.vec3);
+        const hubIntLums: number[] = [];
+        for (const [u, v] of [[0.25, 0.25], [0.5, 0.5], [0.75, 0.75], [0.25, 0.75], [0.75, 0.25]] as const) {
+          const p = mod[entryName](
+            mod.vec2(u, v), mod.vec2(103, 190), 2,
+            oHub40k.hi, oHub40k.lo, oHub40k.sub,
+            1 / 40000, Math.log2(40000), mod.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
+            mod.vec2(0, 0), 0, 1.0, 1, juliaCfg.minInteractiveIterations, 144, 0.0, 72, 320,
+            juliaCfg.defaultInteractiveEpsilon, juliaCfg.minSettledEpsilon,
+            1.0, hubBase[2], 2,
+            mod.vec4(1.5, juliaCfg.parameters.param1, juliaCfg.parameters.param2, juliaCfg.parameters.param3),
+            mod.vec3(0.76, 0.48, 0.88), mod.vec3(0.11, 0.05, 0.13)
+          );
+          expect(Number.isFinite(p.x + p.y + p.z)).toBe(true);
+          hubIntLums.push(p.x + p.y + p.z);
+        }
+        expect(Math.max(...hubIntLums) - Math.min(...hubIntLums)).toBeGreaterThan(0.05);
+
+        const oHub92k = splitOrigin3([hubBase[0], hubBase[1], hubBase[2] - 5.0 / 92000], mod.vec3);
+        const pxHub92k = mod[entryName](
+          mod.vec2(0.35, 0.35), mod.vec2(515, 950), 2,
+          oHub92k.hi, oHub92k.lo, oHub92k.sub,
+          1 / 92000, Math.log2(92000), mod.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
+          mod.vec2(0, 0), 0, 0.0, 0, juliaCfg.defaultInteractiveIterations, 144, 1.0, 72, 320,
+          juliaCfg.defaultInteractiveEpsilon, juliaCfg.minSettledEpsilon,
+          1.0, hubBase[2], 2,
+          mod.vec4(1.5, juliaCfg.parameters.param1, juliaCfg.parameters.param2, juliaCfg.parameters.param3),
+          mod.vec3(0.76, 0.48, 0.88), mod.vec3(0.11, 0.05, 0.13)
+        );
+        expect(Number.isFinite(pxHub92k.x + pxHub92k.y + pxHub92k.z)).toBe(true);
+        expect(pxHub92k.x + pxHub92k.y + pxHub92k.z).toBeGreaterThan(0.05);
+
+        // Analytic slicer cut-face shortcut (phase == 6) works cleanly for both World Z-slice and View Peel (axis == 3)
+        const oViewPeel = splitOrigin3([0.0, 0.0, -5.0 / 2400], mod.vec3);
+        const pxViewPeel = mod[entryName](
+          mod.vec2(0.5, 0.5), mod.vec2(400, 400), 0,
+          oViewPeel.hi, oViewPeel.lo, oViewPeel.sub,
+          1 / 2400, Math.log2(2400), mod.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
+          mod.vec2(0, 0), 0, 1.0, 1, 10, 22, 0.0, 64, 180, 0.0005, 0.00005,
+          1.0, 0.0, 3, mod.vec4(1.5, 8.0, 0.0, 0.0), mod.vec3(0.8, 0.6, 0.5), mod.vec3(0.7, 0.4, 0.2)
+        );
+        expect(Number.isFinite(pxViewPeel.x + pxViewPeel.y + pxViewPeel.z)).toBe(true);
+        expect(pxViewPeel.x + pxViewPeel.y + pxViewPeel.z).toBeGreaterThan(0.02);
       }
-    });
+
+      // Interactive 3-tap forward normals + analytic cut-face produce finite lit pixels across all 6 fractals in compact F32 & Dual shaders
+      for (const fId of [0, 1, 2, 3, 4, 5]) {
+        const cfg = FRACTAL_CONFIGS[String(fId)];
+        const oF32 = splitOrigin3([0, 0, -5.0 / cfg.zoom], modF32.vec3);
+        const pxInt = modF32.renderFractalF32(
+          modF32.vec2(0.5, 0.5), modF32.vec2(200, 380), fId,
+          oF32.hi, oF32.lo, oF32.sub,
+          1 / cfg.zoom, Math.log2(cfg.zoom), modF32.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 0,
+          modF32.vec2(0, 0), 0, 1.0, 1,
+          cfg.defaultInteractiveIterations, cfg.defaultSettledIterations, 0.0,
+          cfg.interactiveSteps, cfg.settledSteps,
+          cfg.defaultInteractiveEpsilon, cfg.defaultSettledEpsilon,
+          cfg.slicer.enabled ? 1.0 : 0.0, cfg.slicer.offset, cfg.slicer.axis,
+          modF32.vec4(1.5, cfg.parameters.param1, cfg.parameters.param2, cfg.parameters.param3),
+          modF32.vec3(0.8, 0.6, 0.5), modF32.vec3(0.7, 0.4, 0.2)
+        );
+        expect(Number.isFinite(pxInt.x + pxInt.y + pxInt.z)).toBe(true);
+      }
+
+      // Verify Julia df64 loop >256 iterations (up to 560) actually resolves escape crevices beyond old cap
+      const juliaCfg = FRACTAL_CONFIGS['2'];
+      const jConst = shaderF32.vec3(juliaCfg.parameters.param2, juliaCfg.parameters.param3, juliaCfg.parameters.param1);
+      const jPt = shaderF32.df3(shaderF32.vec3(-0.19437373, 0.49062119, 0.0), shaderF32.vec3(0, 0, 0));
+      const dAt250 = shaderF32.getJuliaDf64(jPt, jConst, 250.0, 15.6, 0.0, 256.0, 0);
+      const dAt520 = shaderF32.getJuliaDf64(jPt, jConst, 520.0, 15.6, 0.0, 256.0, 0);
+      expect(Number.isFinite(dAt250.x) && Number.isFinite(dAt520.x)).toBe(true);
+      expect(dAt520.x).toBeGreaterThanOrEqual(dAt250.x - 1e-4);
+
+      // Verify Apollonian f32 & df64 execute up to 56 iterations without loop clipping
+      const apolTestPt = shaderF32.vec3(0.31, 0.0, 0.27);
+      const apolF32_56 = shaderF32.getApollonianF32(apolTestPt, 1.0, 0.5, 0.0, 56.0, 12.3, 0.0, 16.0);
+      const apolDf_56 = shaderF32.getApollonianDf64(
+        shaderF32.df3(apolTestPt, shaderF32.vec3(0, 0, 0)),
+        1.0, 0.5, 0.0, 56.0, 12.3, 0.0, 8.0, 0,
+      );
+      expect(Number.isFinite(apolF32_56.x) && Number.isFinite(apolDf_56.x)).toBe(true);
+    }, 15000);
 
     it('closes Mandelbox, Julia, Apollonian, and Sierpinski interactive holes via local Lipschitz stepping and closest-approach grazing fallback', () => {
       const { vec2, vec3, vec4, mat3x3, renderFractal: runShader } = shaderF32;

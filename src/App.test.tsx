@@ -377,7 +377,7 @@ describe('App Component', () => {
     const deepZoomProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     expect(deepZoomProps.zoom).toBeGreaterThan(1000.0);
     expect(deepZoomProps.focusDist).toBeCloseTo(5.0 / deepZoomProps.zoom, 12);
-    expect(deepZoomProps.adaptiveIterations).toBe(8);
+    expect(deepZoomProps.adaptiveIterations).toBe(10);
     expect(deepZoomProps.adaptiveSettledIterations).toBe(10);
 
     nowSpy.mockRestore();
@@ -1014,7 +1014,7 @@ describe('App Component', () => {
       expect(initialProps.focusDist).toBeCloseTo(5e-7, 15);
       expect(initialProps.zoom).toBeCloseTo(1e7, -2);
       expect(Math.abs(initialProps.rotation.dot(rot))).toBeGreaterThan(0.999999);
-      expect(initialProps.adaptiveIterations).toBe(24);
+      expect(initialProps.adaptiveIterations).toBe(28);
       expect(initialProps.parameters).toEqual(
         expect.objectContaining({
           qualityOffset: 2,
@@ -1771,13 +1771,13 @@ describe('App Component', () => {
     render(<App />);
     const bridge = window.__FRACTAL_DIVER_DEBUG__!;
     await act(async () => {
-      bridge.setFractalType(2); // Julia Set: defaultInteractiveIterations=60, defaultSettledIterations=64
+      bridge.setFractalType(2); // Julia Set: defaultInteractiveIterations=104, defaultSettledIterations=120
     });
 
     const latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     expect(latestProps.fractalType).toBe(2);
-    expect(latestProps.adaptiveIterations).toBe(60);
-    expect(latestProps.adaptiveSettledIterations).toBe(64);
+    expect(latestProps.adaptiveIterations).toBe(104);
+    expect(latestProps.adaptiveSettledIterations).toBe(120);
 
     probeSpy.mockClear();
     const container = screen.getByTestId('app-container');
@@ -1788,13 +1788,13 @@ describe('App Component', () => {
     expect(probeSpy).toHaveBeenCalled();
     for (const call of probeSpy.mock.calls) {
       if (call[0] === 2) {
-        expect(call[5]).toBeGreaterThanOrEqual(64);
+        expect(call[5]).toBeGreaterThanOrEqual(120);
       }
     }
     const postZoomProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
-    expect(postZoomProps.adaptiveIterations).toBe(60);
+    expect(postZoomProps.adaptiveIterations).toBe(104);
 
-    // Switching back from Julia (60 interactive iters) to Mandelbulb (settled baseline 10) must not leak 60 into resolveViewInside
+    // Switching back from Julia (104 interactive iters) to Mandelbulb (settled baseline 10) must not leak 104 into resolveViewInside
     orbitSpy.mockClear();
     await act(async () => {
       bridge.setFractalType(0);
