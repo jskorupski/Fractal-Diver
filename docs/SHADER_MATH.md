@@ -1,6 +1,6 @@
 # Fractal Diver — Shader & Precision Mathematics
 
-Deep technical reference for [`src/shaders/fractalEngine.ts`](../src/shaders/fractalEngine.ts), [`src/utils/gpuTier.ts`](../src/utils/gpuTier.ts) (FMA self-test), [`src/constants/fractals.ts`](../src/constants/fractals.ts), and [`src/shaders/fractalEngine.test.ts`](../src/shaders/fractalEngine.test.ts).
+Deep technical reference for [`src/shaders/`](../src/shaders/) (`math/`, `core/`, `fractals/`, `assemble.ts`, `fractalEngine.ts`), [`src/fractals/catalog.ts`](../src/fractals/catalog.ts), [`src/renderConfig/types.ts`](../src/renderConfig/types.ts), [`src/utils/gpuTier.ts`](../src/utils/gpuTier.ts) (FMA self-test), [`src/constants/fractals.ts`](../src/constants/fractals.ts), and [`src/shaders/fractalEngine.test.ts`](../src/shaders/fractalEngine.test.ts).
 
 > See [docs/ARCHITECTURE.md](./ARCHITECTURE.md) for the system overview and [docs/CAMERA_AND_PERFORMANCE.md](./CAMERA_AND_PERFORMANCE.md) for camera physics, DPR budgeting, and the adaptive controller.
 
@@ -19,9 +19,10 @@ Every ray starts at the camera eye `position` ($[x, y, z]$ in IEEE-754 `float64`
    - `splitVec3To3Limbs` ([`src/utils/cpuFractalDE.ts`](../src/utils/cpuFractalDE.ts)) splits each 53-bit `float64` coordinate into `(uniformOriginHi, uniformOriginLo, uniformOriginSub)` so every mantissa bit survives transport into WGSL `vec3<f32>` uniforms.
    - **Mode `0` (`f32` camera-relative)**: `pt = originHi + (originLo + deltaFrac)`, avoiding `uniformOffset` catastrophic cancellation.
    - **Mode `1` (`df64` + 72-bit `tf`)**: Adds `deltaFrac = rayDirection * (totalDist * uniformWorldScale)` directly onto the 2-limb (`df3`) or 3-limb (`tf`, Menger Sponge) eye coordinate.
-3. **Uniform Packing (`28` TSL Uniforms)**:
-   - `uniformParameters = vec4(focalLength, param1, param2, param3)` constrained by `FRACTAL_PARAM_SPECS` ([`src/constants/fractals.ts`](../src/constants/fractals.ts)).
+3. **Uniform Packing (`35` TSL Uniforms + `RenderConfig`)**:
+   - `uniformParameters = vec4(focalLength, param1, param2, param3)` constrained by `FRACTAL_PARAM_SPECS` ([`src/fractals/catalog.ts`](../src/fractals/catalog.ts)).
    - CPU `evalFractalDE64Scalars` quantizes `p1`, `p2`, `p3`, and `slicerOffset` via `Math.fround(...)` so `>= 1e6×` CPU rays match GPU `f32` uniform packing bit-for-bit.
+   - `RenderConfig` packs into 7 runtime uniforms (`uniformLightMain`, `uniformLightFill`, `uniformColorOpts`, `uniformAtmosphere`, `uniformFogColor`, `uniformSkyColor`, `uniformRenderFlags` bitmask for AO/fog/`slicerInvert`), defaulting cleanly to baseline constants.
 
 ---
 
@@ -132,8 +133,9 @@ Standard `df64` (`~48` mantissa bits) loses precision during repeated Menger mod
 
 ## 6. Build-Time WGSL Compaction & CPU Transpiler Rules
 
+- **Modular Shader Layout**: Pure WGSL string fragments live in `src/shaders/math/{shared,f32,df64,tf72}.ts`, `src/shaders/core/{slicer,shading,raymarcher,dispatch}.ts`, and `src/shaders/fractals/{types,mandelbulb,menger,julia,sierpinski,mandelbox,apollonian,index}.ts`, composed by zero-TSL [`src/shaders/assemble.ts`](../src/shaders/assemble.ts) and wrapped in [`src/shaders/fractalEngine.ts`](../src/shaders/fractalEngine.ts).
 - **Entrypoint Order**: Keep `export const renderFractal = /*#__PURE__*/ wgslFn(...)` first in [`src/shaders/fractalEngine.ts`](../src/shaders/fractalEngine.ts), followed by `renderFractalF32`, `renderFractalDf64`, and lazy `getRenderFractalDf64(useFma)` (`renderFractalDf64Fma`).
-- **Backtick-Only WGSL Fragments**: Every WGSL declaration, snippet, and expression in `src/shaders/fractalEngine.ts` **must** live inside backtick template literals (`` `...` ``), never single/double-quoted strings. `wgslCompactPlugin()` ([`vite.config.ts`](../vite.config.ts)) renames private WGSL symbols (including 1-char `A..Z` for the top 26 symbols) and strips comments exclusively inside backtick literals; a single-quoted WGSL snippet breaks production `dist/` while passing uncompacted dev tests.
+- **Backtick-Only WGSL Fragments**: Every WGSL declaration, snippet, and expression across `src/shaders/**/*.ts` **must** live inside backtick template literals (`` `...` ``), never single/double-quoted strings. `wgslCompactPlugin()` ([`vite.config.ts`](../vite.config.ts)) dynamically collects private WGSL symbols by frequency across all non-test `src/shaders/**/*.ts` modules, renames them consistently (top 26 get 1-char `A..Z`), and strips comments exclusively inside backtick literals.
 - **Full-Line `//` Comments Only Inside WGSL Templates**: Because `wgslCompactPlugin()` filters `!l.startsWith('//')` after trimming each line, always put WGSL comments on their own dedicated `// ...` lines — never append trailing inline `// ...` comments after WGSL statements on the same line.
 - **WGSL `select` Argument Order**: WGSL `select(falseVal, trueVal, condition)` is **false-first** (the opposite of TSL `select(condition, trueVal, falseVal)`).
-- **CPU WGSL Transpilers**: Both [`src/shaders/fractalEngine.test.ts`](../src/shaders/fractalEngine.test.ts) (`compileWGSLModule`) and [`.agents/skills/wgsl-fractal-authoring/scripts/probe-raymarch.mjs`](../.agents/skills/wgsl-fractal-authoring/scripts/probe-raymarch.mjs) transpile live `(renderFractal as any).functionNode.code` in `f32Mode` (`Math.fround`), and `fractalEngine.test.ts` additionally compacts and executes all 4 production shaders (`renderFractal`, `renderFractalF32`, `renderFractalDf64`, `renderFractalDf64Fma`) through `wgslCompactPlugin()`. Extend both transpilers whenever introducing new WGSL syntax or intrinsics.
+- **CPU WGSL Transpilers**: [`src/shaders/fractalEngine.test.ts`](../src/shaders/fractalEngine.test.ts) (`compileWGSLModule`) transpiles live `(renderFractal as any).functionNode.code` in `f32Mode` (`Math.fround`) and recursively transforms/executes all 4 production shaders (`renderFractal`, `renderFractalF32`, `renderFractalDf64`, `renderFractalDf64Fma`) through `wgslCompactPlugin()`, while [`.agents/skills/wgsl-fractal-authoring/scripts/probe-raymarch.mjs`](../.agents/skills/wgsl-fractal-authoring/scripts/probe-raymarch.mjs) transpiles directly from [`src/shaders/assemble.ts`](../src/shaders/assemble.ts) and [`src/fractals/catalog.ts`](../src/fractals/catalog.ts). Extend both transpilers whenever introducing new WGSL syntax or intrinsics.

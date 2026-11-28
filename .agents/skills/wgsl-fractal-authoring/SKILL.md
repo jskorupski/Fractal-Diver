@@ -10,26 +10,25 @@ description: >-
 
 # WGSL Fractal Authoring & Dual-Regime Shader Debugging
 
-Follow this workflow whenever modifying [`src/shaders/fractalEngine.ts`](../../../src/shaders/fractalEngine.ts), [`src/utils/cpuFractalDE.ts`](../../../src/utils/cpuFractalDE.ts), or [`src/constants/fractals.ts`](../../../src/constants/fractals.ts).
+Follow this workflow whenever modifying modular shaders under [`src/shaders/`](../../../src/shaders/), pure CPU DE evaluators under [`src/fractals/cpu/`](../../../src/fractals/cpu/) (re-exported via [`src/utils/cpuFractalDE.ts`](../../../src/utils/cpuFractalDE.ts)), [`src/fractals/catalog.ts`](../../../src/fractals/catalog.ts), or [`src/renderConfig/types.ts`](../../../src/renderConfig/types.ts).
 
-> **Math & Formula Reference**: Read [`docs/SHADER_MATH.md`](../../../docs/SHADER_MATH.md) for all exact dual-regime equations, `dfBarrier`/`zeroMask` fast-math guards, runtime `FMA` vs Lean `SPLIT` internals, per-fractal bailouts/clamps, and `df64` step/iteration caps.
+> **Math & Formula Reference**: Read [`docs/SHADER_MATH.md`](../../../docs/SHADER_MATH.md) for all exact dual-regime equations, `dfBarrier`/`zeroMask` fast-math guards, runtime `FMA` vs Lean `SPLIT` internals, per-fractal bailouts/clamps, `RenderConfig` packed uniforms, and `df64` step/iteration caps.
 
 ---
 
 ## 1. Checklist for Adding or Modifying a Fractal
 
-1. **[`src/shaders/fractalEngine.ts`](../../../src/shaders/fractalEngine.ts)**:
-   - Keep `export const renderFractal = /*#__PURE__*/ wgslFn(...)` **first** with its exact 28-parameter signature (`renderFractalF32`, `renderFractalDf64`, and lazy `getRenderFractalDf64(useFma)` after).
-   - **Mandatory Backtick-Only WGSL & Full-Line `//` Comments (`wgslCompactPlugin`)**: Keep **every** WGSL declaration, expression, and snippet inside backtick template literals (`` `...` ``) — NEVER single- or double-quoted strings — and write WGSL comments on their own dedicated `// ...` lines (never trailing inline `//` after WGSL code). `vite.config.ts` `wgslCompactPlugin` only compacts backtick literals and strips full-line `//` comments; violating either rule silently breaks production `dist/` while passing uncompacted dev tests!
-   - Implement both `get<Name>F32(...) -> vec2<f32>` (mode `0`, camera-relative) and `get<Name>Df64(...)` / `Tf(...)` (mode `1`, `df64` or 72-bit `tf`), returning `vec2<f32>(worldDistance, orbitTrapFactor)` (`0.0` cavities → `baseColor`, `1.0` ridges → `accentColor`).
-   - Wire `params.x` = `focalLength` (`<= 0.1` defaults to `1.5`, with hoisted `focalOctaves = log2(focalLength / 1.5)` in `coneOctaves`) and `params.y/z/w` = `param1/param2/param3` identically across `F32` and `Df64`.
-   - Remember WGSL `select(falseValue, trueValue, condition)` is **false-first** (opposite of TSL `select`).
-2. **[`src/utils/cpuFractalDE.ts`](../../../src/utils/cpuFractalDE.ts)**:
-   - Mirror the formula in `eval*64` with all 3 knobs (`Math.fround`-quantizing `p1`/`p2`/`p3`/`slicerOffset`) and matching `getItersPerOctave` slope so `probeRay64`, pointer zoom, 1:1 pan, Dive/Fly, and 4-regime orbit stay locked to the GPU up to `10^13×`.
-3. **[`src/constants/fractals.ts`](../../../src/constants/fractals.ts)**:
-   - Register in `FRACTAL_NAMES`, `FRACTAL_CONFIGS`, and `FRACTAL_PARAM_SPECS` (single source of truth for `FRACTAL_PARAM_BOUNDS`, `clampFractalParams`, and data-driven sliders in `ParameterControls.tsx`).
+1. **[`src/fractals/catalog.ts`](../../../src/fractals/catalog.ts)**:
+   - Register one cohesive `FractalDefinition` in `FRACTAL_DEFINITIONS` (deriving `FRACTAL_NAMES`, `FRACTAL_CONFIGS`, `FRACTAL_PARAM_SPECS` compatibility views, `FRACTAL_VISUAL_META`, `FractalSpecimen` SVG layers, `DebugPanel` `DF64`/`TF72` capability, finite/enclosure/turntable orbit traits, and `perfProfile` tile/step defaults automatically).
+2. **[`src/shaders/fractals/`](../../../src/shaders/fractals/) & [`src/shaders/assemble.ts`](../../../src/shaders/assemble.ts)**:
+   - Add `src/shaders/fractals/<slug>.ts` implementing `FractalShaderModule` (`get<Name>F32` + `get<Name>Df64`/`Tf`, `itersPerOctaveWgsl`, `df64IterCapWgsl`, `coneParam*`, `stepper`) and append it to `FRACTAL_SHADER_MODULES` in `src/shaders/fractals/index.ts`.
+   - Keep `export const renderFractal = /*#__PURE__*/ wgslFn(...)` **first** in [`src/shaders/fractalEngine.ts`](../../../src/shaders/fractalEngine.ts) (`renderFractalF32`, `renderFractalDf64`, and lazy `getRenderFractalDf64(useFma)` after).
+   - **Mandatory Backtick-Only WGSL & Full-Line `//` Comments (`wgslCompactPlugin`)**: Keep **every** WGSL declaration, expression, and snippet across `src/shaders/**/*.ts` inside backtick template literals (`` `...` ``) — NEVER single- or double-quoted strings — and write WGSL comments on their own dedicated `// ...` lines (never trailing inline `//` after WGSL code). `vite.config.ts` `wgslCompactPlugin` auto-collects private WGSL symbols across all non-test `src/shaders/**/*.ts` files, compacts backtick literals, and strips full-line `//` comments.
+   - Return `vec2<f32>(worldDistance, orbitTrapFactor)` (`0.0` cavities → `baseColor`, `1.0` ridges → `accentColor`), wire `params.x` = `focalLength` (`<= 0.1` defaults to `1.5`, with hoisted `focalOctaves = log2(focalLength / 1.5)` in `coneOctaves`) and `params.y/z/w` = `param1/param2/param3` identically across `F32` and `Df64`, and remember WGSL `select(falseValue, trueValue, condition)` is **false-first**.
+3. **[`src/fractals/cpu/`](../../../src/fractals/cpu/)**:
+   - Add `src/fractals/cpu/<slug>.ts` mirroring the formula in `float64` (`Math.fround`-quantizing `p1`/`p2`/`p3`/`slicerOffset`, matching `getItersPerOctave` and `getMaxCpuIters`), and register in `src/fractals/cpu/index.ts`.
 4. **Tests & Docs**:
-   - Update [`src/shaders/fractalEngine.test.ts`](../../../src/shaders/fractalEngine.test.ts), [`src/constants/fractals.test.ts`](../../../src/constants/fractals.test.ts), [`src/utils/cpuFractalDE.test.ts`](../../../src/utils/cpuFractalDE.test.ts), [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md), [`docs/SHADER_MATH.md`](../../../docs/SHADER_MATH.md), and [`README.md`](../../../README.md).
+   - Update [`src/shaders/fractalEngine.test.ts`](../../../src/shaders/fractalEngine.test.ts), [`src/fractals/catalog.test.ts`](../../../src/fractals/catalog.test.ts), [`src/utils/cpuFractalDE.test.ts`](../../../src/utils/cpuFractalDE.test.ts), [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md), [`docs/SHADER_MATH.md`](../../../docs/SHADER_MATH.md), and [`README.md`](../../../README.md).
 
 ---
 

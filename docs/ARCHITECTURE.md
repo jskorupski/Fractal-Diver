@@ -13,20 +13,20 @@ High-level architecture guide for **Fractal Diver**, a real-time 3D fractal expl
 
 ```mermaid
 flowchart TD
-  UI["User Input & Copperplate Folio HUD\n(useFractalInteraction + probeRay64 / 4-Regime Orbit / Fly 360° Look,\nCamera Rail, Studio Dock, ParameterPanel, SlicerPanel, HelpDialog, DebugPanel)"] --> App["src/App.tsx\nCanonical CameraState64 + legacy sync + #v= URL sharing,\nGPU tier, FMA/SPLIT kernel & onPrecisionModeChange wiring, settled lock, debug bridge"]
-  App -->|3-limb origin, focusDist, focalLength, params, slicer, K tiles| Canvas["src/components/FractalCanvas.tsx\nDirect WebGPURenderer (depth: false) + demand RAF loop\nping-pong accumRT + scissor tiling + single-pass ACES/sRGB blit"]
-  Canvas -->|28 TSL uniforms + fullscreen quad| Shader["src/shaders/fractalEngine.ts\nDual-regime f32 / df64 (FMA or Lean SPLIT) / 72-bit tf WGSL raymarcher\ncontinuous coneOctaves LOD + omega over-relaxation + hit-polarity IGN AO"]
-  Canvas -->|"onFrameTime(delta, isMoving, meta)"| Pulse["App.tsx handleFrameTime()\nFPS meter + settled-slice lock"]
-  Pulse -->|EMA error & slice budget| Adapt["src/hooks/usePerformanceAdaptation.ts\n4-tier interactive + sticky forceInteractiveF32 + resetKnobs\nsettled-slice K tile split -> quality shedding"]
+  UI["User Input & Copperplate Folio HUD\n(useFractalInteraction + src/interaction/*, CameraRail,\nStudioDock, ParameterControls Form/Light/Atmos, SlicerPanel, DebugPanel)"] --> App["src/App.tsx + Hooks\nuseFractalViews, useCameraNavigation, useViewPersistence (V2 #v=),\nGPU tier, FMA/SPLIT kernel, settled lock, debugBridge"]
+  App -->|3-limb origin, focusDist, focalLength, params, slicer, renderConfig, K tiles| Canvas["src/components/FractalCanvas.tsx -> src/engine/fractalRenderSession.ts\nDirect WebGPURenderer (depth: false) + CameraSmoother + AccumScheduler\nping-pong accumRT + scissor tiling + single-pass ACES/sRGB blit"]
+  Canvas -->|35 packed TSL uniforms + fullscreen quad| Shader["src/shaders/fractalEngine.ts <- src/shaders/assemble.ts\nModular math/core/fractals WGSL f32 / df64 (FMA or SPLIT) / tf72\ncontinuous coneOctaves + RenderConfig lighting/fog/AO/slicerInvert"]
+  Canvas -->|"onFrameTime(delta, isMoving, meta)"| Pulse["useFrameTiming.ts handleFrameTime()\nFPS meter + settled-slice lock"]
+  Pulse -->|EMA error & slice budget| Adapt["usePerformanceAdaptation.ts -> src/engine/performanceController.ts\n4-tier interactive + sticky forceInteractiveF32 + resetKnobs\nsettled-slice K tile split -> quality shedding"]
   Adapt -->|resScale, steps, eps, iters, K, f32Valve| App
   App -->|snapshot on click| Export["src/utils/screenshot.ts\nOffscreen WebGPURenderer <= 3840px\n4 Halton linear-HDR samples + sync ACES/sRGB readback"]
 ```
 
 ---
 
-## 2. Fractal Catalog & Single-Source Parameter Mapping (`src/constants/fractals.ts`)
+## 2. Fractal Catalog, `RenderConfig` & Parameter Mapping (`src/fractals/catalog.ts`, `src/renderConfig/types.ts`)
 
-`FRACTAL_PARAM_SPECS` is the single source of truth for bounded parameter domains (`FRACTAL_PARAM_BOUNDS`), URL hash clamping (`clampFractalParams`), and data-driven UI sliders (`ParameterControls.tsx`), packing `(focalLength, param1, param2, param3)` into `uniformParameters.(x, y, z, w)`:
+[`src/fractals/catalog.ts`](../src/fractals/catalog.ts) is the framework-free single source of truth for `FRACTAL_DEFINITIONS` (re-exported via [`src/constants/fractals.ts`](../src/constants/fractals.ts) and [`src/utils/theme.ts`](../src/utils/theme.ts)), unifying metadata, SVG specimen layers, bounded parameter domains, UI sliders, capabilities (`finite`, `deepZoomRegime`, `heavyF32PreSplit`, `df64TileFloor`, orbit shell traits), and `marchPolicy` — while [`src/renderConfig/types.ts`](../src/renderConfig/types.ts) provides typed `RenderConfig` defaults (`lighting`, `material`, `atmosphere`, `flags`) packed into GPU uniforms alongside `(focalLength, param1, param2, param3)` in `uniformParameters.(x, y, z, w)`:
 
 | ID | Fractal | WGSL Functions (`F32` / `Df64`) | `param1` (`y`) | `param2` (`z`) | `param3` (`w`) | Default Zoom | Slicer Default | Int Steps (`min`–`default`) | `maxInteractiveEpsilon` | Settled Iters (`default`–`max`) |
 | :-: | :--- | :--- | :--- | :--- | :--- | :-: | :-: | :-: | :-: | :--- |
@@ -52,9 +52,9 @@ Every parameter transformation is mirrored bit-for-bit across WGSL `f32`, WGSL `
   - **Right-Edge Vernier Camera Rail (`camera-rail`)**: Default **Inspect** mode (`+` / ticked `scale-readout` + `Max` / `−` / pure-camera `Fit` / calm `Fly` toggle) vs opt-in **Fly** mode (`M` or `fly-mode-btn`, `Esc` exit — brass-active `Fly`, swapping `+`/`−` in-place to tap/hold `▲ Fwd` / `▼ Back` thrusters, widening lens FOV, and switching drag to 360° Free-Look). Auto-hides on narrow/short viewports when a sheet opens (`<main data-panel-open="true">`).
   - **Top-Right Utility Bar**: Desktop `Share`, camera-only native-resolution Wallpaper button, `?` segmented `Mouse & Keys` / `Touch` `<dialog closedby="any">` Navigation Guide (`HelpDialog.tsx`), and `⋯` overflow (`Share View` on mobile, `Reset View`, `Engine Telemetry`, `Hide UI` `H`, GitHub link).
   - **Engine Telemetry (`DebugPanel.tsx`)**: Top-right popover / mobile bottom sheet polling at 2 Hz, showing FPS, frame ms, `FMA`/`SPLIT` kernel badge (`df64-kernel-badge`) beside unchanged `F32`/`DF64`/`TF72` `.fd-accent-pill`, DPR/Tiles/Tier/Buffer, Settle bar, and a 2-column `Interactive`/`Settled` deferred Enter/Blur override matrix (`Auto` → `resetKnobs()`).
-- **Orthogonal Slicer & View Peel (`SlicerControls.tsx`)**: `X | Y | Z | View` (`axis 0..3`) is strictly user-controlled — navigation (`Fly`, `Fit`, `Dive`, `WASD`) never silently disables or re-enables Slicer.
-- **Compositor Performance Guardrails**: Live HUD docks, bars, rails, and panels never use `backdrop-filter: blur(...)` (reserved strictly for `dialog::backdrop`, enforced in `src/seo.test.ts`). Fading fixed HUD wrappers use `contain: layout style` + `will-change: opacity`, and dragging sliders dissolves panel chrome around the active control.
-- **Bounded History & `#v=` Sharing (`viewHistory.ts`)**: `24`-entry deduped **Undo / Redo** camera stack (`⌘Z`/`⌘⇧Z`/`Backspace`/`Alt+←`/`→`) and base64url `#v=` links (`MAX_VIEW_HASH_LENGTH = 2048`) preserving full 64-bit coordinates, clamped parameters, custom colors, and `slicer.axis` `0..3`.
+- **Orthogonal Slicer, View Peel & Studio `RenderConfig` (`SlicerControls.tsx`, `ParameterControls.tsx`, `renderConfig/types.ts`)**: `X | Y | Z | View` (`axis 0..3`) plus Slicer `Invert` (`slicerInvert`) are strictly user-controlled — navigation never silently toggles Slicer. `ParameterPanel` hosts `.fd-seg` tabs (`Form` | `Light` | `Atmosphere`) over shared `DockPanelShell` and `VernierSlider` primitives, keeping mobile docks at 4 tap targets.
+- **Compositor Performance Guardrails**: Live HUD docks, bars, rails, panels, and wallpaper overlays never use blur compositing (reserved strictly for `dialog::backdrop`, enforced in both `src/index.css` and fresh `dist/assets/*.css` by `src/seo.test.ts`). Fading fixed HUD wrappers use `contain: layout style` + `will-change: opacity`, and dragging sliders dissolves panel chrome around the active control.
+- **Bounded History & V2 `#v=` Sharing (`viewHistory.ts`)**: `24`-entry deduped **Undo / Redo** camera stack (`⌘Z`/`⌘⇧Z`/`Backspace`/`Alt+←`/`→`) and V2-only (`v: 2`, sparse diff encoding) base64url `#v=` links (`MAX_VIEW_HASH_LENGTH = 2048`) keyed by fractal slug, preserving full 64-bit coordinates, clamped parameters, custom colors, `RenderConfig` overrides, and `slicer.axis` `0..3` while silently dropping malformed or legacy hash formats.
 
 ---
 
