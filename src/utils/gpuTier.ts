@@ -10,6 +10,12 @@ import {
   MAX_SETTLED_DPR,
   type TierDprBudget,
 } from './dpr';
+import {
+  getRendererAdapter,
+  getRendererAdapterInfo,
+  getRendererDevice,
+  hasRendererFeature,
+} from '../engine/threeWebGpuInterop';
 
 export type GpuTierId = 'mobile-low' | 'mobile-high' | 'desktop-high';
 /**
@@ -112,14 +118,12 @@ function resolvePositiveFinite(val: unknown, fallback: number): number {
  * (zero extra `navigator.gpu.requestAdapter()` calls).
  */
 export function detectGpuTier(renderer?: unknown, envHints?: GpuTierEnvHints): GpuTierConfig {
-  const rAny = renderer as any;
-  const backend = rAny?.backend;
-  const device = backend?.device;
-  const adapter = backend?.adapter;
+  const device = getRendererDevice(renderer);
+  const adapter = getRendererAdapter(renderer);
   const adapterFeatures = adapter?.features ?? device?.features;
   const adapterLimits = adapter?.limits ?? device?.limits;
   const hasAdapterLimits = Boolean(adapter?.limits);
-  const adapterInfo = device?.adapterInfo ?? backend?.adapterInfo ?? adapter?.info;
+  const adapterInfo = getRendererAdapterInfo(renderer);
 
   const nav = typeof navigator !== 'undefined' ? (navigator as any) : undefined;
   const hasFinePrimaryPointer =
@@ -159,12 +163,7 @@ export function detectGpuTier(renderer?: unknown, envHints?: GpuTierEnvHints): G
   const hasConstrainedBuffer =
     adapterMaxBufferSize !== undefined && adapterMaxBufferSize < CONSTRAINED_BUFFER_BYTES;
 
-  const hasDeviceFloat32Filterable =
-    typeof rAny?.hasFeature === 'function'
-      ? Boolean(rAny.hasFeature('float32-filterable'))
-      : typeof device?.features?.has === 'function'
-        ? Boolean(device.features.has('float32-filterable'))
-        : false;
+  const hasDeviceFloat32Filterable = hasRendererFeature(renderer, 'float32-filterable');
 
   if (
     isFallback ||

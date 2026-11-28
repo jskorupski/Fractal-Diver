@@ -9,9 +9,10 @@ import { uniform, uv, int, float, vec4, select, equal, mix, max } from 'three/ts
 import type { renderFractalDf64 } from '../shaders/fractalEngine';
 
 /**
- * Shared Three.js TSL uniform bindings, node materials, ping-pong render-target
- * options, and Halton sub-pixel sampling helpers shared by both live rendering
- * (`FractalCanvas.tsx`) and offscreen wallpaper capture (`screenshot.ts`).
+ * Shared Three.js TSL uniform bindings, 28-uniform marshaling, `accumSig` builder,
+ * node materials, ping-pong render-target options, and Halton sub-pixel sampling
+ * helpers shared by live rendering (`FractalRenderSession`) and offscreen wallpaper
+ * capture (`screenshot.ts`).
  */
 
 /** Full 28-uniform contract consumed by `renderFractal*` WGSL entrypoints. */
@@ -45,6 +46,8 @@ export interface FractalUniformMap {
   uniformAccentColor: any;
 }
 
+const tempRotationMat4 = new THREE.Matrix4();
+
 /**
  * Computes the `index`-th term of the 1D radical-inverse Halton low-discrepancy
  * sequence in `[0, 1)` for base `base` (typically `2` for X and `3` for Y jitter).
@@ -66,22 +69,18 @@ export function intUniform(value: number) {
   return uniform(value, 'int' as any) as any;
 }
 
-export interface FractalUniformInit {
-  width: number;
-  height: number;
+export interface FractalUniformWriteInput {
   fractalType: number;
-  hi: [number, number, number];
-  lo: [number, number, number];
-  sub: [number, number, number];
+  hi: readonly [number, number, number];
+  lo: readonly [number, number, number];
+  sub: readonly [number, number, number];
   worldScale: number;
   log2Zoom: number;
   rotation: THREE.Quaternion;
   precisionMode: number;
-  interacting: number;
   interactionType: number;
   adaptiveIterations: number;
   adaptiveSettledIterations: number;
-  settleTime: number;
   interactiveSteps: number;
   settledSteps: number;
   interactiveEpsilon: number;
@@ -95,6 +94,42 @@ export interface FractalUniformInit {
   param3: number;
   baseColor?: string;
   accentColor?: string;
+  width?: number;
+  height?: number;
+  interacting?: number;
+  settleTime?: number;
+  sampleIndex?: number;
+  jitterX?: number;
+  jitterY?: number;
+}
+
+export interface FractalUniformInit extends FractalUniformWriteInput {
+  width: number;
+  height: number;
+  interacting: number;
+  settleTime: number;
+}
+
+export interface AccumSignatureInput {
+  fractalType: number;
+  position: readonly [number, number, number];
+  focusDist: number;
+  rotation: THREE.Quaternion;
+  precisionMode: number;
+  adaptiveSettledIterations: number;
+  settledSteps: number;
+  settledEpsilon: number;
+  slicerEnabled: boolean;
+  slicerOffset: number;
+  slicerAxis: number;
+  focalLength: number;
+  param1: number;
+  param2: number;
+  param3: number;
+  baseColor?: string;
+  accentColor?: string;
+  physW: number;
+  physH: number;
 }
 
 /**
@@ -117,8 +152,8 @@ export function createFractalUniforms(init: FractalUniformInit): FractalUniformM
     ),
     uniformZeroGuard: uniform(0.0),
     uniformPrecisionMode: intUniform(init.precisionMode),
-    uniformJitter: uniform(new THREE.Vector2(0, 0)),
-    uniformSampleIndex: intUniform(0),
+    uniformJitter: uniform(new THREE.Vector2(init.jitterX ?? 0, init.jitterY ?? 0)),
+    uniformSampleIndex: intUniform(init.sampleIndex ?? 0),
     uniformInteracting: uniform(init.interacting),
     uniformInteractionType: intUniform(Math.floor(init.interactionType)),
     uniformAdaptiveIterations: uniform(init.adaptiveIterations),
@@ -137,6 +172,93 @@ export function createFractalUniforms(init: FractalUniformInit): FractalUniformM
     uniformBaseColor: uniform(new THREE.Color(init.baseColor || '#ffffff')),
     uniformAccentColor: uniform(new THREE.Color(init.accentColor || '#ffffff')),
   };
+}
+
+/**
+ * Writes all per-frame/per-capture values into the shared 28-uniform TSL map
+ * with zero allocations, ensuring live rendering and wallpaper capture stay bit-identical.
+ */
+export function writeFractalUniforms(
+  uniforms: FractalUniformMap,
+  input: FractalUniformWriteInput,
+): void {
+  if (input.width !== undefined && input.height !== undefined) {
+    uniforms.uniformResolution.value.set(input.width, input.height);
+  }
+  uniforms.uniformType.value = Math.floor(input.fractalType);
+  uniforms.uniformOriginHi.value.set(input.hi[0], input.hi[1], input.hi[2]);
+  uniforms.uniformOriginLo.value.set(input.lo[0], input.lo[1], input.lo[2]);
+  uniforms.uniformOriginSub.value.set(input.sub[0], input.sub[1], input.sub[2]);
+  uniforms.uniformWorldScale.value = input.worldScale;
+  uniforms.uniformLog2Zoom.value = input.log2Zoom;
+  uniforms.uniformRotation.value.setFromMatrix4(
+    tempRotationMat4.makeRotationFromQuaternion(input.rotation),
+  );
+  uniforms.uniformZeroGuard.value = 0.0;
+  uniforms.uniformPrecisionMode.value = input.precisionMode;
+  if (input.jitterX !== undefined && input.jitterY !== undefined) {
+    uniforms.uniformJitter.value.set(input.jitterX, input.jitterY);
+  }
+  if (input.sampleIndex !== undefined) {
+    uniforms.uniformSampleIndex.value = input.sampleIndex;
+  }
+  if (input.interacting !== undefined) {
+    uniforms.uniformInteracting.value = input.interacting;
+  }
+  uniforms.uniformInteractionType.value = Math.floor(input.interactionType);
+  uniforms.uniformAdaptiveIterations.value = input.adaptiveIterations;
+  uniforms.uniformAdaptiveSettledIterations.value = input.adaptiveSettledIterations;
+  if (input.settleTime !== undefined) {
+    uniforms.uniformSettleTime.value = input.settleTime;
+  }
+  uniforms.uniformInteractiveSteps.value = input.interactiveSteps;
+  uniforms.uniformSettledSteps.value = input.settledSteps;
+  uniforms.uniformInteractiveEpsilon.value = input.interactiveEpsilon;
+  uniforms.uniformSettledEpsilon.value = input.settledEpsilon;
+  uniforms.uniformSlicerEnabled.value = input.slicerEnabled ? 1.0 : 0.0;
+  uniforms.uniformSlicerOffset.value = input.slicerOffset;
+  uniforms.uniformSlicerAxis.value = Math.floor(input.slicerAxis);
+  uniforms.uniformParameters.value.set(
+    input.param0,
+    input.param1,
+    input.param2,
+    input.param3,
+  );
+  uniforms.uniformBaseColor.value.set(input.baseColor || '#ffffff');
+  uniforms.uniformAccentColor.value.set(input.accentColor || '#ffffff');
+}
+
+/**
+ * Builds a canonical string signature representing all settled accumulation inputs;
+ * any change invalidates the ping-pong history buffer and resets Sample 0.
+ */
+export function buildAccumSignature(input: AccumSignatureInput): string {
+  return [
+    Math.floor(input.fractalType),
+    input.position[0],
+    input.position[1],
+    input.position[2],
+    input.focusDist,
+    input.rotation.x,
+    input.rotation.y,
+    input.rotation.z,
+    input.rotation.w,
+    input.precisionMode,
+    input.adaptiveSettledIterations,
+    input.settledSteps,
+    input.settledEpsilon,
+    input.slicerEnabled ? 1 : 0,
+    input.slicerOffset,
+    Math.floor(input.slicerAxis),
+    input.focalLength,
+    input.param1,
+    input.param2,
+    input.param3,
+    input.baseColor || '#ffffff',
+    input.accentColor || '#ffffff',
+    input.physW,
+    input.physH,
+  ].join('|');
 }
 
 /**
