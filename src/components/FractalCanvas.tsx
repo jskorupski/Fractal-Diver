@@ -1459,24 +1459,6 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     }
   }, [materials, scheduleFrame]);
 
-  // Dispose materials and placeholder texture first on component unmount (before renderer.dispose)
-  useEffect(() => {
-    return () => {
-      const base = prevMaterialsRef.current;
-      base.interactiveF32Mat.dispose?.();
-      base.accumF32Mat.dispose?.();
-      base.interactiveMat.dispose?.();
-      base.accumMat.dispose?.();
-      base.blitMat.dispose?.();
-      if (fmaMaterialsRef.current) {
-        fmaMaterialsRef.current.interactiveMat.dispose?.();
-        fmaMaterialsRef.current.accumMat.dispose?.();
-        fmaMaterialsRef.current = null;
-      }
-      placeholderTex.dispose?.();
-    };
-  }, [placeholderTex]);
-
   // Reset accumulation cleanly and force immediate screen paint on fractal switch
   useEffect(() => {
     sampleIndexRef.current = 0;
@@ -2017,6 +1999,24 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       setIsReady(false);
     };
   }, [retryCount, scheduleFrame, uniforms, historyTexNode, blitTexNode, placeholderTex]);
+
+  // Dispose materials and placeholder texture strictly after renderer & RenderTarget teardown on unmount
+  useEffect(() => {
+    return () => {
+      const base = prevMaterialsRef.current;
+      base.interactiveF32Mat.dispose?.();
+      base.accumF32Mat.dispose?.();
+      base.interactiveMat.dispose?.();
+      base.accumMat.dispose?.();
+      base.blitMat.dispose?.();
+      if (fmaMaterialsRef.current) {
+        fmaMaterialsRef.current.interactiveMat.dispose?.();
+        fmaMaterialsRef.current.accumMat.dispose?.();
+        fmaMaterialsRef.current = null;
+      }
+      placeholderTex.dispose?.();
+    };
+  }, [placeholderTex]);
 
   // Register ResizeObserver, window.resize, and display DPR listeners once per ready session.
   useEffect(() => {

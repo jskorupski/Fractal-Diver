@@ -25,7 +25,7 @@ const FRACTALS = [
   { id: 0, name: 'Mandelbulb', zoom: 1.2, rot: [0, 0, 0], params: [0, 8.0, 0, 0], iters: [8, 10], steps: [120, 800], eps: [0.0005, 0.0001], slicer: [0, 0, 2], base: [0.80, 0.63, 0.49], accent: [0.70, 0.45, 0.16], deepAnchor: [0.1, 0.1, -0.9854886466366202] },
   { id: 1, name: 'Menger Sponge', zoom: 1.0, rot: [0.5, 0.5, 0], params: [0, 3.48, 1.0, 0], iters: [8, 14], steps: [120, 800], eps: [0.0005, 0.0001], slicer: [0, 0, 2], base: [0.35, 0.56, 0.57], accent: [0.10, 0.49, 0.74], deepAnchor: [-0.7315421429653923, 0.36328085691575723, -0.9434240754588102] },
   { id: 2, name: 'Julia Set', zoom: 1.2, rot: [0, 0, 0], params: [0, 0.1, -0.8, 0.156], iters: [104, 120], steps: [96, 320], eps: [0.00035, 0.0001], slicer: [1, 0, 2], base: [0.76, 0.48, 0.88], accent: [0.11, 0.05, 0.13], deepAnchor: [0.25, 0.15, -0.5393705870205715] },
-  { id: 3, name: 'Sierpinski', zoom: 1.0, rot: [0.4, 0.8, 0], params: [0, 1.75, 0, 1.0], iters: [12, 20], steps: [80, 400], eps: [0.0006, 0.0001], slicer: [0, 0, 2], base: [0.25, 0.82, 0.71], accent: [0.00, 0.14, 0.11], deepAnchor: [1.0, 1.0, 1.0] },
+  { id: 3, name: 'Sierpinski', zoom: 1.0, rot: [0.4, 0.8, 0], params: [0, 1.75, 0, 1.0], iters: [14, 20], steps: [80, 400], eps: [0.0005, 0.0001], slicer: [0, 0, 2], base: [0.25, 0.82, 0.71], accent: [0.00, 0.14, 0.11], deepAnchor: [1.0, 1.0, 1.0] },
   { id: 4, name: 'Mandelbox', zoom: 0.15, rot: [0.2, 0.4, 0], params: [0, 2.0, 0.135, 1.0], iters: [24, 36], steps: [100, 600], eps: [0.0005, 0.0001], slicer: [0, 0, 2], base: [0.89, 0.82, 0.90], accent: [0.85, 0.53, 0.78], deepAnchor: [0.5, 0.3, -3.9623925440362546] },
   { id: 5, name: 'Apollonian', zoom: 1.5, rot: [0.5, 0.5, 0.5], params: [0, 1.0, 0, 0], iters: [8, 14], steps: [96, 300], eps: [0.0005, 0.0003], slicer: [1, 0, 2], base: [0.78, 0.70, 0.64], accent: [0.98, 0.60, 0.35], deepAnchor: [0.1, 0.23, -0.22825424421460339] },
 ];
@@ -211,11 +211,15 @@ function compileWGSLModule(wgslSource, options = {}) {
         tokens.push({ type: 'ident', val: m[0].replace(/\s*<\s*(?:f32|i32|u32)\s*>/, '') });
         i += m[0].length; continue;
       }
+      if ((m = s.match(/^(vec[234]|mat3x3)f\b/))) {
+        tokens.push({ type: 'ident', val: m[1] });
+        i += m[0].length; continue;
+      }
       if ((m = s.match(/^(0x[0-9a-fA-F]+)([ui])?/))) {
         tokens.push({ type: 'num', val: m[2] === 'u' ? `(${m[1]} >>> 0)` : m[1] });
         i += m[0].length; continue;
       }
-      if ((m = s.match(/^((?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:e[+-]?[0-9]+)?)([fiu])?/i))) {
+      if ((m = s.match(/^((?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?)([fiu])?/i))) {
         const raw = m[1];
         const suf = (m[2] || '').toLowerCase();
         const isFloat = suf === 'f' || raw.includes('.') || /e/i.test(raw);
@@ -301,7 +305,9 @@ function compileWGSLModule(wgslSource, options = {}) {
 
   let code = wgslSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
   const structDefs = [];
+  const structNames = [];
   code = code.replace(/struct\s+([a-zA-Z0-9_]+)\s*\{([\s\S]*?)\}/g, (_, sName, body) => {
+    structNames.push(sName);
     const fields = body.split(/[,\n]/).map((f) => f.trim().split(':')[0].trim()).filter(Boolean);
     const params = fields.join(', ');
     const entries = fields.map((f) => `${f}: _clone(${f})`).join(', ');
@@ -309,7 +315,9 @@ function compileWGSLModule(wgslSource, options = {}) {
     return '';
   });
 
+  const fnNames = [];
   code = code.replace(/fn\s+([a-zA-Z0-9_]+)\s*\(([\s\S]*?)\)\s*->\s*[a-zA-Z0-9_<>]+\s*\{/g, (_, name, args) => {
+    fnNames.push(name);
     const paramNames = args.split(',').map((a) => a.trim().split(':')[0].trim()).filter(Boolean);
     return `function ${name}(${paramNames.join(', ')}) {`;
   });
@@ -364,7 +372,8 @@ function compileWGSLModule(wgslSource, options = {}) {
     return full;
   });
 
-  const fullBody = `${structDefs.join('\n')}\n${code}\nreturn { renderFractal, getFractalData, getMandelbulbF32, getMandelbulbDf64, vec2, vec3, vec4, mat3x3 };`;
+  const exported = [...fnNames, ...structNames, 'vec2', 'vec3', 'vec4', 'mat3x3'].join(', ');
+  const fullBody = `${structDefs.join('\n')}\n${code}\nreturn { ${exported} };`;
   return new Function(
     'vec2', 'vec3', 'vec4', 'mat3x3', '_add', '_sub', '_mul', '_div', '_neg', '_clone', '_lit',
     '_bitcast_u32', '_bitcast_i32', '_bitcast_f32',

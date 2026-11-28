@@ -321,27 +321,48 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     }
   });
 
-  it('enforces HUD compositor performance guardrails in src/index.css (no live-HUD backdrop blur, GPU opacity isolation)', () => {
+  it('enforces HUD compositor performance guardrails in src/index.css and compiled CSS (no live-HUD backdrop blur, GPU opacity isolation)', () => {
     const css = fs.readFileSync(path.join(REPO_ROOT, 'src', 'index.css'), 'utf8');
 
     // Split token so Tailwind CSS v4 scanner does not emit an unused `.backdrop-*` utility class.
     const propName = 'backdrop' + '-filter';
-    const propRe = new RegExp(`(?:-webkit-)?${propName}\\s*:`, 'g');
+    const propRe = new RegExp(`(?:^|[;{\\s])(?:-webkit-)?${propName}\\s*:`, 'g');
+    const propBlurRe = new RegExp(`(?:^|[;{\\s])(?:-webkit-)?${propName}\\s*:[^;}]*blur\\(`, 'g');
+    const twBlurRe = new RegExp(`--tw-${'backdrop'}-blur\\s*:[^;}]*blur\\(`, 'g');
+    const assertOnlyDialogBlur = (stylesheet: string, sourceLabel: string, pattern: RegExp) => {
+      const backdropMatches = [...stylesheet.matchAll(pattern)];
+      expect(backdropMatches.length).toBeGreaterThan(0);
+      for (const m of backdropMatches) {
+        const ruleStart = stylesheet.lastIndexOf('{', m.index);
+        const prevDelimiter = Math.max(
+          stylesheet.lastIndexOf('}', ruleStart),
+          stylesheet.lastIndexOf('{', ruleStart - 1),
+          stylesheet.lastIndexOf('\n', ruleStart - 1),
+        );
+        const selector = stylesheet.slice(prevDelimiter + 1, ruleStart).trim();
+        expect(
+          selector,
+          `Forbidden ${propName} on live HUD selector "${selector}" in ${sourceLabel} — reserve blur for dialog::backdrop only`,
+        ).toContain('dialog::backdrop');
+      }
+    };
+
     // Every occurrence must stay strictly inside `dialog::backdrop`
     // (live HUD dock/bar/panel blur adds ~10ms mobile drag-start compositor overhead).
-    const backdropMatches = [...css.matchAll(propRe)];
-    expect(backdropMatches.length).toBeGreaterThan(0);
-    for (const m of backdropMatches) {
-      const ruleStart = css.lastIndexOf('{', m.index);
-      const selectorStart = Math.max(
-        css.lastIndexOf('}', ruleStart),
-        css.lastIndexOf('\n', ruleStart - 1),
-      );
-      const selector = css.slice(selectorStart + 1, ruleStart).trim();
-      expect(
-        selector,
-        `Forbidden ${propName} on live HUD selector "${selector}" — reserve blur for dialog::backdrop only`,
-      ).toContain('dialog::backdrop');
+    assertOnlyDialogBlur(css, 'src/index.css', propRe);
+
+    const distAssetsDir = path.join(REPO_ROOT, 'dist', 'assets');
+    if (fs.existsSync(distAssetsDir) && checkDistFreshness(REPO_ROOT).fresh) {
+      const cssFiles = fs.readdirSync(distAssetsDir).filter((name) => name.endsWith('.css'));
+      expect(cssFiles.length).toBeGreaterThan(0);
+      for (const name of cssFiles) {
+        const compiledCss = fs.readFileSync(path.join(distAssetsDir, name), 'utf8');
+        assertOnlyDialogBlur(compiledCss, `dist/assets/${name}`, propBlurRe);
+        expect(
+          [...compiledCss.matchAll(twBlurRe)],
+          `Found leaked Tailwind blur utility in dist/assets/${name}`,
+        ).toHaveLength(0);
+      }
     }
 
     // Fading HUD wrappers & camera-rail ghost surface retain compositor-only opacity isolation

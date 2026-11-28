@@ -586,9 +586,29 @@ describe('FractalCanvas Component', () => {
     }
   });
 
-  it('pre-warms compileAsync, accumulates scissor-tiled slices, fires onAccumulationInvalidated on resize, and disposes RTs before renderer', async () => {
-    const { WebGPURenderer, RenderTarget } = await import('three/webgpu');
+  it('pre-warms compileAsync, accumulates scissor-tiled slices, fires onAccumulationInvalidated on resize, and disposes RTs, renderer, materials, and placeholderTex in order', async () => {
+    const { WebGPURenderer, RenderTarget, MeshBasicNodeMaterial } = await import('three/webgpu');
     const callOrder: string[] = [];
+    const origPlaceholderDispose = THREE.DataTexture.prototype.dispose;
+    const placeholderDisposeSpy = vi
+      .spyOn(THREE.DataTexture.prototype, 'dispose')
+      .mockImplementation(function (this: any) {
+        callOrder.push('placeholderTex.dispose');
+        return origPlaceholderDispose.call(this);
+      });
+    const origMatImpl = (MeshBasicNodeMaterial as any).getMockImplementation();
+    const createdMats: any[] = [];
+    (MeshBasicNodeMaterial as any).mockImplementation(function () {
+      const mat = {
+        colorNode: null,
+        blending: 1,
+        depthTest: true,
+        depthWrite: true,
+        dispose: vi.fn(() => callOrder.push('mat.dispose')),
+      };
+      createdMats.push(mat);
+      return mat;
+    });
     const compileAsync = vi.fn().mockResolvedValue(undefined);
     const rendererMock = createMockRenderer({
       hasFeature: vi.fn((f: string) => f === 'float32-filterable'),
@@ -748,12 +768,28 @@ describe('FractalCanvas Component', () => {
     expect(onAccumulationInvalidated).toHaveBeenCalledTimes(1);
     expect(createdRTs[0].setSize).toHaveBeenCalledWith(960, 540);
 
-    unmount();
-    expect(callOrder.indexOf('rt.dispose')).toBeGreaterThanOrEqual(0);
-    expect(callOrder.indexOf('rt.dispose')).toBeLessThan(callOrder.indexOf('renderer.dispose'));
-
-    cancelSpy.mockRestore();
-    rafSpy.mockRestore();
+    try {
+      unmount();
+      expect(createdMats.length).toBeGreaterThanOrEqual(5);
+      for (const m of createdMats) {
+        expect(m.dispose).toHaveBeenCalled();
+      }
+      const rtDisposeIdx = callOrder.indexOf('rt.dispose');
+      const rendererDisposeIdx = callOrder.indexOf('renderer.dispose');
+      const matDisposeIdx = callOrder.indexOf('mat.dispose');
+      const placeholderDisposeIdx = callOrder.indexOf('placeholderTex.dispose');
+      expect(rtDisposeIdx).toBeGreaterThanOrEqual(0);
+      expect(rtDisposeIdx).toBeLessThan(rendererDisposeIdx);
+      expect(matDisposeIdx).toBeGreaterThan(rendererDisposeIdx);
+      expect(placeholderDisposeIdx).toBeGreaterThan(rendererDisposeIdx);
+    } finally {
+      if (origMatImpl) {
+        (MeshBasicNodeMaterial as any).mockImplementation(origMatImpl);
+      }
+      placeholderDisposeSpy.mockRestore();
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+    }
   });
 
   it('pre-warms screen passes against _getFrameBufferTarget, warms df64 in background with sync restore, gates df64 until compiled, guards post-unmount finally, and keeps sampleIdx monotonic when K increases', async () => {

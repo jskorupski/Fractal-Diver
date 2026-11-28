@@ -39,6 +39,7 @@ export interface CameraState64 {
   position: Vec3Tuple;
   rotation: THREE.Quaternion;
   focusDist: number;
+  focalLength?: number;
 }
 
 export interface LegacyCameraView {
@@ -102,6 +103,7 @@ export interface ProbeRayOptions {
   nearClipLocal?: number;
   maxDistWorld?: number;
   maxSteps?: number;
+  focalLength?: number;
 }
 
 export interface OrbitSessionResult {
@@ -122,6 +124,7 @@ export interface DiveTargetResult {
 
 export interface StepInsideOptions {
   allowOriginFallback?: boolean;
+  focalLength?: number;
 }
 
 export interface StepInsideResult {
@@ -582,17 +585,26 @@ function getMaxCpuIters(type: number, param1: number = 2.0): number {
   return 64;
 }
 
+function resolveFocalOctaves(focalLength = INSPECT_FOCAL_LENGTH): number {
+  const safeFocal =
+    typeof focalLength === 'number' && Number.isFinite(focalLength)
+      ? Math.max(0.25, focalLength)
+      : INSPECT_FOCAL_LENGTH;
+  return Math.log2(safeFocal / INSPECT_FOCAL_LENGTH);
+}
+
 function computeCpuIterAtLocal(
   type: number,
   focusDist: number,
   baseIterations: number,
   param1: number,
-  tLocal = 0.40
+  tLocal = 0.40,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): number {
   const safeD = clampFocusDist(focusDist);
   const coneOctaves = Math.max(
     0.0,
-    Math.log2(5.0 / safeD) + Math.log2(5.0 / Math.max(0.25, tLocal))
+    Math.log2(5.0 / safeD) + Math.log2(5.0 / Math.max(0.25, tLocal)) + resolveFocalOctaves(focalLength)
   );
   return Math.min(
     getMaxCpuIters(type, param1),
@@ -608,9 +620,10 @@ export function computeEyeIterFloat(
   type: number,
   focusDist: number,
   baseIterations: number,
-  param1: number
+  param1: number,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): number {
-  return computeCpuIterAtLocal(type, focusDist, baseIterations, param1, 0.40);
+  return computeCpuIterAtLocal(type, focusDist, baseIterations, param1, 0.40, focalLength);
 }
 
 function smoothstep01(x: number): number {
@@ -1112,16 +1125,16 @@ function evalFractalDE64Scalars(
   slicerAxis: number,
   viewPlane?: SlicerViewPlane
 ): number {
-  const safeIter = Number.isNaN(iterations) ? 1.0 : iterations;
-  const clampedIter = Math.max(1.0, Math.min(255.0, safeIter));
-  const n = Math.max(1, Math.floor(clampedIter));
-  const sf = smoothstep01(clampedIter - n);
-
   // Quantize uniform parameters and slicer offset to f32 to match GPU uniform packing bit-for-bit
   const fp1 = Math.fround(p1);
   const fp2 = Math.fround(p2);
   const fp3 = Math.fround(p3);
   const fSlicerOffset = Math.fround(slicerOffset);
+
+  const safeIter = Number.isNaN(iterations) ? 1.0 : iterations;
+  const clampedIter = Math.max(1.0, Math.min(getMaxCpuIters(type, fp1), safeIter));
+  const n = Math.max(1, Math.floor(clampedIter));
+  const sf = smoothstep01(clampedIter - n);
 
   let d =
     type === 0
@@ -1241,9 +1254,10 @@ export function probeRay64(
   // Keep CPU depth probe under ~60us per ray even at 1e12x zoom
   const maxCpuIters = getMaxCpuIters(type, p1);
   const baseIterations = Math.max(1.0, iterations);
+  const focalOctaves = resolveFocalOctaves(options?.focalLength);
 
   const startLocal = options?.startLocal ?? 0.25;
-  const nearClipLocal = options?.nearClipLocal ?? (slicerEnabled ? 0.05 : 0.38);
+  const nearClipLocal = options?.nearClipLocal ?? (slicerEnabled ? 0.0 : 0.38);
   const startT = startLocal * worldScale;
   const nearClip = nearClipLocal * worldScale;
   const maxDist = options?.maxDistWorld ?? Math.max(60.0 * worldScale, 50.0);
@@ -1299,7 +1313,7 @@ export function probeRay64(
     const tLocal = t / worldScale;
     const coneOctaves = Math.max(
       0.0,
-      log2Zoom + Math.log2(5.0 / Math.max(0.25, tLocal))
+      log2Zoom + Math.log2(5.0 / Math.max(0.25, tLocal)) + focalOctaves
     );
     const iterFloat = Math.min(
       maxCpuIters,
@@ -1376,10 +1390,11 @@ function evalSignedDEAtLocal(
   params: FractalProbeParams,
   baseIterations: number,
   slicer: SlicerProbeConfig = DEFAULT_SLICER,
-  tLocalOverride = 0.40
+  tLocalOverride = 0.40,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): number {
   const p1 = params?.param1 ?? FRACTAL_CONFIGS[type.toString()]?.parameters.param1 ?? 1.0;
-  const iter = computeCpuIterAtLocal(type, focusDist, baseIterations, p1, tLocalOverride);
+  const iter = computeCpuIterAtLocal(type, focusDist, baseIterations, p1, tLocalOverride, focalLength);
   return evalFractalDE64(type, pos, params, iter, slicer);
 }
 
@@ -1394,9 +1409,10 @@ export function evalClearance64(
   params: FractalProbeParams,
   baseIterations: number,
   slicer: SlicerProbeConfig = DEFAULT_SLICER,
-  tLocalOverride = 0.40
+  tLocalOverride = 0.40,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): number {
-  const signed = evalSignedDEAtLocal(type, pos, focusDist, params, baseIterations, slicer, tLocalOverride);
+  const signed = evalSignedDEAtLocal(type, pos, focusDist, params, baseIterations, slicer, tLocalOverride, focalLength);
   return slicer?.enabled ? signed : Math.abs(signed);
 }
 
@@ -1407,10 +1423,11 @@ function evalCameraClearance64(
   focusDist: number,
   params: FractalProbeParams,
   baseIterations: number,
-  rawSlicer: SlicerProbeConfig
+  rawSlicer: SlicerProbeConfig,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): number {
   const sl = resolveSlicerForCamera(rawSlicer, { position, rotation, focusDist });
-  return evalClearance64(type, position, focusDist, params, baseIterations, sl);
+  return evalClearance64(type, position, focusDist, params, baseIterations, sl, 0.40, focalLength);
 }
 
 const TETRA_K: readonly Vec3Tuple[] = [
@@ -1429,7 +1446,8 @@ function computeClearanceGradient(
   baseIterations: number,
   slicer: SlicerProbeConfig,
   h: number,
-  tLocalOverride = 0.40
+  tLocalOverride = 0.40,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): Vec3Tuple {
   const step = h * INV_SQRT3;
   let gx = 0;
@@ -1444,7 +1462,8 @@ function computeClearanceGradient(
       params,
       baseIterations,
       slicer,
-      tLocalOverride
+      tLocalOverride,
+      focalLength
     );
     gx += k[0] * d;
     gy += k[1] * d;
@@ -1470,16 +1489,17 @@ export function applyClearanceCushion(
   focusDist: number,
   params: FractalProbeParams,
   baseIterations: number,
-  slicer: SlicerProbeConfig = DEFAULT_SLICER
+  slicer: SlicerProbeConfig = DEFAULT_SLICER,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): Vec3Tuple {
   const D = clampFocusDist(focusDist);
   const targetClear = 0.08 * D;
-  const dCand = evalClearance64(type, candidatePos, D, params, baseIterations, slicer);
+  const dCand = evalClearance64(type, candidatePos, D, params, baseIterations, slicer, 0.40, focalLength);
   if (dCand >= targetClear) {
     return candidatePos;
   }
 
-  const dPrev = evalClearance64(type, prevPos, D, params, baseIterations, slicer);
+  const dPrev = evalClearance64(type, prevPos, D, params, baseIterations, slicer, 0.40, focalLength);
   if (dPrev <= targetClear) {
     return candidatePos;
   }
@@ -1497,7 +1517,9 @@ export function applyClearanceCushion(
     params,
     baseIterations,
     slicer,
-    h
+    h,
+    0.40,
+    focalLength
   );
   const gradNorm = Math.hypot(gx, gy, gz);
   if (!Number.isFinite(gradNorm) || gradNorm <= 1e-20) {
@@ -1512,7 +1534,7 @@ export function applyClearanceCushion(
     candidatePos[1] + gy * inv,
     candidatePos[2] + gz * inv,
   ];
-  const dNudged = evalClearance64(type, nudged, D, params, baseIterations, slicer);
+  const dNudged = evalClearance64(type, nudged, D, params, baseIterations, slicer, 0.40, focalLength);
   return dNudged > dCand ? nudged : candidatePos;
 }
 
@@ -1593,7 +1615,8 @@ export function slideOrbitStepWithinClearance(
   startClearance: number,
   params: FractalProbeParams,
   baseIterations: number,
-  slicer: SlicerProbeConfig = DEFAULT_SLICER
+  slicer: SlicerProbeConfig = DEFAULT_SLICER,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): Vec3Tuple {
   const D = clampFocusDist(focusDist);
   const dCx = candidatePos[0] - prevPos[0];
@@ -1610,7 +1633,7 @@ export function slideOrbitStepWithinClearance(
   }
 
   const p1 = params?.param1 ?? FRACTAL_CONFIGS[type.toString()]?.parameters.param1 ?? 1.0;
-  const eyeIter = computeEyeIterFloat(type, D, baseIterations, p1);
+  const eyeIter = computeEyeIterFloat(type, D, baseIterations, p1, focalLength);
   const rawPrev = evalFractalDE64(type, prevPos, params, eyeIter, slicer);
   if (!Number.isFinite(rawPrev)) {
     return candidatePos;
@@ -1665,7 +1688,9 @@ export function slideOrbitStepWithinClearance(
     params,
     baseIterations,
     slicer,
-    h
+    h,
+    0.40,
+    focalLength
   );
   const gNorm = Math.hypot(gx, gy, gz);
   let slideStep: Vec3Tuple = [dCx, dCy, dCz];
@@ -1781,7 +1806,8 @@ export function resolveOrbitSession(
   cam: CameraState64,
   params: FractalProbeParams,
   baseIterations: number,
-  rawSlicer: SlicerProbeConfig = DEFAULT_SLICER
+  rawSlicer: SlicerProbeConfig = DEFAULT_SLICER,
+  focalLength = cam.focalLength ?? INSPECT_FOCAL_LENGTH
 ): OrbitSessionResult {
   const slicer = resolveSlicerForCamera(rawSlicer, cam);
   const D = clampFocusDist(cam.focusDist);
@@ -1791,13 +1817,15 @@ export function resolveOrbitSession(
   const cfg = FRACTAL_CONFIGS[type.toString()];
   const p1 = params?.param1 ?? cfg?.parameters.param1 ?? 1.0;
 
-  const eyeIter = computeEyeIterFloat(type, D, baseIterations, p1);
+  const eyeIter = computeEyeIterFloat(type, D, baseIterations, p1, focalLength);
   const rawDEAtEye = evalFractalDE64(type, C, params, eyeIter, slicer);
   const c0 = slicer.enabled ? Math.max(0.0, rawDEAtEye) : Math.abs(rawDEAtEye);
   const insideHollowShell = !slicer.enabled && (type === 0 || type === 2) && rawDEAtEye < -1e-5 * D;
 
   const forwardTuple: Vec3Tuple = [forward.x, forward.y, forward.z];
-  const centerHit = probeRay64(type, C, forwardTuple, D, params, baseIterations, slicer);
+  const centerHit = probeRay64(type, C, forwardTuple, D, params, baseIterations, slicer, {
+    focalLength,
+  });
 
   const homeD = getHomeFocusDist(type);
   const boundR = getFractalBoundRadius(type);
@@ -1813,6 +1841,7 @@ export function resolveOrbitSession(
     nearClipLocal: 0.0,
     maxDistWorld: maxProbe,
     maxSteps: 56,
+    focalLength,
   };
   const backHit = probeRay64(
     type,
@@ -1874,6 +1903,7 @@ export function resolveOrbitSession(
       nearClipLocal: 0.0,
       maxDistWorld: ringMax,
       maxSteps: 48,
+      focalLength,
     };
     const cardDirs = makeCardinalBasisDirs(right, up);
     for (let ci = 0; ci < cardDirs.length; ci++) {
@@ -1910,6 +1940,7 @@ export function resolveOrbitSession(
       nearClipLocal: 0.0,
       maxDistWorld: distLimit,
       maxSteps: 48,
+      focalLength,
     };
     const invSqrt3 = 1.0 / Math.sqrt(3.0);
     const octDirs: readonly Vec3Tuple[] = [
@@ -1945,6 +1976,7 @@ export function resolveOrbitSession(
     const ringOpts: ProbeRayOptions = {
       maxDistWorld: Math.max(12.0 * D, 50.0),
       maxSteps: 72,
+      focalLength,
     };
     const innerHits: number[] = [];
     for (const [ox, oy] of FRAMING_INNER_OFFSETS) {
@@ -1986,7 +2018,7 @@ export function resolveOrbitSession(
       C[1] + forward.y * aheadStep,
       C[2] + forward.z * aheadStep,
     ];
-    const cAhead = evalClearance64(type, pAhead, D, params, baseIterations, slicer);
+    const cAhead = evalClearance64(type, pAhead, D, params, baseIterations, slicer, 0.40, focalLength);
     const hollowWallEst = insideHollowShell ? Math.min(0.45 * rRoom, 0.45 * dVis) : 0.0;
     const cEff = Math.max(
       c0,
@@ -2050,7 +2082,8 @@ export function resolveOrbitSession(
         D,
         params,
         baseIterations,
-        slicer
+        slicer,
+        { focalLength }
       );
       if (h.hit && h.dist < crossHitDist) {
         crossHitDist = h.dist;
@@ -2148,19 +2181,20 @@ function nudgeAlongClearance(
   baseIterations: number,
   slicer: SlicerProbeConfig,
   computeStep: (curClear: number, gNorm: number) => number,
-  targetClear = Infinity
+  targetClear = Infinity,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): Vec3Tuple {
   let pos: Vec3Tuple = [startPos[0], startPos[1], startPos[2]];
   const h = Math.max(getUlpFloor(pos), 0.015 * focusDist);
   for (let i = 0; i < 2; i++) {
-    const curC = evalClearance64(type, pos, focusDist, params, baseIterations, slicer);
+    const curC = evalClearance64(type, pos, focusDist, params, baseIterations, slicer, 0.40, focalLength);
     if (curC >= targetClear) break;
-    const [gx, gy, gz] = computeClearanceGradient(type, pos, focusDist, params, baseIterations, slicer, h);
+    const [gx, gy, gz] = computeClearanceGradient(type, pos, focusDist, params, baseIterations, slicer, h, 0.40, focalLength);
     const gNorm = Math.hypot(gx, gy, gz);
     if (!Number.isFinite(gNorm) || gNorm <= 1e-20) break;
     const inv = computeStep(curC, gNorm) / gNorm;
     const nextPos: Vec3Tuple = [pos[0] + gx * inv, pos[1] + gy * inv, pos[2] + gz * inv];
-    const nextC = evalClearance64(type, nextPos, focusDist, params, baseIterations, slicer);
+    const nextC = evalClearance64(type, nextPos, focusDist, params, baseIterations, slicer, 0.40, focalLength);
     if (Number.isFinite(nextC) && nextC > curC) {
       pos = nextPos;
     } else {
@@ -2176,10 +2210,13 @@ function refineCavityCenter(
   focusDist: number,
   params: FractalProbeParams,
   baseIterations: number,
-  unsliced: SlicerProbeConfig
+  unsliced: SlicerProbeConfig,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): Vec3Tuple {
   return nudgeAlongClearance(type, startPos, focusDist, params, baseIterations, unsliced, (curC) =>
-    Math.min(0.25 * curC, 0.15 * focusDist)
+    Math.min(0.25 * curC, 0.15 * focusDist),
+    Infinity,
+    focalLength
   );
 }
 
@@ -2205,12 +2242,14 @@ function evaluateForwardFraming(
   focusDist: number,
   params: FractalProbeParams,
   baseIterations: number,
-  unsliced: SlicerProbeConfig
+  unsliced: SlicerProbeConfig,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): { forwardHits: number; centerHit: boolean } {
   const { right, up, forward } = getCameraBasis(unitRot);
   const fwdOpts: ProbeRayOptions = {
     maxDistWorld: Math.max(8.0 * focusDist, 24.0),
     maxSteps: 64,
+    focalLength,
   };
   let forwardHits = 0;
   let centerHit = false;
@@ -2250,14 +2289,15 @@ function evaluateInteriorCandidate(
   camFocusDist: number,
   params: FractalProbeParams,
   baseIterations: number,
-  unsliced: SlicerProbeConfig
+  unsliced: SlicerProbeConfig,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): InteriorCandidate | null {
   const homeD = getHomeFocusDist(type);
   const ulpFloor = getUlpFloor(pos);
   const minClear = Math.max(ulpFloor * 12, Math.min(0.01 * camFocusDist, 0.0005 * homeD));
   const minRoomR = Math.max(ulpFloor * 24, Math.min(0.04 * camFocusDist, 0.004 * homeD));
   const p1 = params?.param1 ?? FRACTAL_CONFIGS[type.toString()]?.parameters.param1 ?? 1.0;
-  const iter = computeEyeIterFloat(type, Math.min(camFocusDist, homeD * 0.2), baseIterations, p1);
+  const iter = computeEyeIterFloat(type, Math.min(camFocusDist, homeD * 0.2), baseIterations, p1, focalLength);
   const signedDE = evalFractalDE64(type, pos, params, iter, unsliced);
   const clear = Math.abs(signedDE);
   if (!Number.isFinite(signedDE) || clear < minClear) {
@@ -2271,6 +2311,7 @@ function evaluateInteriorCandidate(
     nearClipLocal: 0.0,
     maxDistWorld: probeMax,
     maxSteps: 56,
+    focalLength,
   };
   const isHollow = (type === 0 || type === 2) && signedDE < -minClear;
 
@@ -2334,7 +2375,7 @@ function evaluateInteriorCandidate(
     Math.min(maxSafeD, Math.min(homeD * 0.5, Math.max(safeClear * 2.5, roomR * 1.15)))
   );
   const checkInside = (p: Vec3Tuple, fd: number) =>
-    resolveOrbitSession(type, { position: p, rotation: unitRot, focusDist: fd }, params, baseIterations, unsliced)
+    resolveOrbitSession(type, { position: p, rotation: unitRot, focusDist: fd }, params, baseIterations, unsliced, focalLength)
       .isInside;
   let inside = checkInside(pos, interiorD);
   if (!inside && maxSafeD > interiorD) {
@@ -2346,7 +2387,7 @@ function evaluateInteriorCandidate(
   }
   if (!inside) return null;
 
-  const coneClear = evalClearance64(type, pos, interiorD, params, baseIterations, unsliced);
+  const coneClear = evalClearance64(type, pos, interiorD, params, baseIterations, unsliced, 0.40, focalLength);
   if (!Number.isFinite(coneClear) || coneClear < minClear) {
     return null;
   }
@@ -2361,7 +2402,8 @@ function evaluateInteriorCandidate(
     interiorD,
     params,
     baseIterations,
-    unsliced
+    unsliced,
+    focalLength
   );
   const refinedClear = evalClearance64(
     type,
@@ -2369,7 +2411,9 @@ function evaluateInteriorCandidate(
     interiorD,
     params,
     baseIterations,
-    unsliced
+    unsliced,
+    0.40,
+    focalLength
   );
   const finalPos =
     checkInside(refinedPos, interiorD) && refinedClear >= minClear && interiorD <= refinedClear * 5.6 + 1e-12
@@ -2385,7 +2429,8 @@ function evaluateInteriorCandidate(
     interiorD,
     params,
     baseIterations,
-    unsliced
+    unsliced,
+    focalLength
   );
   if (framing.forwardHits < 2) {
     return null;
@@ -2410,7 +2455,8 @@ function scanInteriorCavitiesAlongRay(
   params: FractalProbeParams,
   baseIterations: number,
   unsliced: SlicerProbeConfig,
-  minAdvanceDist: number
+  minAdvanceDist: number,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): InteriorCandidate | null {
   const span = tEnd - tStart;
   if (!Number.isFinite(span) || span <= 0) {
@@ -2442,7 +2488,7 @@ function scanInteriorCavitiesAlongRay(
 
   const cfg = FRACTAL_CONFIGS[type.toString()];
   const p1 = params?.param1 ?? cfg?.parameters.param1 ?? 1.0;
-  const iter = computeEyeIterFloat(type, Math.min(camFocusDist, homeD * 0.2), baseIterations, p1);
+  const iter = computeEyeIterFloat(type, Math.min(camFocusDist, homeD * 0.2), baseIterations, p1, focalLength);
 
   const samples: Array<{ t: number; pos: Vec3Tuple; a: number }> = [];
   for (const t of ts) {
@@ -2468,7 +2514,8 @@ function scanInteriorCavitiesAlongRay(
         camFocusDist,
         params,
         baseIterations,
-        unsliced
+        unsliced,
+        focalLength
       );
       if (!cand) continue;
       const wellFramed = cand.forwardHits >= 3 || (cand.centerHit && cand.forwardHits >= 2);
@@ -2498,7 +2545,8 @@ export function computeDiveTarget(
   params: FractalProbeParams,
   baseIterations: number,
   rawSlicer: SlicerProbeConfig = DEFAULT_SLICER,
-  allowPhase = true
+  allowPhase = true,
+  focalLength = cam.focalLength ?? INSPECT_FOCAL_LENGTH
 ): DiveTargetResult | null {
   const slicer = resolveSlicerForCamera(rawSlicer, cam);
   const [rawDx, rawDy, rawDz] = toVec3Tuple(dRay);
@@ -2517,16 +2565,17 @@ export function computeDiveTarget(
 
   const hit = probeRay64(type, C, [rx, ry, rz], D, params, baseIterations, slicer, {
     maxSteps: 288,
+    focalLength,
   });
 
   // Open sky vs portal tunnel dive when close to geometry (and destination stays near structure)
   if (!hit.hit && !hit.exhausted) {
-    const cClear = evalClearance64(type, C, D, params, baseIterations, slicer);
+    const cClear = evalClearance64(type, C, D, params, baseIterations, slicer, 0.40, focalLength);
     if (cClear < 0.85 * D) {
       const DNext = clampFocusDist(D * 0.65);
       const step = 0.65 * D;
       const candPos: Vec3Tuple = [C[0] + rx * step, C[1] + ry * step, C[2] + rz * step];
-      const candClear = evalCameraClearance64(type, candPos, unitRot, DNext, params, baseIterations, rawSlicer);
+      const candClear = evalCameraClearance64(type, candPos, unitRot, DNext, params, baseIterations, rawSlicer, focalLength);
       if (DNext < D * 0.99 && candClear > 0.04 * DNext && candClear < 0.85 * DNext) {
         return {
           cam: { position: candPos, rotation: unitRot, focusDist: DNext },
@@ -2549,7 +2598,7 @@ export function computeDiveTarget(
 
   if (allowPhaseThrough) {
     const p1 = params?.param1 ?? FRACTAL_CONFIGS[type.toString()]?.parameters.param1 ?? 1.0;
-    const eyeIter = computeEyeIterFloat(type, D, baseIterations, p1);
+    const eyeIter = computeEyeIterFloat(type, D, baseIterations, p1, focalLength);
     const startSigned = evalFractalDE64(type, C, params, eyeIter, slicer);
 
     let crossedWall = hit.hit;
@@ -2563,7 +2612,7 @@ export function computeDiveTarget(
       const tk = hitDist + k * 0.06 * D;
       const samplePos: Vec3Tuple = [C[0] + rx * tk, C[1] + ry * tk, C[2] + rz * tk];
       const tLocal = Math.max(0.25, tk / Math.max(1e-30, worldScale));
-      const iterK = computeCpuIterAtLocal(type, D, baseIterations, p1, tLocal);
+      const iterK = computeCpuIterAtLocal(type, D, baseIterations, p1, tLocal, focalLength);
       const signedK = evalFractalDE64(type, samplePos, params, iterK, slicer);
       const clearK = Math.abs(signedK);
 
@@ -2596,7 +2645,8 @@ export function computeDiveTarget(
         baseIterations,
         slicer,
         (curC, gNorm) => Math.min(targetClear - curC, (0.5 * (targetClear - curC)) / Math.max(1.0, gNorm)),
-        targetClear
+        targetClear,
+        focalLength
       );
       const DNext = clampFocusDist(D * 0.72);
       return {
@@ -2623,7 +2673,8 @@ export function computeDiveTarget(
         params,
         baseIterations,
         slicer,
-        deepStart
+        deepStart,
+        focalLength
       );
       if (deepCand) {
         return {
@@ -2644,7 +2695,7 @@ export function computeDiveTarget(
     ];
     if (
       standoff < D * 0.98 &&
-      evalClearance64(type, fallbackPos, standoff, params, baseIterations, slicer) >= 0.02 * standoff
+      evalClearance64(type, fallbackPos, standoff, params, baseIterations, slicer, 0.40, focalLength) >= 0.02 * standoff
     ) {
       return {
         cam: { position: fallbackPos, rotation: unitRot, focusDist: standoff },
@@ -2662,7 +2713,7 @@ export function computeDiveTarget(
   const DNext = clampFocusDist(Math.max(precisionMinD, Math.min(D * 0.32, hitDist * 0.38)));
   for (const [dx, dy, dz] of [[forward.x, forward.y, forward.z], [rx, ry, rz]] as const) {
     const pos: Vec3Tuple = [pHit[0] - dx * DNext, pHit[1] - dy * DNext, pHit[2] - dz * DNext];
-    if (evalCameraClearance64(type, pos, unitRot, DNext, params, baseIterations, rawSlicer) >= 0.02 * DNext) {
+    if (evalCameraClearance64(type, pos, unitRot, DNext, params, baseIterations, rawSlicer, focalLength) >= 0.02 * DNext) {
       return { cam: { position: pos, rotation: unitRot, focusDist: DNext }, kind: 'dive' };
     }
   }
@@ -2700,9 +2751,10 @@ export function computeStepInsideTarget(
     return null;
   }
 
+  const focalLength = options.focalLength ?? cam.focalLength ?? INSPECT_FOCAL_LENGTH;
   const homeD = getHomeFocusDist(type);
   const unsliced: SlicerProbeConfig = { ...slicer, enabled: false };
-  const curSession = resolveOrbitSession(type, cam, params, baseIterations, slicer);
+  const curSession = resolveOrbitSession(type, cam, params, baseIterations, slicer, focalLength);
 
   const { right, up } = getCameraBasis(unitRot);
   const candidateRays: Vec3Tuple[] = [[rx, ry, rz]];
@@ -2740,7 +2792,7 @@ export function computeStepInsideTarget(
       const ax = slicer.axis === 0 || slicer.axis === 1 ? slicer.axis : 2;
       const planeCoord = Math.max(-2.0, Math.min(2.0, slicer.offset));
       const tPlane = Math.abs(r[ax]) > 1e-6 ? (planeCoord - C[ax]) / r[ax] : -1;
-      const hitSliced = probeRay64(type, C, r, D, params, baseIterations, slicer);
+      const hitSliced = probeRay64(type, C, r, D, params, baseIterations, slicer, { focalLength });
       if (tPlane > 0 && (!hitSliced.hit || tPlane <= hitSliced.dist)) {
         tStart = Math.max(0.05 * D, tPlane);
       } else if (hitSliced.hit) {
@@ -2752,11 +2804,12 @@ export function computeStepInsideTarget(
       minAdvanceDist = tStart;
     } else if (curSession.isInside) {
       // Case 2: Room-to-Room Hop
-      const curClear = evalClearance64(type, C, D, params, baseIterations, unsliced);
+      const curClear = evalClearance64(type, C, D, params, baseIterations, unsliced, 0.40, focalLength);
       const minAdvance = Math.max(0.25 * D, curClear * 1.4);
       const hitAhead = probeRay64(type, C, r, D, params, baseIterations, unsliced, {
         startLocal: 0.05,
         nearClipLocal: 0.05,
+        focalLength,
       });
       if (hitAhead.hit) {
         tStart = Math.max(minAdvance, hitAhead.dist + Math.max(0.04 * D, 0.04 * hitAhead.dist));
@@ -2768,7 +2821,7 @@ export function computeStepInsideTarget(
       minAdvanceDist = Math.max(minAdvance, tStart);
     } else {
       // Case 3: Outside unsliced -> enter interior behind outer crust
-      const hit = probeRay64(type, C, r, D, params, baseIterations, unsliced);
+      const hit = probeRay64(type, C, r, D, params, baseIterations, unsliced, { focalLength });
       if (hit.hit) {
         tStart = hit.dist + Math.max(ulpFloor * 8, Math.min(0.04 * D, 0.02 * homeD));
         tEnd = tStart + Math.min(1.2 * homeD, Math.max(3.0 * D, 0.55 * homeD));
@@ -2795,7 +2848,8 @@ export function computeStepInsideTarget(
       params,
       baseIterations,
       unsliced,
-      minAdvanceDist
+      minAdvanceDist,
+      focalLength
     );
     if (!found) continue;
 
@@ -2840,6 +2894,7 @@ export function computeStepInsideTarget(
 export interface FlyStepOptions {
   skipInsideResolve?: boolean;
   curInsideHint?: boolean;
+  focalLength?: number;
 }
 
 /**
@@ -2871,16 +2926,17 @@ export function computeFlyStep(
   const isWorldSlice = Boolean(slicer.enabled && slicer.axis !== 3);
   const isViewPeel = Boolean(slicer.enabled && slicer.axis === 3);
   const skipInsideResolve = Boolean(options?.skipInsideResolve);
+  const focalLength = options?.focalLength ?? cam.focalLength ?? INSPECT_FOCAL_LENGTH;
 
   let stepDist = Math.max(ulpFloor * 16, D * (isViewPeel ? stepFraction * 0.30 : stepFraction));
-  const rawCurDE = evalSignedDEAtLocal(type, C, D, params, baseIterations, slicer);
+  const rawCurDE = evalSignedDEAtLocal(type, C, D, params, baseIterations, slicer, 0.40, focalLength);
   const curClear = slicer.enabled ? rawCurDE : Math.abs(rawCurDE);
   const curInside =
     options?.curInsideHint !== undefined
       ? options.curInsideHint
       : skipInsideResolve || !(directionSign > 0 && !isViewPeel)
         ? !slicer.enabled && rawCurDE < 0
-        : resolveOrbitSession(type, { position: C, rotation: unitRot, focusDist: D }, params, baseIterations, rawSlicer)
+        : resolveOrbitSession(type, { position: C, rotation: unitRot, focusDist: D }, params, baseIterations, rawSlicer, focalLength)
             .isInside;
 
   let hitAhead: ReturnType<typeof probeRay64> | null = null;
@@ -2892,7 +2948,8 @@ export function computeFlyStep(
       D,
       params,
       baseIterations,
-      slicer
+      slicer,
+      { focalLength }
     );
 
     if (!curInside && hitAhead.hit && hitAhead.dist > 0.3 * D) {
@@ -2931,7 +2988,7 @@ export function computeFlyStep(
   // On world X/Y/Z slices, pass cleanly through thin ribs into open cavities behind them
   // instead of landing in solid rock where the sliced raymarcher does not render hollow shells.
   if (isWorldSlice && directionSign > 0) {
-    const slicedClear = evalClearance64(type, nextPos, D, params, baseIterations, slicer);
+    const slicedClear = evalClearance64(type, nextPos, D, params, baseIterations, slicer, 0.40, focalLength);
     if (slicedClear <= 0.008 * D) {
       let pocketPos: Vec3Tuple | null = null;
       for (let k = 1; k <= 10; k++) {
@@ -2941,7 +2998,7 @@ export function computeFlyStep(
           C[1] + forward.y * probeStep,
           C[2] + forward.z * probeStep,
         ];
-        if (evalClearance64(type, cand, D, params, baseIterations, slicer) > 0.025 * D) {
+        if (evalClearance64(type, cand, D, params, baseIterations, slicer, 0.40, focalLength) > 0.025 * D) {
           pocketPos = cand;
           break;
         }
@@ -2965,7 +3022,7 @@ export function computeFlyStep(
     rotation: unitRot,
     focusDist: D,
   });
-  const rawCandDE = evalSignedDEAtLocal(type, nextPos, D, params, baseIterations, nextSlicer);
+  const rawCandDE = evalSignedDEAtLocal(type, nextPos, D, params, baseIterations, nextSlicer, 0.40, focalLength);
   const candClear = nextSlicer.enabled ? rawCandDE : Math.abs(rawCandDE);
   let DNext = D;
   const resolvePost = (focusD: number): boolean => {
@@ -2975,7 +3032,8 @@ export function computeFlyStep(
         { position: nextPos, rotation: unitRot, focusDist: focusD },
         params,
         baseIterations,
-        rawSlicer
+        rawSlicer,
+        focalLength
       ).isInside;
     }
     if (nextSlicer.enabled) return false;
@@ -3026,7 +3084,8 @@ export function computeFlyStep(
                     D,
                     params,
                     baseIterations,
-                    nextSlicer
+                    nextSlicer,
+                    { focalLength }
                   );
                   return nextAhead.hit ? nextAhead.dist : candClear * 2.5;
                 })();
@@ -3127,7 +3186,8 @@ export function computeRecenteredPullback(
   rotation: THREE.Quaternion,
   params: FractalProbeParams,
   baseIterations: number,
-  slicer: SlicerProbeConfig = DEFAULT_SLICER
+  slicer: SlicerProbeConfig = DEFAULT_SLICER,
+  focalLength = INSPECT_FOCAL_LENGTH
 ): Vec3Tuple {
   if (
     !isFiniteFractal(type) ||
@@ -3180,8 +3240,8 @@ export function computeRecenteredPullback(
     return rawPos;
   }
 
-  const candClear = evalCameraClearance64(type, candPos, unitRot, nextFocusDist, params, baseIterations, slicer);
-  const rawClear = evalCameraClearance64(type, rawPos, unitRot, nextFocusDist, params, baseIterations, slicer);
+  const candClear = evalCameraClearance64(type, candPos, unitRot, nextFocusDist, params, baseIterations, slicer, focalLength);
+  const rawClear = evalCameraClearance64(type, rawPos, unitRot, nextFocusDist, params, baseIterations, slicer, focalLength);
   return candClear >= 0.015 * nextFocusDist || candClear >= rawClear ? candPos : rawPos;
 }
 
@@ -3194,7 +3254,8 @@ export function computeSurfaceTarget(
   cam: CameraState64,
   params: FractalProbeParams,
   baseIterations: number,
-  slicer: SlicerProbeConfig = DEFAULT_SLICER
+  slicer: SlicerProbeConfig = DEFAULT_SLICER,
+  focalLength = cam.focalLength ?? INSPECT_FOCAL_LENGTH
 ): CameraState64 | null {
   const D = clampFocusDist(cam.focusDist);
   const maxOutD = getMaxFocusDist(type);
@@ -3214,7 +3275,7 @@ export function computeSurfaceTarget(
       macroOrigin[1] - forward.y * targetD,
       macroOrigin[2] - forward.z * targetD,
     ];
-    return evalCameraClearance64(type, pos, unitRot, targetD, params, baseIterations, slicer) >= 0.015 * targetD
+    return evalCameraClearance64(type, pos, unitRot, targetD, params, baseIterations, slicer, focalLength) >= 0.015 * targetD
       ? { position: pos, rotation: unitRot, focusDist: targetD }
       : null;
   };
@@ -3224,7 +3285,7 @@ export function computeSurfaceTarget(
       C[1] - forward.y * (DNext - D),
       C[2] - forward.z * (DNext - D),
     ];
-    const nextPos = computeRecenteredPullback(type, rawPos, D, DNext, unitRot, params, baseIterations, slicer);
+    const nextPos = computeRecenteredPullback(type, rawPos, D, DNext, unitRot, params, baseIterations, slicer, focalLength);
     return { position: nextPos, rotation: unitRot, focusDist: DNext };
   };
 
@@ -3266,7 +3327,8 @@ export function computeZoomInTarget(
   cam: CameraState64,
   params: FractalProbeParams,
   baseIterations: number,
-  rawSlicer: SlicerProbeConfig = DEFAULT_SLICER
+  rawSlicer: SlicerProbeConfig = DEFAULT_SLICER,
+  focalLength = cam.focalLength ?? INSPECT_FOCAL_LENGTH
 ): CameraState64 | null {
   const slicer = resolveSlicerForCamera(rawSlicer, cam);
   const D = clampFocusDist(cam.focusDist);
@@ -3280,13 +3342,14 @@ export function computeZoomInTarget(
     return null;
   }
 
-  const curClear = evalClearance64(type, C, D, params, baseIterations, slicer);
+  const curClear = evalClearance64(type, C, D, params, baseIterations, slicer, 0.40, focalLength);
 
   // Use a generous step budget for discrete single-ray zoom steps so conservative DEs
   // (Julia Set, Mandelbulb, Mandelbox, Apollonian) resolve real surface depth instead of
   // exhausting short and causing focusDist to decouple from visual distance.
   const hit = probeRay64(type, C, fwdTuple, D, params, baseIterations, slicer, {
     maxSteps: 288,
+    focalLength,
   });
 
   if (hit.hit || hit.exhausted) {
@@ -3325,7 +3388,8 @@ export function computeZoomInTarget(
         DNext,
         params,
         baseIterations,
-        rawSlicer
+        rawSlicer,
+        focalLength
       );
       // Since probeRay64 already verified open space along [C, pHit], guard only against
       // landing directly on a side wall while allowing conservative DEs (e.g., tight Julia
@@ -3357,6 +3421,7 @@ export function computeZoomInTarget(
     const dirZ = forward.z * INSPECT_FOCAL_LENGTH + right.z * ox + up.z * oy;
     const crossHit = probeRay64(type, C, [dirX, dirY, dirZ], D, params, baseIterations, slicer, {
       maxSteps: 160,
+      focalLength,
     });
     if (crossHit.hit || crossHit.exhausted) {
       const projDist = crossHit.dist * cosCross;
@@ -3379,7 +3444,7 @@ export function computeZoomInTarget(
         C[2] + forward.z * step,
       ];
       if (
-        evalCameraClearance64(type, candPos, unitRot, DNext, params, baseIterations, rawSlicer) >=
+        evalCameraClearance64(type, candPos, unitRot, DNext, params, baseIterations, rawSlicer, focalLength) >=
         0.015 * DNext
       ) {
         return { position: candPos, rotation: unitRot, focusDist: DNext };
@@ -3404,7 +3469,8 @@ export function computeZoomInTarget(
       DNext,
       params,
       baseIterations,
-      rawSlicer
+      rawSlicer,
+      focalLength
     );
     if (candClear >= 0.02 * DNext && (candClear < curClear * 0.98 || candClear <= 0.25 * DNext)) {
       return { position: candPos, rotation: unitRot, focusDist: DNext };
@@ -3434,6 +3500,7 @@ export function computeStrafeStep(
   const C: Vec3Tuple = toFiniteVec3Tuple(cam.position);
   const unitRot = normalizeQuaternion(cam.rotation);
   const { right } = getCameraBasis(unitRot);
+  const focalLength = options?.focalLength ?? cam.focalLength ?? INSPECT_FOCAL_LENGTH;
   const stepDist = Math.max(getUlpFloor(C) * 16, D * stepFraction);
   const rawPos: Vec3Tuple = [
     C[0] + right.x * (directionSign * stepDist),
@@ -3452,7 +3519,7 @@ export function computeStrafeStep(
   const nextPos =
     slicer.enabled && slicer.axis === 3
       ? rawPos
-      : applyClearanceCushion(type, C, rawPos, D, params, baseIterations, slicer);
+      : applyClearanceCushion(type, C, rawPos, D, params, baseIterations, slicer, focalLength);
   const isInside = options?.skipInsideResolve
     ? (() => {
         const nextSlicer = resolveSlicerForCamera(rawSlicer, {
@@ -3462,14 +3529,15 @@ export function computeStrafeStep(
         });
         if (nextSlicer.enabled) return false;
         if (options.curInsideHint !== undefined) return options.curInsideHint;
-        return evalSignedDEAtLocal(type, nextPos, D, params, baseIterations, nextSlicer) < -1e-5 * D;
+        return evalSignedDEAtLocal(type, nextPos, D, params, baseIterations, nextSlicer, 0.40, focalLength) < -1e-5 * D;
       })()
     : resolveOrbitSession(
         type,
         { position: nextPos, rotation: unitRot, focusDist: D },
         params,
         baseIterations,
-        rawSlicer
+        rawSlicer,
+        focalLength
       ).isInside;
   return {
     cam: { position: nextPos, rotation: unitRot, focusDist: D },
@@ -3489,7 +3557,8 @@ export function computeExitInteriorTarget(
   cam: CameraState64,
   params: FractalProbeParams,
   baseIterations: number,
-  slicer: SlicerProbeConfig = DEFAULT_SLICER
+  slicer: SlicerProbeConfig = DEFAULT_SLICER,
+  focalLength = cam.focalLength ?? INSPECT_FOCAL_LENGTH
 ): FitEscapeResult | null {
   const D = clampFocusDist(cam.focusDist);
   const C: Vec3Tuple = toFiniteVec3Tuple(cam.position);
@@ -3539,15 +3608,17 @@ export function computeExitInteriorTarget(
       unitRot,
       params,
       baseIterations,
-      slicer
+      slicer,
+      focalLength
     );
-    const clear = evalClearance64(type, candPos, candD, params, baseIterations, slicer);
+    const clear = evalClearance64(type, candPos, candD, params, baseIterations, slicer, 0.40, focalLength);
     const sess = resolveOrbitSession(
       type,
       { position: candPos, rotation: unitRot, focusDist: candD },
       params,
       baseIterations,
-      slicer
+      slicer,
+      focalLength
     );
     if (!sess.isInside && clear >= 0.02 * candD) {
       return { cam: { position: candPos, rotation: unitRot, focusDist: candD } };
@@ -3574,7 +3645,8 @@ export function computeFitEscapeTarget(
   cam: CameraState64,
   params: FractalProbeParams,
   baseIterations: number,
-  slicer: SlicerProbeConfig = DEFAULT_SLICER
+  slicer: SlicerProbeConfig = DEFAULT_SLICER,
+  focalLength = cam.focalLength ?? INSPECT_FOCAL_LENGTH
 ): FitEscapeResult | null {
   const D = clampFocusDist(cam.focusDist);
   const C: Vec3Tuple = toFiniteVec3Tuple(cam.position);
@@ -3593,7 +3665,7 @@ export function computeFitEscapeTarget(
     const dotAxis = ax === 0 ? forward.x : ax === 1 ? forward.y : forward.z;
     const overview = computeOverviewTarget(type, cam, slicer);
     if (overview && dotAxis > 0.25) {
-      const clear = evalClearance64(type, overview.position, overview.focusDist, params, baseIterations, slicer);
+      const clear = evalClearance64(type, overview.position, overview.focusDist, params, baseIterations, slicer, 0.40, focalLength);
       if (clear >= 0.02 * overview.focusDist) {
         return { cam: overview };
       }
@@ -3632,7 +3704,7 @@ export function computeFitEscapeTarget(
   }
 
   // Infinite Apollonian unsliced full lattice: return to homeD at an open unobstructed pocket without touching Slicer
-  const curClear = evalClearance64(type, C, homeD, params, baseIterations, slicer);
+  const curClear = evalClearance64(type, C, homeD, params, baseIterations, slicer, 0.40, focalLength);
   if (Math.abs(D - homeD) <= 0.02 * homeD && curClear >= 0.04 * homeD) {
     return null;
   }
@@ -3654,7 +3726,7 @@ export function computeFitEscapeTarget(
   let bestPos = pullbackPos;
   let bestClear = -1;
   for (const cand of candidates) {
-    const clear = evalClearance64(type, cand, homeD, params, baseIterations, slicer);
+    const clear = evalClearance64(type, cand, homeD, params, baseIterations, slicer, 0.40, focalLength);
     if (clear >= 0.04 * homeD) {
       return { cam: { position: cand, rotation: unitRot, focusDist: homeD } };
     }

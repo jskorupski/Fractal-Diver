@@ -2001,14 +2001,74 @@ describe('cpuFractalDE', () => {
       expect(Number.isFinite(j49kProbe.dist)).toBe(true);
 
       // 3D period-2 Julia hub at 560 iterations resolves cleanly without integer bailout
+      // and respects the 560 cap (not truncated at 255)
+      const dPeriod2Hub255 = evalFractalDE64(
+        2,
+        [-0.847798 + 1e-6, 0.224268, 0.143762],
+        juliaCfg.parameters,
+        255,
+      );
       const dPeriod2Hub560 = evalFractalDE64(
         2,
-        [-0.847798 + 1e-4, 0.224268, 0.143762],
+        [-0.847798 + 1e-6, 0.224268, 0.143762],
         juliaCfg.parameters,
         560,
       );
+      const dPeriod2Hub800 = evalFractalDE64(
+        2,
+        [-0.847798 + 1e-6, 0.224268, 0.143762],
+        juliaCfg.parameters,
+        800,
+      );
       expect(Number.isFinite(dPeriod2Hub560)).toBe(true);
       expect(dPeriod2Hub560).toBeGreaterThan(0);
+      expect(dPeriod2Hub255).toBeLessThan(0);
+      expect(dPeriod2Hub560).not.toBe(dPeriod2Hub255);
+      expect(dPeriod2Hub800).toBe(dPeriod2Hub560);
+
+      // 11. Fly-mode focalOctaves LOD parity + sliced probeRay64 nearClipLocal=0.0 alignment
+      const dFocusLod = 0.01;
+      const eyeInspect = computeEyeIterFloat(0, dFocusLod, 10, bulbParams.param1, INSPECT_FOCAL_LENGTH);
+      const eyeFlyWide = computeEyeIterFloat(0, dFocusLod, 10, bulbParams.param1, 0.9);
+      const eyeFlyPortrait = computeEyeIterFloat(0, dFocusLod, 10, bulbParams.param1, 0.7);
+      const expectedPortraitDelta =
+        Math.log2(0.7 / 1.5) * getItersPerOctave(0, bulbParams.param1);
+      expect(eyeFlyWide).toBeLessThan(eyeInspect);
+      expect(eyeFlyPortrait).toBeLessThan(eyeFlyWide);
+      expect(eyeFlyPortrait - eyeInspect).toBeCloseTo(expectedPortraitDelta, 10);
+
+      // Wide-angle Fly lens reduces cone-LOD iteration depth consistently in evalClearance64 & probeRay64
+      const flyProbePt: [number, number, number] = [0.2, 0.2, -0.95];
+      const noSlice = { enabled: false, axis: 2, offset: 0 };
+      const clearInspect = evalClearance64(2, flyProbePt, 0.01, juliaCfg.parameters, 120, noSlice, 0.40, 1.5);
+      const clearFly = evalClearance64(2, flyProbePt, 0.01, juliaCfg.parameters, 120, noSlice, 0.40, 0.7);
+      expect(Number.isFinite(clearInspect)).toBe(true);
+      expect(Number.isFinite(clearFly)).toBe(true);
+      const flyRayHit = probeRay64(
+        2,
+        [-0.19437373, 0.49062119, -5.0 / 49000],
+        [0, 0, 1],
+        5.0 / 49000,
+        juliaCfg.parameters,
+        juliaCfg.defaultSettledIterations,
+        juliaCfg.slicer,
+        { focalLength: 0.7 },
+      );
+      expect(flyRayHit.hit).toBe(true);
+
+      // Sliced probeRay64 uses nearClipLocal=0.0 matching GPU minHitDist=0.0 while keeping startLocal=0.25 default
+      const closeSlicedHit = probeRay64(
+        0,
+        [0, 0, -0.02],
+        [0, 0, 1],
+        5.0,
+        bulbParams,
+        10,
+        { enabled: true, axis: 2, offset: 0 },
+        { startLocal: 0.005 },
+      );
+      expect(closeSlicedHit.hit).toBe(true);
+      expect(closeSlicedHit.dist).toBeLessThan(0.05);
     });
   });
 });

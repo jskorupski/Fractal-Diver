@@ -292,6 +292,7 @@ function resolveViewInside(
   parameters: FractalViewState['parameters'],
   slicer: FractalViewState['slicer'],
   baseIters?: number,
+  focalLength?: number,
 ): boolean {
   const rot = Array.isArray(cam.rotation)
     ? new THREE.Quaternion(cam.rotation[0], cam.rotation[1], cam.rotation[2], cam.rotation[3]).normalize()
@@ -302,6 +303,7 @@ function resolveViewInside(
     parameters,
     getCpuNavIterations(fractalType, baseIters),
     slicer,
+    focalLength,
   ).isInside;
 }
 
@@ -398,6 +400,8 @@ export default function App() {
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [navNotice, setNavNotice] = useState<string | null>(null);
   const [navMode, setNavMode] = useState<'inspect' | 'fly'>('inspect');
+  const navModeRef = useRef<'inspect' | 'fly'>(navMode);
+  navModeRef.current = navMode;
   const [viewHistory, setViewHistory] = useState<ViewWaypoint[]>([]);
   const [redoHistory, setRedoHistory] = useState<ViewWaypoint[]>([]);
   const [cameraJumpId, setCameraJumpId] = useState<number>(0);
@@ -448,6 +452,8 @@ export default function App() {
     width: window.innerWidth || 1,
     height: window.innerHeight || 1,
   }));
+  const viewportSizeRef = useRef(viewportSize);
+  viewportSizeRef.current = viewportSize;
 
   // Refs for tracking state across frames without triggering re-renders
   const containerRef = useRef<HTMLElement>(null);
@@ -720,6 +726,16 @@ export default function App() {
   const fractalViewsRef = useRef(fractalViews);
   fractalViewsRef.current = fractalViews;
 
+  const getActiveFocalLength = useCallback(
+    () =>
+      getCameraFocalLength(
+        navModeRef.current,
+        viewportSizeRef.current.width,
+        viewportSizeRef.current.height,
+      ),
+    [],
+  );
+
   const syncInsideForView = useCallback(
     (
       type: number,
@@ -732,11 +748,11 @@ export default function App() {
       sl: FractalViewState['slicer'],
       baseIters?: number,
     ) => {
-      const inside = resolveViewInside(type, cam, params, sl, baseIters);
+      const inside = resolveViewInside(type, cam, params, sl, baseIters, getActiveFocalLength());
       isInsideFractalRef.current = inside;
       setIsInsideFractal(inside);
     },
-    [],
+    [getActiveFocalLength],
   );
 
   const commitNavCam = useCallback(
@@ -778,7 +794,14 @@ export default function App() {
     const curView = fractalViewsRef.current[curType];
     if (!curView) return;
     const baseIters = getCpuNavIterations(curType, interactiveIterationsRef.current);
-    const targetCam = computeZoomInTarget(curType, curView, curView.parameters, baseIters, curView.slicer);
+    const targetCam = computeZoomInTarget(
+      curType,
+      curView,
+      curView.parameters,
+      baseIters,
+      curView.slicer,
+      getActiveFocalLength(),
+    );
     if (!targetCam) {
       if (curView.focusDist > getPrecisionMinFocusDist(curType, curView.position) * 1.05) {
         showNavNotice('Aim at fractal to zoom in');
@@ -786,7 +809,7 @@ export default function App() {
       return;
     }
     commitNavCam(curType, curView, targetCam, baseIters, 'dive');
-  }, [commitNavCam, showNavNotice]);
+  }, [commitNavCam, getActiveFocalLength, showNavNotice]);
 
   const handleSurfaceOneLevel = useCallback(
     (screenX?: number, screenY?: number) => {
@@ -794,11 +817,18 @@ export default function App() {
       const curView = fractalViewsRef.current[curType];
       if (!curView) return;
       const baseIters = getCpuNavIterations(curType, interactiveIterationsRef.current);
-      const targetCam = computeSurfaceTarget(curType, curView, curView.parameters, baseIters, curView.slicer);
+      const targetCam = computeSurfaceTarget(
+        curType,
+        curView,
+        curView.parameters,
+        baseIters,
+        curView.slicer,
+        getActiveFocalLength(),
+      );
       if (!targetCam) return;
       commitNavCam(curType, curView, targetCam, baseIters, 'surface', screenX, screenY);
     },
-    [commitNavCam],
+    [commitNavCam, getActiveFocalLength],
   );
 
   const handleSurfaceToOverview = useCallback(() => {
@@ -806,10 +836,17 @@ export default function App() {
     const curView = fractalViewsRef.current[curType];
     if (!curView) return;
     const baseIters = getCpuNavIterations(curType, interactiveIterationsRef.current);
-    const res = computeFitEscapeTarget(curType, curView, curView.parameters, baseIters, curView.slicer);
+    const res = computeFitEscapeTarget(
+      curType,
+      curView,
+      curView.parameters,
+      baseIters,
+      curView.slicer,
+      getActiveFocalLength(),
+    );
     if (!res) return;
     commitNavCam(curType, curView, res.cam, baseIters, 'surface');
-  }, [commitNavCam]);
+  }, [commitNavCam, getActiveFocalLength]);
 
   const handleSurfaceOneLevelClick = useCallback(() => {
     handleSurfaceOneLevel();
@@ -895,6 +932,7 @@ export default function App() {
         {
           skipInsideResolve: isRepeat || curView.slicer.enabled,
           curInsideHint: isInsideFractalRef.current,
+          focalLength: getActiveFocalLength(),
         },
       );
       if (!result) return;
@@ -924,7 +962,7 @@ export default function App() {
         }),
       }));
     },
-    [lastActualMoveTimeRef, patchFractalView, pushViewToHistory, startCameraTransition],
+    [getActiveFocalLength, lastActualMoveTimeRef, patchFractalView, pushViewToHistory, startCameraTransition],
   );
 
   const stopFlyHold = useCallback(
@@ -1775,8 +1813,6 @@ export default function App() {
 
   const isSettledQualityLockedRef = useRef(isSettledQualityLocked);
   isSettledQualityLockedRef.current = isSettledQualityLocked;
-  const viewportSizeRef = useRef(viewportSize);
-  viewportSizeRef.current = viewportSize;
   const panelsRef = useRef({ paramsEnabled, slicerExpanded, debugExpanded });
   panelsRef.current = { paramsEnabled, slicerExpanded, debugExpanded };
 
@@ -2227,7 +2263,7 @@ export default function App() {
           aria-modal="true"
           aria-busy="true"
           aria-labelledby="capture-overlay-title"
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 backdrop-blur-md outline-none p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 outline-none p-4"
         >
           <div className="fd-surface-dialog px-8 py-7 flex flex-col items-center text-center max-w-sm w-full">
             <Icon name="spinner" size={44} className="fd-accent-text animate-spin motion-reduce:animate-none mb-5" />
