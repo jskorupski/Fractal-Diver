@@ -2,42 +2,62 @@
 /**
  * Diagnostic CPU probe for Fractal Diver's WGSL shader.
  *
- * Extracts the live WGSL shader source from `src/shaders/fractalEngine.ts`, transpiles it
- * into executable JS math functions (with IEEE-754 `f32Mode` simulation), checks Distance Estimator
- * invariants, and evaluates `renderFractal` across fractal types and zoom levels up to 1e12x.
+ * Imports the live WGSL assembler from `src/shaders/assemble.ts` (without `three/tsl`)
+ * and fractal definitions from `src/fractals/catalog.ts`, transpiles the WGSL into
+ * executable JS math functions (with IEEE-754 `f32Mode` simulation), checks Distance
+ * Estimator invariants, and evaluates `renderFractal` across fractal types and zoom
+ * levels up to 1e12x.
  *
  * Usage:
  *   node .agents/skills/wgsl-fractal-authoring/scripts/probe-raymarch.mjs
  *   node .agents/skills/wgsl-fractal-authoring/scripts/probe-raymarch.mjs --type 0 --zoom 0.25,0.35,1,4.5,15,50,1e6,1e10
  */
 
-import fs from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../../../..');
-const shaderPath = path.join(repoRoot, 'src/shaders/fractalEngine.ts');
+const assembleUrl = pathToFileURL(path.join(repoRoot, 'src/shaders/assemble.ts')).href;
+const catalogUrl = pathToFileURL(path.join(repoRoot, 'src/fractals/catalog.ts')).href;
 
-// Default views matching src/constants/fractals.ts (Euler XYZ radians -> rotation, params, slicer)
-const FRACTALS = [
-  { id: 0, name: 'Mandelbulb', zoom: 1.2, rot: [0, 0, 0], params: [0, 8.0, 0, 0], iters: [8, 10], steps: [120, 800], eps: [0.0005, 0.0001], slicer: [0, 0, 2], base: [0.80, 0.63, 0.49], accent: [0.70, 0.45, 0.16], deepAnchor: [0.1, 0.1, -0.9854886466366202] },
-  { id: 1, name: 'Menger Sponge', zoom: 1.0, rot: [0.5, 0.5, 0], params: [0, 3.48, 1.0, 0], iters: [8, 14], steps: [120, 800], eps: [0.0005, 0.0001], slicer: [0, 0, 2], base: [0.35, 0.56, 0.57], accent: [0.10, 0.49, 0.74], deepAnchor: [-0.7315421429653923, 0.36328085691575723, -0.9434240754588102] },
-  { id: 2, name: 'Julia Set', zoom: 1.2, rot: [0, 0, 0], params: [0, 0.1, -0.8, 0.156], iters: [104, 120], steps: [96, 320], eps: [0.00035, 0.0001], slicer: [1, 0, 2], base: [0.76, 0.48, 0.88], accent: [0.11, 0.05, 0.13], deepAnchor: [0.25, 0.15, -0.5393705870205715] },
-  { id: 3, name: 'Sierpinski', zoom: 1.0, rot: [0.4, 0.8, 0], params: [0, 1.75, 0, 1.0], iters: [14, 20], steps: [80, 400], eps: [0.0005, 0.0001], slicer: [0, 0, 2], base: [0.25, 0.82, 0.71], accent: [0.00, 0.14, 0.11], deepAnchor: [1.0, 1.0, 1.0] },
-  { id: 4, name: 'Mandelbox', zoom: 0.15, rot: [0.2, 0.4, 0], params: [0, 2.0, 0.135, 1.0], iters: [24, 36], steps: [100, 600], eps: [0.0005, 0.0001], slicer: [0, 0, 2], base: [0.89, 0.82, 0.90], accent: [0.85, 0.53, 0.78], deepAnchor: [0.5, 0.3, -3.9623925440362546] },
-  { id: 5, name: 'Apollonian', zoom: 1.5, rot: [0.5, 0.5, 0.5], params: [0, 1.0, 0, 0], iters: [8, 14], steps: [96, 300], eps: [0.0005, 0.0003], slicer: [1, 0, 2], base: [0.78, 0.70, 0.64], accent: [0.98, 0.60, 0.35], deepAnchor: [0.1, 0.23, -0.22825424421460339] },
-];
+const DEEP_ANCHORS = {
+  0: [0.1, 0.1, -0.9854886466366202],
+  1: [-0.7315421429653923, 0.36328085691575723, -0.9434240754588102],
+  2: [0.25, 0.15, -0.5393705870205715],
+  3: [1.0, 1.0, 1.0],
+  4: [0.5, 0.3, -3.9623925440362546],
+  5: [0.1, 0.23, -0.22825424421460339],
+};
 
-function extractWGSL(tsSource) {
-  const match = tsSource.match(/export const renderFractal = wgslFn\(`([\s\S]*?)`\);/);
-  if (match) return match[1];
-  const stripped = stripTypeScriptTypes(tsSource, { mode: 'strip' });
-  const jsBody = stripped
-    .replace(/^import[\s\S]*?;\s*$/gm, '')
-    .replace(/^export\s+/gm, '');
-  return new Function('wgslFn', `${jsBody}\nreturn renderFractal;`)((src) => src);
+function hexToRgb(hex) {
+  const clean = hex.replace(/^#/, '');
+  return [
+    parseInt(clean.slice(0, 2), 16) / 255,
+    parseInt(clean.slice(2, 4), 16) / 255,
+    parseInt(clean.slice(4, 6), 16) / 255,
+  ];
+}
+
+function buildProbeFractals(definitions) {
+  return definitions.map((def) => {
+    const q = def.perfProfile.quality;
+    const d = def.defaults;
+    return {
+      id: def.id,
+      name: def.name,
+      zoom: d.zoom,
+      rot: [...d.rotationTuple],
+      params: [0, d.parameters.param1, d.parameters.param2, d.parameters.param3],
+      iters: [q.defaultInteractiveIterations, q.defaultSettledIterations],
+      steps: [q.interactiveSteps, q.settledSteps],
+      eps: [q.defaultInteractiveEpsilon, q.defaultSettledEpsilon],
+      slicer: [d.slicer.enabled ? 1 : 0, d.slicer.offset, d.slicer.axis],
+      base: hexToRgb(d.parameters.baseColor),
+      accent: hexToRgb(d.parameters.accentColor),
+      deepAnchor: DEEP_ANCHORS[def.id] ?? [0, 0, 0],
+    };
+  });
 }
 
 class Vec extends Array {
@@ -428,10 +448,14 @@ function parseArgs(argv) {
   return { typeFilter, zooms };
 }
 
-function main() {
+async function main() {
   const { typeFilter, zooms } = parseArgs(process.argv.slice(2));
-  const tsSource = fs.readFileSync(shaderPath, 'utf8');
-  const wgsl = extractWGSL(tsSource);
+  const [{ assembleFractalShader }, { FRACTAL_DEFINITIONS }] = await Promise.all([
+    import(assembleUrl),
+    import(catalogUrl),
+  ]);
+  const FRACTALS = buildProbeFractals(FRACTAL_DEFINITIONS);
+  const wgsl = assembleFractalShader({ regime: 'dual' });
   const shader = compileWGSLModule(wgsl, { f32Mode: true });
   const { vec2, vec3, vec4, mat3x3, renderFractal, getFractalData, getMandelbulbF32 } = shader;
 

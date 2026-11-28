@@ -1,0 +1,320 @@
+/**
+ * @license
+ * SPDX-License-Identifier: MIT
+ */
+
+import type { FractalShaderModule, ShaderRegime } from '../fractals/types.ts';
+import {
+  buildDf64IterCapBlock,
+  buildDf64MinConeBlock,
+  buildDf64StepCapBlock,
+  buildEpsFloorBlock,
+  buildStepperPolicyBlock,
+} from './dispatch.ts';
+import { buildNormalAoEvalPhase, WGSL_LIGHTING_AND_HDR, WGSL_NORMAL_AO_STEP_BRANCHES } from './shading.ts';
+import { buildSlicerEvalBlock, buildSlicerRaySkipBlock } from './slicer.ts';
+
+/**
+ * Generates the primary 28-uniform WGSL raymarching entrypoint (`renderFractal*`)
+ * from modular slicer, shading, normal/AO, and per-fractal policy snippets.
+ */
+export function buildRenderFractalEntry(
+  fnName: string,
+  fractalDataFnName: string,
+  regime: ShaderRegime,
+  modules: readonly FractalShaderModule[],
+): string {
+  const epsFloorBlock = buildEpsFloorBlock(modules, regime);
+  const df64StepCapBlock = buildDf64StepCapBlock(modules, regime);
+  const df64MinConeBlock = buildDf64MinConeBlock(modules, regime);
+  const df64IterCapBlock = buildDf64IterCapBlock(modules, regime);
+  const iterUpperBound = regime === 'f32' ? `384.0` : `maxIterCap`;
+  const stepperPolicyBlock = buildStepperPolicyBlock(modules);
+  const slicerRaySkipBlock = buildSlicerRaySkipBlock(regime);
+  const normalAoEvalPhase = buildNormalAoEvalPhase(epsFloorBlock);
+  const slicerEvalBlock = buildSlicerEvalBlock(fractalDataFnName);
+
+  return `
+  fn ${fnName}(
+    vUv: vec2<f32>,
+    uniformResolution: vec2<f32>,
+    uniformType: i32,
+    uniformOriginHi: vec3<f32>,
+    uniformOriginLo: vec3<f32>,
+    uniformOriginSub: vec3<f32>,
+    uniformWorldScale: f32,
+    uniformLog2Zoom: f32,
+    uniformRotation: mat3x3<f32>,
+    uniformZeroGuard: f32,
+    uniformPrecisionMode: i32,
+    uniformJitter: vec2<f32>,
+    uniformSampleIndex: i32,
+    uniformInteracting: f32,
+    uniformInteractionType: i32,
+    uniformAdaptiveIterations: f32,
+    uniformAdaptiveSettledIterations: f32,
+    uniformSettleTime: f32,
+    uniformInteractiveSteps: f32,
+    uniformSettledSteps: f32,
+    uniformInteractiveEpsilon: f32,
+    uniformSettledEpsilon: f32,
+    uniformSlicerEnabled: f32,
+    uniformSlicerOffset: f32,
+    uniformSlicerAxis: i32,
+    uniformParameters: vec4<f32>,
+    uniformBaseColor: vec3<f32>,
+    uniformAccentColor: vec3<f32>
+  ) -> vec4<f32> {
+    var resolution = uniformResolution;
+    if (resolution.x <= 0.0) { resolution.x = 1.0; }
+    if (resolution.y <= 0.0) { resolution.y = 1.0; }
+    let jitteredUv = vUv + uniformJitter / resolution;
+    let uvCoords = (jitteredUv - 0.5) * vec2<f32>(resolution.x / resolution.y, 1.0);
+
+    let zoomScale = exp2(uniformLog2Zoom);
+    let camForward = uniformRotation * vec3<f32>(0.0, 0.0, 1.0);
+    let peelDepthWorld = max(0.42, 5.0 + uniformSlicerOffset * 2.5);
+    let focalLength = select(1.5, clamp(uniformParameters.x, 0.5, 3.0), uniformParameters.x > 0.1);
+    let focalOctaves = log2(focalLength / 1.5);
+    let rayDirection = uniformRotation * normalize(vec3<f32>(uvCoords, focalLength));
+
+    var totalDist = 0.25;
+    var prevDist = 0.25;
+    var prevSigned = 0.0;
+    var hasPrev = false;
+    var wasOverRelaxed = false;
+    var prevRawRadius = 0.0;
+    var prevStepRadius = 0.0;
+    var prevStepLength = 0.0;
+    var localLip = 1.0;
+    var relaxCooldown = 0;
+    var stepCount = 0;
+    var isHit = false;
+    var hitOrbitTrap = 0.0;
+    var hitIterFloat = 1.0;
+    var hitSign: f32 = 1.0;
+    var hitCenterSigned: f32 = 0.0;
+    var lastDist = 1e30;
+    var lastValidDist = 0.25;
+    var hasValidLastDist = false;
+    var lastSigned: f32 = 1.0;
+    var lastOrbitTrap = 0.0;
+    var lastIterFloat = 1.0;
+    var bestRatio = 1e30;
+    var bestDist = 0.25;
+    var bestSigned: f32 = 1.0;
+    var bestOrbitTrap = 0.0;
+    var bestIterFloat = 1.0;
+    var bestStepCount: i32 = 0;
+
+    let clampedSettle = clamp(uniformSettleTime, 0.0, 1.0);
+    let interactiveTargetSteps = clamp(uniformInteractiveSteps, 1.0, 800.0);
+    let settledTargetSteps = clamp(uniformSettledSteps, 1.0, 800.0);
+    let baseSteps = mix(interactiveTargetSteps, settledTargetSteps, clampedSettle);
+    var maxSteps = i32(baseSteps);${df64StepCapBlock}
+
+    let pixelScale = 1.0 / max(720.0, resolution.y * focalLength);
+    let effectiveEpsilon = max(pixelScale * 0.35, mix(uniformInteractiveEpsilon, uniformSettledEpsilon, clampedSettle));
+    let effectiveSettle = select(clampedSettle, 0.0, uniformInteracting > 0.5);${df64IterCapBlock}
+    let baseIter = mix(uniformAdaptiveIterations, uniformAdaptiveSettledIterations, effectiveSettle);
+    let itersPerOctave = getItersPerOctave(uniformType, uniformParameters.y);
+    // Non-exact conservative DEs have |grad(DE)| ~ 0.25-0.36 near surfaces; track local ray
+    // slope down to a safe floor while keeping exact Euclidean SDFs at 1.0.
+    ${stepperPolicyBlock}
+    let escapeDist = mix(50.0, 100.0, clampedSettle) * max(1.0, zoomScale);${df64MinConeBlock}
+
+    var phase: i32 = 0;
+    var stepIdx: i32 = 0;
+    var hitGeomInit = false;
+    var hitDeltaFrac = vec3<f32>(0.0, 0.0, 0.0);
+    var normalEpsWorld: f32 = 0.0;
+    var normalEpsFrac: f32 = 0.0;
+    var hitNormalConeWorld: f32 = 0.0;
+    var hitAoConeWorld: f32 = 0.0;
+    var sliceOrigAxisFrac: f32 = 0.0;
+    var sliceDirAxis: f32 = 0.0;
+    var sliceNormalVec = vec3<f32>(0.0, 0.0, -1.0);
+    let fastNormal = uniformInteracting > 0.5;
+    var d1: f32 = 0.0;
+    var d2: f32 = 0.0;
+    var d3: f32 = 0.0;
+    var d4: f32 = 0.0;
+    var distAO: f32 = 1.0;
+    var hrWorld: f32 = 0.0;
+    var aoDistScale: f32 = 0.05;
+    var hitNormal = vec3<f32>(0.0, 0.0, -1.0);
+    let k1 = vec3<f32>( 1.0, -1.0, -1.0);
+    let k2 = vec3<f32>(-1.0, -1.0,  1.0);
+    let k3 = vec3<f32>(-1.0,  1.0, -1.0);
+    let k4 = vec3<f32>( 1.0,  1.0,  1.0);
+    let minHitDist = select(0.38, 0.0, uniformSlicerEnabled > 0.5);
+    let isViewPeel = uniformSlicerEnabled > 0.5 && uniformSlicerAxis == 3;
+    ${slicerRaySkipBlock}
+
+    for (var loopIter: i32 = 0; loopIter < 1032; loopIter = loopIter + 1) {
+      var threshold: f32 = 0.0;
+      var iterFloat: f32 = hitIterFloat;
+      var evalDelta = vec3<f32>(0.0, 0.0, 0.0);
+      var evalCone: f32 = 0.0;
+
+      if (phase == 0) {
+        if (stepIdx >= maxSteps) {
+          let exhaustMult = mix(5.0, 12.0, effectiveSettle);
+          if (stepCount > 0 && hasValidLastDist && lastValidDist >= minHitDist && lastValidDist < escapeDist && lastDist < max(0.0000005, effectiveEpsilon * lastValidDist) * exhaustMult) {
+            totalDist = lastValidDist;
+            isHit = true;
+            hitOrbitTrap = lastOrbitTrap;
+            hitIterFloat = lastIterFloat;
+            hitSign = select(select(1.0, -1.0, lastSigned < 0.0), 1.0, uniformSlicerEnabled > 0.5);
+            hitCenterSigned = lastSigned;
+            phase = 1;
+          } else if (stepCount > 0 && bestRatio < 5.0 && bestDist >= minHitDist && bestDist < escapeDist) {
+            // Closest valid angular approach fallback closes grazing silhouette holes when rays exhaust steps mid-air behind a foreground lobe.
+            totalDist = bestDist;
+            isHit = true;
+            hitOrbitTrap = bestOrbitTrap;
+            hitIterFloat = bestIterFloat;
+            hitSign = select(select(1.0, -1.0, bestSigned < 0.0), 1.0, uniformSlicerEnabled > 0.5);
+            hitCenterSigned = bestSigned;
+            stepCount = bestStepCount;
+            phase = 1;
+          } else {
+            break;
+          }
+        }
+        if (phase == 0) {
+          threshold = max(0.0000005, effectiveEpsilon * totalDist);
+          let coneOctaves = max(0.0, uniformLog2Zoom + log2(5.0 / max(0.25, totalDist)) + focalOctaves);
+          iterFloat = clamp(baseIter + coneOctaves * itersPerOctave, 1.0, ${iterUpperBound});
+          evalCone = max(max(pixelScale * 0.35, effectiveEpsilon) * totalDist, df64MinConeWorld);
+          evalDelta = rayDirection * (totalDist * uniformWorldScale);
+        }
+      }
+
+      ${normalAoEvalPhase}
+
+      ${slicerEvalBlock}
+
+      if (phase == 0) {
+        let signedDist = data.x;
+        if (!(signedDist >= 0.0 || signedDist < 0.0)) { break; }
+        let dist = select(abs(signedDist), signedDist, uniformSlicerEnabled > 0.5);
+        lastDist = dist;
+        lastValidDist = totalDist;
+        hasValidLastDist = true;
+        lastSigned = signedDist;
+        lastOrbitTrap = data.y;
+        lastIterFloat = iterFloat;
+
+        // Track observed local ray slope |d_prev - d| / stepLen so conservative DEs can relax
+        // safely down toward minLip while snapping immediately back to 1.0 on overshoot or steepening.
+        if (minLip < 0.999 && hasPrev && prevStepLength > 1e-12) {
+          let slope = abs(prevRawRadius - dist) / prevStepLength;
+          let targetLip = clamp(slope * 1.35, minLip, 1.0);
+          if (targetLip > localLip) {
+            localLip = targetLip;
+          } else if (relaxCooldown == 0) {
+            localLip = localLip + (targetLip - localLip) * 0.4;
+          }
+        }
+        let effRadius = select(dist, dist / localLip, minLip < 0.999);
+
+        if (wasOverRelaxed && (prevStepLength > (prevStepRadius + max(0.0, effRadius)) * 0.95 || (hasPrev && prevSigned * signedDist < 0.0) || (minLip < 0.999 && prevRawRadius - dist > prevStepLength * localLip * 1.05))) {
+          totalDist = prevDist + 0.85 * prevRawRadius;
+          lastDist = 1e30;
+          hasValidLastDist = false;
+          wasOverRelaxed = false;
+          localLip = 1.0;
+          relaxCooldown = 4;
+          stepIdx = stepIdx + 1;
+          stepCount = stepCount + 1;
+          continue;
+        }
+
+        // Record closest valid post-clip angular approach strictly AFTER the step-back guard
+        // so rejected over-relaxed samples never pollute bestRatio.
+        if (totalDist >= minHitDist && dist >= 0.0) {
+          let curRatio = dist / threshold;
+          if (curRatio < bestRatio) {
+            bestRatio = curRatio;
+            bestDist = totalDist;
+            bestSigned = signedDist;
+            bestOrbitTrap = data.y;
+            bestIterFloat = iterFloat;
+            bestStepCount = stepCount;
+          }
+        }
+
+        if (totalDist >= minHitDist && hasPrev && prevSigned * signedDist < 0.0 && abs(prevSigned) < max(0.2, (totalDist - prevDist) * 2.0)) {
+          let tFrac = abs(prevSigned) / (abs(prevSigned) + abs(signedDist) + 1e-10);
+          let crossDist = prevDist + (totalDist - prevDist) * tFrac;
+          if (crossDist < minHitDist) {
+            totalDist = minHitDist + 0.04;
+            lastDist = 1e30;
+            hasValidLastDist = false;
+            hasPrev = false;
+            wasOverRelaxed = false;
+            localLip = 1.0;
+            stepIdx = stepIdx + 1;
+            continue;
+          }
+          totalDist = crossDist;
+          isHit = true;
+          hitOrbitTrap = data.y;
+          hitIterFloat = iterFloat;
+          hitSign = select(select(1.0, -1.0, prevSigned < 0.0), 1.0, uniformSlicerEnabled > 0.5);
+          hitCenterSigned = 0.0;
+          phase = 1;
+          continue;
+        }
+
+        if (dist < threshold) {
+          if (totalDist < minHitDist) {
+            totalDist = totalDist + max(0.05, dist);
+            lastDist = 1e30;
+            hasValidLastDist = false;
+            hasPrev = false;
+            wasOverRelaxed = false;
+            localLip = 1.0;
+            stepIdx = stepIdx + 1;
+            continue;
+          }
+          isHit = true;
+          hitOrbitTrap = data.y;
+          hitIterFloat = iterFloat;
+          let approachSign = select(signedDist, prevSigned, hasPrev);
+          hitSign = select(select(1.0, -1.0, approachSign < 0.0), 1.0, uniformSlicerEnabled > 0.5);
+          hitCenterSigned = signedDist;
+          phase = 1;
+          continue;
+        }
+
+        let useLipStep = minLip < 0.999 && totalDist >= 0.60 && dist >= threshold * 4.0 && relaxCooldown == 0;
+        let stepRadius = select(dist, effRadius, useLipStep);
+        let baseStep = max(threshold * 0.25, stepRadius);
+        var activeOmega = baseOmega;
+        if (totalDist < 0.60 || dist < threshold * 12.0 || relaxCooldown > 0) {
+          activeOmega = 1.0;
+        }
+        if (relaxCooldown > 0) { relaxCooldown = relaxCooldown - 1; }
+        let stepLen = baseStep * activeOmega;
+
+        prevDist = totalDist;
+        prevSigned = signedDist;
+        hasPrev = true;
+        wasOverRelaxed = select(activeOmega > 1.01, stepLen > dist * 1.01, minLip < 0.999);
+        prevRawRadius = dist;
+        prevStepRadius = stepRadius;
+        prevStepLength = stepLen;
+        totalDist = totalDist + stepLen;
+        stepIdx = stepIdx + 1;
+        stepCount = stepCount + 1;
+
+        if (totalDist > escapeDist) { break; }
+      } ${WGSL_NORMAL_AO_STEP_BRANCHES}
+    }
+
+    ${WGSL_LIGHTING_AND_HDR}
+  }
+`;
+}

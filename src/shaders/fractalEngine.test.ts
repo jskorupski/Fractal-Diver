@@ -1591,14 +1591,14 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       expect(luma(mbLowPow)).toBeGreaterThan(0.05);
 
       // 5. Unified Mandelbulb near-origin (< 1e-18) derivative parity between f32 & df64 at r=1e-12
-      const { vec3: v3f, df3: df3f, getMandelbulbF32, getMandelbulbDf64, juliaFinalDist } = shaderF32;
+      const { vec3: v3f, df3: df3f, getMandelbulbF32, getMandelbulbDf64, hubbardDouadyDist } = shaderF32;
       const mbNearF32 = getMandelbulbF32(v3f(1e-12, 0, 0), 1.5, 0, 0.25, 2.0, 0.0, 0.0, 256.0);
       const oNear = splitOrigin3([1e-12, 0, 0], v3f);
       const mbNearDf64 = getMandelbulbDf64(df3f(oNear.hi, oNear.lo), 1.5, 0, 0.25, 2.0, 0.0, 0.0, 256.0, 0.0);
       expect(Math.abs(mbNearF32.x - mbNearDf64.x)).toBeLessThan(1e-4);
 
-      // 6. juliaFinalDist clamps negative distances at -2.0 * zoomScale even when pLen > 2.0
-      expect(juliaFinalDist(0.25, 0.0, 1e-10, 0.0, 3.0, 0.0)).toBeGreaterThanOrEqual(-2.0 - 1e-5);
+      // 6. hubbardDouadyDist clamps Julia negative distances at -2.0 * zoomScale even when pLen > 2.0
+      expect(hubbardDouadyDist(0.25, 0.0, 1e-10, 0.0, 3.0, 0.0, 0.5, 0.2, 2.0, 1.8)).toBeGreaterThanOrEqual(-2.0 - 1e-5);
 
       // 7. Single-pass linear HDR emission: key-lit white surface exceeds old 0.84 double-ACES ceiling while staying <= 4.0
       const { vec2: v2h, vec3: v3h, vec4: v4h, mat3x3: m3h, renderFractalF32: runHdr } = shaderSlimF32;
@@ -2045,67 +2045,134 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       }
     });
 
-    it('compacts fractalEngine.ts via wgslCompactPlugin with zero unresolved WGSL identifiers across all 4 assembled shaders', () => {
-      const enginePath = path.resolve(__dirname, 'fractalEngine.ts');
-      const rawSource = fs.readFileSync(enginePath, 'utf8');
+    it('compacts all modular src/shaders/** files via wgslCompactPlugin with zero unresolved WGSL identifiers across all 4 assembled shaders', () => {
+      const shadersRoot = path.resolve(__dirname);
+      const enginePath = path.resolve(shadersRoot, 'fractalEngine.ts');
+
+      const walkShaderTsFiles = (dir: string, out: string[] = []): string[] => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            walkShaderTsFiles(full, out);
+          } else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts')) {
+            out.push(full);
+          }
+        }
+        return out.sort();
+      };
+
+      const shaderFiles = walkShaderTsFiles(shadersRoot);
+      expect(shaderFiles.length).toBeGreaterThanOrEqual(16);
 
       // Guardrail: wgslCompactPlugin only rewrites backtick template literals (`...`), never single/double-quoted
-      // strings. Forbid WGSL statements or compacted private symbols inside quoted strings in fractalEngine.ts.
-      const strippedComments = rawSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-      const quotedLiterals = [...strippedComments.matchAll(/(['"])(?:\\.|(?!\1)[^\\\n])*\1/g)].map(
-        (m) => m[0].slice(1, -1),
-      );
+      // strings, and strips only full-line `//` comments. Forbid WGSL statements inside quoted strings and
+      // forbid trailing inline `//` comments inside backtick WGSL templates across all non-test src/shaders/**/*.ts.
       const allowedQuoted = new Set([
         'three/tsl',
         'dual',
         'f32',
         'df64',
         'renderFractal',
-        'getFractalData',
         'renderFractalF32',
-        'getFractalDataF32',
         'renderFractalDf64',
         'renderFractalDf64Fma',
-        'getFractalDataDf64',
+        'conservative',
+        'exact',
+        '.',
+        '\\n',
+        '\\r?\\n',
+        ' ',
+        ' && ',
+        ' || ',
+        '\\n    ',
+        '\\n      ',
       ]);
-      const unexpectedQuoted = quotedLiterals.filter((lit) => lit.length > 0 && !allowedQuoted.has(lit));
-      expect(
-        unexpectedQuoted,
-        `Non-allowlisted quoted string(s) in fractalEngine.ts (${unexpectedQuoted.join(', ')}) — keep all WGSL fragments in backtick literals so wgslCompactPlugin renames declarations and references identically`,
-      ).toEqual([]);
+      const isAllowedQuoted = (lit: string): boolean => {
+        if (lit.length === 0 || allowedQuoted.has(lit)) return true;
+        if (lit.startsWith('./') || lit.startsWith('../')) return true;
+        return false;
+      };
 
-      const plugin = wgslCompactPlugin();
+      for (const filePath of shaderFiles) {
+        const rawSource = fs.readFileSync(filePath, 'utf8');
+        const rel = path.relative(shadersRoot, filePath);
+        const strippedComments = rawSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+        const quotedLiterals = [...strippedComments.matchAll(/(['"])(?:\\.|(?!\1)[^\\\n])*\1/g)].map(
+          (m) => m[0].slice(1, -1),
+        );
+        const unexpectedQuoted = quotedLiterals.filter((lit) => !isAllowedQuoted(lit));
+        expect(
+          unexpectedQuoted,
+          `Non-allowlisted quoted string(s) in ${rel} (${unexpectedQuoted.join(', ')}) — keep all WGSL fragments in backtick literals so wgslCompactPlugin renames declarations and references identically`,
+        ).toEqual([]);
+
+        // Check static WGSL template segments for forbidden trailing inline `//` comments after code
+        for (const tplMatch of rawSource.matchAll(/`([^`]*)`/gs)) {
+          for (const seg of tplMatch[1].split(/\$\{[^}]+\}/gs)) {
+            for (const line of seg.split(/\r?\n/)) {
+              const trimmed = line.trim();
+              if (!trimmed || trimmed.startsWith('//')) continue;
+              expect(
+                trimmed.includes('//'),
+                `Trailing inline // comment in ${rel}: "${trimmed}" — wgslCompactPlugin only strips full-line // comments`,
+              ).toBe(false);
+            }
+          }
+        }
+      }
+
+      const plugin = wgslCompactPlugin(shadersRoot);
       const transformFn =
         typeof plugin.transform === 'function'
           ? plugin.transform
           : (plugin.transform as { handler: (code: string, id: string) => unknown }).handler;
-      const transformed = transformFn.call({} as never, rawSource, enginePath) as { code: string } | null;
-      expect(transformed?.code).toBeTruthy();
-
-      // Transpile compacted TypeScript module and capture all 3 assembled WGSL strings via a stub wgslFn
-      const jsOut = ts.transpileModule(transformed!.code, {
-        compilerOptions: {
-          module: ts.ModuleKind.CommonJS,
-          target: ts.ScriptTarget.ES2022,
-        },
-      }).outputText;
 
       const capturedWgsl: string[] = [];
-      const stubExports: Record<string, unknown> = {};
-      const stubRequire = (specifier: string) => {
-        if (specifier === 'three/tsl') {
-          return {
-            wgslFn: (src: string) => {
-              capturedWgsl.push(src);
-              return { functionNode: { code: src } };
-            },
-          };
-        }
-        throw new Error(`Unexpected require in compacted fractalEngine: ${specifier}`);
+      const moduleCache = new Map<string, Record<string, unknown>>();
+      const loadTransformedModule = (absPath: string): Record<string, unknown> => {
+        const cached = moduleCache.get(absPath);
+        if (cached) return cached;
+
+        const rawSource = fs.readFileSync(absPath, 'utf8');
+        const transformed = transformFn.call({} as never, rawSource, absPath) as { code: string } | null;
+        const tsSource = transformed?.code ?? rawSource;
+        const jsOut = ts.transpileModule(tsSource, {
+          compilerOptions: {
+            module: ts.ModuleKind.CommonJS,
+            target: ts.ScriptTarget.ES2022,
+          },
+        }).outputText;
+
+        const modExports: Record<string, unknown> = {};
+        moduleCache.set(absPath, modExports);
+        const localRequire = (specifier: string) => {
+          if (specifier === 'three/tsl') {
+            return {
+              wgslFn: (src: string) => {
+                capturedWgsl.push(src);
+                return { functionNode: { code: src } };
+              },
+            };
+          }
+          if (specifier.startsWith('.')) {
+            const candidate = path.resolve(path.dirname(absPath), specifier);
+            const target =
+              fs.existsSync(candidate) && fs.statSync(candidate).isFile()
+                ? candidate
+                : fs.existsSync(`${candidate}.ts`)
+                  ? `${candidate}.ts`
+                  : path.join(candidate, 'index.ts');
+            return loadTransformedModule(target);
+          }
+          throw new Error(`Unexpected require in compacted ${absPath}: ${specifier}`);
+        };
+        new Function('exports', 'require', jsOut)(modExports, localRequire);
+        return modExports;
       };
-      new Function('exports', 'require', jsOut)(stubExports, stubRequire);
+
+      const engineExports = loadTransformedModule(enginePath);
       expect(capturedWgsl.length).toBe(3);
-      (stubExports.getRenderFractalDf64 as (useFma: boolean) => unknown)(true);
+      (engineExports.getRenderFractalDf64 as (useFma: boolean) => unknown)(true);
       expect(capturedWgsl.length).toBe(4);
 
       const WGSL_KEYWORDS_AND_BUILTINS = new Set([
