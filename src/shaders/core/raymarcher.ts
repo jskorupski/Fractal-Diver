@@ -15,7 +15,7 @@ import { buildNormalAoEvalPhase, WGSL_LIGHTING_AND_HDR, WGSL_NORMAL_AO_STEP_BRAN
 import { buildSlicerEvalBlock, buildSlicerRaySkipBlock } from './slicer.ts';
 
 /**
- * Generates the primary 28-uniform WGSL raymarching entrypoint (`renderFractal*`)
+ * Generates the primary 35-uniform WGSL raymarching entrypoint (`renderFractal*`)
  * from modular slicer, shading, normal/AO, and per-fractal policy snippets.
  */
 export function buildRenderFractalEntry(
@@ -63,7 +63,14 @@ export function buildRenderFractalEntry(
     uniformSlicerAxis: i32,
     uniformParameters: vec4<f32>,
     uniformBaseColor: vec3<f32>,
-    uniformAccentColor: vec3<f32>
+    uniformAccentColor: vec3<f32>,
+    uniformLightMain: vec4<f32>,
+    uniformLightFill: vec4<f32>,
+    uniformColorOpts: vec4<f32>,
+    uniformAtmosphere: vec4<f32>,
+    uniformFogColor: vec3<f32>,
+    uniformSkyColor: vec3<f32>,
+    uniformRenderFlags: i32
   ) -> vec4<f32> {
     var resolution = uniformResolution;
     if (resolution.x <= 0.0) { resolution.x = 1.0; }
@@ -149,6 +156,8 @@ export function buildRenderFractalEntry(
     let k4 = vec3<f32>( 1.0,  1.0,  1.0);
     let minHitDist = select(0.38, 0.0, uniformSlicerEnabled > 0.5);
     let isViewPeel = uniformSlicerEnabled > 0.5 && uniformSlicerAxis == 3;
+    let slicerInv = (uniformRenderFlags & 4) != 0;
+    let slicerSign = select(1.0, -1.0, slicerInv);
     ${slicerRaySkipBlock}
 
     for (var loopIter: i32 = 0; loopIter < 1032; loopIter = loopIter + 1) {

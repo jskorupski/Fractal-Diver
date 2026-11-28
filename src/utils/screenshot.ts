@@ -34,6 +34,7 @@ import {
   splitVec3To3Limbs,
 } from './cpuFractalDE';
 import { canProbeHardwareFma, probeHardwareFma } from './gpuTier';
+import type { RenderConfig } from '../renderConfig/types';
 import {
   getRendererDevice,
   getRendererQueue,
@@ -69,6 +70,7 @@ export interface WallpaperScreenshotProps {
   interactiveEpsilon: number;
   settledEpsilon: number;
   focalLength?: number;
+  renderConfig?: RenderConfig;
 }
 
 const TARGET_TILE_PIXELS = 400_000;
@@ -247,6 +249,7 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
       param3: props.parameters.param3,
       baseColor: props.parameters.baseColor,
       accentColor: props.parameters.accentColor,
+      renderConfig: props.renderConfig,
     };
 
     const uniforms = createFractalUniforms(uniformPayload);

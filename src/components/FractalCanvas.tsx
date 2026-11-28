@@ -182,6 +182,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     props.parameters.param3,
     props.parameters.baseColor,
     props.parameters.accentColor,
+    props.renderConfig,
     props.cameraJumpId,
   ]);
 

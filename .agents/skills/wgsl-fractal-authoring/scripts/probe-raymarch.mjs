@@ -548,7 +548,14 @@ async function main() {
           f.slicer[2],
           paramsVec,
           vec3(...f.base),
-          vec3(...f.accent)
+          vec3(...f.accent),
+          vec4(0.48507125, 0.72760688, -0.48507125, 0.65),
+          vec4(0.22, 0.13, 32.0, 0.12),
+          vec4(1.35, 0.15, 0.06, 0.0),
+          vec4(0.25, 5.5, 0.88, 1.0),
+          vec3(0, 0, 0),
+          vec3(0, 0, 0),
+          3
         );
 
         const finite = rgba.every((c, idx) => Number.isFinite(c) && c >= 0 && (idx === 3 ? c <= 1.0001 : c <= 4.0001));

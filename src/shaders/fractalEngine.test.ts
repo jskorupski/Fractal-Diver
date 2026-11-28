@@ -420,6 +420,18 @@ function splitOrigin3(pos: [number, number, number], vec3: (...a: any[]) => Vec)
   };
 }
 
+function defaultRcArgs(v3: (...a: any[]) => Vec, v4: (...a: any[]) => Vec) {
+  return [
+    v4(0.48507125, 0.72760688, -0.48507125, 0.65),
+    v4(0.22, 0.13, 32.0, 0.12),
+    v4(1.35, 0.15, 0.06, 0.0),
+    v4(0.25, 5.5, 0.88, 1.0),
+    v3(0, 0, 0),
+    v3(0, 0, 0),
+    3,
+  ];
+}
+
 describe('Fractal Engine WGSL Shader Unit Tests', () => {
   let wgslCode: string;
   let wgslF32Code: string;
@@ -442,7 +454,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
     shaderSlimDf64 = compileWGSLModule(wgslDf64Code, { f32Mode: true });
   });
 
-  it('exports a valid TSL wgslFn node with renderFractal first and exact 28-parameter signature', () => {
+  it('exports a valid TSL wgslFn node with renderFractal first and exact 35-parameter signature', () => {
     expect(renderFractal).toBeDefined();
     expect(typeof renderFractal).toBe('function');
     const trimmed = wgslCode.trim();
@@ -479,6 +491,13 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       'uniformParameters',
       'uniformBaseColor',
       'uniformAccentColor',
+      'uniformLightMain',
+      'uniformLightFill',
+      'uniformColorOpts',
+      'uniformAtmosphere',
+      'uniformFogColor',
+      'uniformSkyColor',
+      'uniformRenderFlags',
     ]);
   });
 
@@ -862,6 +881,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       precisionMode?: number;
       settleTime?: number;
       slicerEnabled?: number;
+      slicerOffset?: number;
+      slicerAxis?: number;
       params?: [number, number, number, number];
       iters?: [number, number];
       steps?: [number, number];
@@ -869,6 +890,13 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       sampleIndex?: number;
       interacting?: number;
       useF32?: boolean;
+      lightMain?: [number, number, number, number];
+      lightFill?: [number, number, number, number];
+      colorOpts?: [number, number, number, number];
+      atmosphere?: [number, number, number, number];
+      fogColor?: [number, number, number];
+      skyColor?: [number, number, number];
+      renderFlags?: number;
     }) => {
       const s = opts.useF32 ? shaderF32 : shader;
       const { vec2, vec3, vec4, mat3x3, renderFractal: runShader } = s;
@@ -903,11 +931,18 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         0.001,
         0.0002,
         opts.slicerEnabled ?? 0.0,
-        0.0,
-        2,
+        opts.slicerOffset ?? 0.0,
+        opts.slicerAxis ?? 2,
         vec4(...(opts.params ?? [0, 8.0, 0.5, 1.0])),
         vec3(0.7, 0.3, 0.9),
-        vec3(1.0, 0.8, 0.4)
+        vec3(1.0, 0.8, 0.4),
+        vec4(...(opts.lightMain ?? [0.48507125, 0.72760688, -0.48507125, 0.65])),
+        vec4(...(opts.lightFill ?? [0.22, 0.13, 32.0, 0.12])),
+        vec4(...(opts.colorOpts ?? [1.35, 0.15, 0.06, 0.0])),
+        vec4(...(opts.atmosphere ?? [0.25, 5.5, 0.88, 1.0])),
+        vec3(...(opts.fogColor ?? [0, 0, 0])),
+        vec3(...(opts.skyColor ?? [0, 0, 0])),
+        opts.renderFlags ?? 3
       );
     };
 
@@ -1135,6 +1170,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           v4(...c.params),
           v3(0.7, 0.3, 0.9),
           v3(1.0, 0.8, 0.4),
+          ...defaultRcArgs(v3, v4),
         ];
 
         const fullPx = runFull(...args(vec2, vec3, vec4, idFull, oFull));
@@ -1214,6 +1250,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           v4(...c.params),
           v3(0.7, 0.3, 0.9),
           v3(1.0, 0.8, 0.4),
+          ...defaultRcArgs(v3, v4),
         ];
 
         const fullPx = runFull(...args(vec2, vec3, vec4, idFull, oFull));
@@ -1256,7 +1293,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           2,
           vec4d(0, 1.0, 0, 0),
           vec3d(0.7, 0.3, 0.9),
-          vec3d(1.0, 0.8, 0.4)
+          vec3d(1.0, 0.8, 0.4),
+          ...defaultRcArgs(vec3d, vec4d)
         );
       };
       for (const cavityPos of [
@@ -1456,7 +1494,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         2,
         v4z(0, 500.0, 0.5, 0.1),
         v3z(0.5, 0.5, 0.5),
-        v3z(1, 1, 1)
+        v3z(1, 1, 1),
+        ...defaultRcArgs(v3z, v4z)
       );
       expect(zeroRes.every((c: number) => Number.isFinite(c))).toBe(true);
 
@@ -1501,7 +1540,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           2,
           v4d(...prm),
           v3d(0.5, 0.5, 0.5),
-          v3d(1, 1, 1)
+          v3d(1, 1, 1),
+          ...defaultRcArgs(v3d, v4d)
         );
         expect(pxD.every((c: number, idx: number) => Number.isFinite(c) && c >= 0 && (idx === 3 ? c <= 1 : c <= 4))).toBe(true);
       }
@@ -1631,7 +1671,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         2,
         v4h(0, 2.0, 0.135, 1.0),
         v3h(1.0, 1.0, 1.0),
-        v3h(1.0, 1.0, 1.0)
+        v3h(1.0, 1.0, 1.0),
+        ...defaultRcArgs(v3h, v4h)
       );
       expect(Math.max(hdrPx.x, hdrPx.y, hdrPx.z)).toBeGreaterThan(0.85);
       expect(Math.max(hdrPx.x, hdrPx.y, hdrPx.z)).toBeLessThanOrEqual(4.0);
@@ -1784,7 +1825,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         2,
         vec4(0, 8.0, 0.0, 0.0),
         vec3(0.8, 0.6, 0.5),
-        vec3(0.7, 0.4, 0.2)
+        vec3(0.7, 0.4, 0.2),
+        ...defaultRcArgs(vec3, vec4)
       );
       const pxSettled = runShader(
         vec2(0.5, 0.5),
@@ -1814,7 +1856,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         2,
         vec4(0, 8.0, 0.0, 0.0),
         vec3(0.8, 0.6, 0.5),
-        vec3(0.7, 0.4, 0.2)
+        vec3(0.7, 0.4, 0.2),
+        ...defaultRcArgs(vec3, vec4)
       );
       expect(pxInter.x + pxInter.y + pxInter.z).toBe(0);
       expect(pxSettled.x + pxSettled.y + pxSettled.z).toBeGreaterThan(0.05);
@@ -1898,7 +1941,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           2,
           vec4(0, 2.0, 0.135, 1.0),
           vec3(0.89, 0.82, 0.9),
-          vec3(0.85, 0.53, 0.78)
+          vec3(0.85, 0.53, 0.78),
+          ...defaultRcArgs(vec3, vec4)
         );
         if (px.x + px.y + px.z > 0.02) {
           if (ix < 5) leftLit++;
@@ -1946,7 +1990,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         vec3(0, 0, -1.0), vec3(0, 0, 0), vec3(0, 0, 0),
         1.0, 0.0, lookAwayMat, 0.0, 0, vec2(0, 0), 0, 0.0, 0,
         48, 64, 1.0, 96, 600, 0.0004, 0.0001,
-        1.0, 0.0, 2, vec4(0, 0.1, -0.8, 0.156), vec3(0.76, 0.48, 0.88), vec3(0.11, 0.05, 0.13)
+        1.0, 0.0, 2, vec4(0, 0.1, -0.8, 0.156), vec3(0.76, 0.48, 0.88), vec3(0.11, 0.05, 0.13),
+        ...defaultRcArgs(vec3, vec4)
       );
       expect(awayPx.x + awayPx.y + awayPx.z).toBe(0);
 
@@ -1957,7 +2002,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         oJ.hi, oJ.lo, oJ.sub,
         1 / 1.2, Math.log2(1.2), idMatF, 0.0, 0, vec2f(0, 0), 0, 0.0, 0,
         48, 64, 1.0, 96, 600, 0.0004, 0.0001,
-        1.0, 0.0, 2, vec4f(0, 0.1, -0.8, 0.156), vec3f(0.76, 0.48, 0.88), vec3f(0.11, 0.05, 0.13)
+        1.0, 0.0, 2, vec4f(0, 0.1, -0.8, 0.156), vec3f(0.76, 0.48, 0.88), vec3f(0.11, 0.05, 0.13),
+        ...defaultRcArgs(vec3f, vec4f)
       );
       expect(sliceF32Px.x + sliceF32Px.y + sliceF32Px.z).toBeGreaterThan(0.05);
 
@@ -1968,7 +2014,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         oApDeep.hi, oApDeep.lo, oApDeep.sub,
         1 / zoomDeep, Math.log2(zoomDeep), idMatD, 0.0, 1, vec2d(0, 0), 0, 0.0, 0,
         8, 14, 1.0, 96, 160, 0.0005, 0.0003,
-        1.0, 0.0, 2, vec4d(0, 1.0, 0.0, 0.0), vec3d(0.78, 0.7, 0.64), vec3d(0.98, 0.6, 0.35)
+        1.0, 0.0, 2, vec4d(0, 1.0, 0.0, 0.0), vec3d(0.78, 0.7, 0.64), vec3d(0.98, 0.6, 0.35),
+        ...defaultRcArgs(vec3d, vec4d)
       );
       expect(Number.isFinite(sliceDf64Px.x)).toBe(true);
       expect(sliceDf64Px.x + sliceDf64Px.y + sliceDf64Px.z).toBeGreaterThan(0.05);
@@ -1978,7 +2025,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         vec3(...oApDeep.hi), vec3(...oApDeep.lo), vec3(...oApDeep.sub),
         1 / zoomDeep, Math.log2(zoomDeep), idMat, 0.0, 1, vec2(0, 0), 0, 0.0, 0,
         8, 14, 1.0, 96, 160, 0.0005, 0.0003,
-        1.0, 0.0, 2, vec4(0, 1.0, 0.0, 0.0), vec3(0.78, 0.7, 0.64), vec3(0.98, 0.6, 0.35)
+        1.0, 0.0, 2, vec4(0, 1.0, 0.0, 0.0), vec3(0.78, 0.7, 0.64), vec3(0.98, 0.6, 0.35),
+        ...defaultRcArgs(vec3, vec4)
       );
       expect(Math.abs(sliceDualPx.x - sliceDf64Px.x)).toBeLessThan(1e-5);
 
@@ -1989,7 +2037,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         oBulb.hi, oBulb.lo, oBulb.sub,
         1 / 1.2, Math.log2(1.2), idMatF, 0.0, 0, vec2f(0, 0), 0, 0.0, 0,
         8, 10, 1.0, 120, 400, 0.0005, 0.0001,
-        1.0, 0.0, 3, vec4f(0, 8.0, 0.0, 0.0), vec3f(0.8, 0.63, 0.49), vec3f(0.7, 0.45, 0.16)
+        1.0, 0.0, 3, vec4f(0, 8.0, 0.0, 0.0), vec3f(0.8, 0.63, 0.49), vec3f(0.7, 0.45, 0.16),
+        ...defaultRcArgs(vec3f, vec4f)
       );
       expect(Number.isFinite(peelF32Px.x)).toBe(true);
       expect(peelF32Px.x + peelF32Px.y + peelF32Px.z).toBeGreaterThan(0.05);
@@ -1999,14 +2048,16 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         oApDeep.hi, oApDeep.lo, oApDeep.sub,
         1 / zoomDeep, Math.log2(zoomDeep), idMatD, 0.0, 1, vec2d(0, 0), 0, 0.0, 0,
         8, 14, 1.0, 96, 160, 0.0005, 0.0003,
-        1.0, 0.0, 3, vec4d(0, 1.0, 0.0, 0.0), vec3d(0.78, 0.7, 0.64), vec3d(0.98, 0.6, 0.35)
+        1.0, 0.0, 3, vec4d(0, 1.0, 0.0, 0.0), vec3d(0.78, 0.7, 0.64), vec3d(0.98, 0.6, 0.35),
+        ...defaultRcArgs(vec3d, vec4d)
       );
       const peelDualPx = runFull(
         vec2(0.5, 0.5), vec2(800, 600), 5,
         vec3(...oApDeep.hi), vec3(...oApDeep.lo), vec3(...oApDeep.sub),
         1 / zoomDeep, Math.log2(zoomDeep), idMat, 0.0, 1, vec2(0, 0), 0, 0.0, 0,
         8, 14, 1.0, 96, 160, 0.0005, 0.0003,
-        1.0, 0.0, 3, vec4(0, 1.0, 0.0, 0.0), vec3(0.78, 0.7, 0.64), vec3(0.98, 0.6, 0.35)
+        1.0, 0.0, 3, vec4(0, 1.0, 0.0, 0.0), vec3(0.78, 0.7, 0.64), vec3(0.98, 0.6, 0.35),
+        ...defaultRcArgs(vec3, vec4)
       );
       expect(Number.isFinite(peelDf64Px.x)).toBe(true);
       expect(peelDf64Px.x + peelDf64Px.y + peelDf64Px.z).toBeGreaterThan(0.05);
@@ -2019,7 +2070,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           oBulb.hi, oBulb.lo, oBulb.sub,
           1 / 1.2, Math.log2(1.2), idMatF, 0.0, 0, vec2f(0, 0), 0, 1.0, 2,
           8, 10, 0.0, 80, 400, 0.0005, 0.0001,
-          1.0, -2.0, 3, vec4f(fl, 8.0, 0.0, 0.0), vec3f(0.8, 0.63, 0.49), vec3f(0.7, 0.45, 0.16)
+          1.0, -2.0, 3, vec4f(fl, 8.0, 0.0, 0.0), vec3f(0.8, 0.63, 0.49), vec3f(0.7, 0.45, 0.16),
+          ...defaultRcArgs(vec3f, vec4f)
         );
         expect(wideBulb.every((c: number, idx: number) => Number.isFinite(c) && c >= 0 && (idx === 3 ? c <= 1 : c <= 4))).toBe(true);
         expect(wideBulb.x + wideBulb.y + wideBulb.z).toBeGreaterThan(0.05);
@@ -2038,7 +2090,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           oMenger.hi, oMenger.lo, oMenger.sub,
           1 / 1e8, Math.log2(1e8), idMatD, 0.0, 1, vec2d(0, 0), 0, 0.0, 0,
           8, 14, 1.0, 80, 240, 0.0005, 0.0001,
-          sEn, -0.943424, sAx, vec4d(0, 3.48, 1.0, 0.0), vec3d(0.35, 0.56, 0.57), vec3d(0.1, 0.48, 0.74)
+          sEn, -0.943424, sAx, vec4d(0, 3.48, 1.0, 0.0), vec3d(0.35, 0.56, 0.57), vec3d(0.1, 0.48, 0.74),
+          ...defaultRcArgs(vec3d, vec4d)
         );
         expect(pxM.every((c: number) => Number.isFinite(c))).toBe(true);
         expect(pxM.w).toBe(1.0);
@@ -2266,7 +2319,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         oMacro.hi, oMacro.lo, oMacro.sub,
         1 / 1.2, Math.log2(1.2), modF32.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 0,
         modF32.vec2(0, 0), 0, 0.0, 0, 8, 10, 1.0, 80, 200, 0.0005, 0.0001,
-        0.0, 0.0, 2, modF32.vec4(1.5, 8.0, 0.0, 0.0), modF32.vec3(0.8, 0.6, 0.5), modF32.vec3(0.7, 0.4, 0.2)
+        0.0, 0.0, 2, modF32.vec4(1.5, 8.0, 0.0, 0.0), modF32.vec3(0.8, 0.6, 0.5), modF32.vec3(0.7, 0.4, 0.2),
+        ...defaultRcArgs(modF32.vec3, modF32.vec4)
       );
       expect(pxF32.w).toBe(1.0);
       expect(pxF32.x + pxF32.y + pxF32.z).toBeGreaterThan(0.05);
@@ -2284,7 +2338,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           oDeep.hi, oDeep.lo, oDeep.sub,
           1 / zoomDeep, Math.log2(zoomDeep), mod.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
           mod.vec2(0, 0), 0, 0.0, 0, 8, 10, 1.0, 80, 200, 0.0005, 0.0001,
-          0.0, 0.0, 2, mod.vec4(1.5, 8.0, 0.0, 0.0), mod.vec3(0.8, 0.6, 0.5), mod.vec3(0.7, 0.4, 0.2)
+          0.0, 0.0, 2, mod.vec4(1.5, 8.0, 0.0, 0.0), mod.vec3(0.8, 0.6, 0.5), mod.vec3(0.7, 0.4, 0.2),
+          ...defaultRcArgs(mod.vec3, mod.vec4)
         );
         expect(px.w).toBe(1.0);
         expect(px.x + px.y + px.z).toBeGreaterThan(0.05);
@@ -2300,7 +2355,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           juliaCfg.defaultInteractiveEpsilon, juliaCfg.minSettledEpsilon,
           1.0, 0.0, 2,
           mod.vec4(1.5, juliaCfg.parameters.param1, juliaCfg.parameters.param2, juliaCfg.parameters.param3),
-          mod.vec3(0.76, 0.48, 0.88), mod.vec3(0.11, 0.05, 0.13)
+          mod.vec3(0.76, 0.48, 0.88), mod.vec3(0.11, 0.05, 0.13),
+          ...defaultRcArgs(mod.vec3, mod.vec4)
         );
         expect(Number.isFinite(pxJuliaCenter.x + pxJuliaCenter.y + pxJuliaCenter.z)).toBe(true);
         expect(pxJuliaCenter.w).toBe(1.0);
@@ -2311,7 +2367,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           oBulbLow.hi, oBulbLow.lo, oBulbLow.sub,
           1 / 5000, Math.log2(5000), mod.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
           mod.vec2(0, 0), 0, 0.0, 0, 10, 22, 1.0, 64, 180, 0.0005, 0.00005,
-          0.0, 0.0, 2, mod.vec4(1.5, 2.0, 0.0, 0.0), mod.vec3(0.8, 0.6, 0.5), mod.vec3(0.7, 0.4, 0.2)
+          0.0, 0.0, 2, mod.vec4(1.5, 2.0, 0.0, 0.0), mod.vec3(0.8, 0.6, 0.5), mod.vec3(0.7, 0.4, 0.2),
+          ...defaultRcArgs(mod.vec3, mod.vec4)
         );
         expect(Number.isFinite(pxBulbLow.x + pxBulbLow.y + pxBulbLow.z)).toBe(true);
 
@@ -2321,7 +2378,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           oApolTw.hi, oApolTw.lo, oApolTw.sub,
           1 / 5000, Math.log2(5000), mod.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
           mod.vec2(0, 0), 0, 0.0, 0, 12, 48, 1.0, 80, 180, 0.00045, 0.00005,
-          1.0, 0.0, 2, mod.vec4(1.5, 1.0, 0.5, 0.0), mod.vec3(0.78, 0.7, 0.64), mod.vec3(0.98, 0.6, 0.35)
+          1.0, 0.0, 2, mod.vec4(1.5, 1.0, 0.5, 0.0), mod.vec3(0.78, 0.7, 0.64), mod.vec3(0.98, 0.6, 0.35),
+          ...defaultRcArgs(mod.vec3, mod.vec4)
         );
         expect(Number.isFinite(pxApolTw.x + pxApolTw.y + pxApolTw.z)).toBe(true);
 
@@ -2339,7 +2397,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
             juliaCfg.defaultInteractiveEpsilon, juliaCfg.minSettledEpsilon,
             1.0, hubBase[2], 2,
             mod.vec4(1.5, juliaCfg.parameters.param1, juliaCfg.parameters.param2, juliaCfg.parameters.param3),
-            mod.vec3(0.76, 0.48, 0.88), mod.vec3(0.11, 0.05, 0.13)
+            mod.vec3(0.76, 0.48, 0.88), mod.vec3(0.11, 0.05, 0.13),
+            ...defaultRcArgs(mod.vec3, mod.vec4)
           );
           expect(Number.isFinite(p.x + p.y + p.z)).toBe(true);
           hubIntLums.push(p.x + p.y + p.z);
@@ -2355,7 +2414,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           juliaCfg.defaultInteractiveEpsilon, juliaCfg.minSettledEpsilon,
           1.0, hubBase[2], 2,
           mod.vec4(1.5, juliaCfg.parameters.param1, juliaCfg.parameters.param2, juliaCfg.parameters.param3),
-          mod.vec3(0.76, 0.48, 0.88), mod.vec3(0.11, 0.05, 0.13)
+          mod.vec3(0.76, 0.48, 0.88), mod.vec3(0.11, 0.05, 0.13),
+          ...defaultRcArgs(mod.vec3, mod.vec4)
         );
         expect(Number.isFinite(pxHub92k.x + pxHub92k.y + pxHub92k.z)).toBe(true);
         expect(pxHub92k.x + pxHub92k.y + pxHub92k.z).toBeGreaterThan(0.05);
@@ -2367,7 +2427,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           oViewPeel.hi, oViewPeel.lo, oViewPeel.sub,
           1 / 2400, Math.log2(2400), mod.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
           mod.vec2(0, 0), 0, 1.0, 1, 10, 22, 0.0, 64, 180, 0.0005, 0.00005,
-          1.0, 0.0, 3, mod.vec4(1.5, 8.0, 0.0, 0.0), mod.vec3(0.8, 0.6, 0.5), mod.vec3(0.7, 0.4, 0.2)
+          1.0, 0.0, 3, mod.vec4(1.5, 8.0, 0.0, 0.0), mod.vec3(0.8, 0.6, 0.5), mod.vec3(0.7, 0.4, 0.2),
+          ...defaultRcArgs(mod.vec3, mod.vec4)
         );
         expect(Number.isFinite(pxViewPeel.x + pxViewPeel.y + pxViewPeel.z)).toBe(true);
         expect(pxViewPeel.x + pxViewPeel.y + pxViewPeel.z).toBeGreaterThan(0.02);
@@ -2387,7 +2448,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           cfg.defaultInteractiveEpsilon, cfg.defaultSettledEpsilon,
           cfg.slicer.enabled ? 1.0 : 0.0, cfg.slicer.offset, cfg.slicer.axis,
           modF32.vec4(1.5, cfg.parameters.param1, cfg.parameters.param2, cfg.parameters.param3),
-          modF32.vec3(0.8, 0.6, 0.5), modF32.vec3(0.7, 0.4, 0.2)
+          modF32.vec3(0.8, 0.6, 0.5), modF32.vec3(0.7, 0.4, 0.2),
+          ...defaultRcArgs(modF32.vec3, modF32.vec4)
         );
         expect(Number.isFinite(pxInt.x + pxInt.y + pxInt.z)).toBe(true);
       }
@@ -2454,6 +2516,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
             mboxCfg.minInteractiveSteps, mboxCfg.settledSteps,
             mboxCfg.defaultInteractiveEpsilon, mboxCfg.defaultSettledEpsilon,
             0.0, 0.0, 2, paramsDefault, baseColor, accentColor,
+            ...defaultRcArgs(vec3, vec4),
           );
           if (pxInter.x + pxInter.y + pxInter.z > 0.02) interHits++;
 
@@ -2467,6 +2530,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
               mboxCfg.minInteractiveSteps, mboxCfg.settledSteps,
               mboxCfg.defaultInteractiveEpsilon, mboxCfg.defaultSettledEpsilon,
               0.0, 0.0, 2, paramsDefault, baseColor, accentColor,
+              ...defaultRcArgs(vec3, vec4),
             );
             if (pxDf64.x + pxDf64.y + pxDf64.z > 0.02) df64SettledHits++;
           }
@@ -2485,6 +2549,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         0, vec2(0, 0), 0, 0.0, 0,
         24, 36, 1.0, 72, 600, 0.0007, 0.0001,
         0.0, 0.0, 2, paramsHigh, baseColor, accentColor,
+        ...defaultRcArgs(vec3, vec4),
       );
       expect(Number.isFinite(pxHigh.x + pxHigh.y + pxHigh.z)).toBe(true);
       expect(pxHigh.x + pxHigh.y + pxHigh.z).toBeGreaterThan(0.02);
@@ -2496,6 +2561,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         0, vec2(0, 0), 0, 0.0, 0,
         24, 36, 1.0, 72, 600, 0.0007, 0.0001,
         1.0, 0.0, 2, paramsDefault, baseColor, accentColor,
+        ...defaultRcArgs(vec3, vec4),
       );
       expect(Number.isFinite(pxSliced.x + pxSliced.y + pxSliced.z)).toBe(true);
       expect(pxSliced.x + pxSliced.y + pxSliced.z).toBeGreaterThan(0.02);
@@ -2512,6 +2578,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         sierpCfg.minInteractiveSteps, sierpCfg.settledSteps,
         sierpCfg.defaultInteractiveEpsilon, sierpCfg.defaultSettledEpsilon,
         0.0, 0.0, 2, sierpParams, baseColor, accentColor,
+        ...defaultRcArgs(vec3, vec4),
       );
       expect(Number.isFinite(pxSierp.x + pxSierp.y + pxSierp.z)).toBe(true);
       expect(pxSierp.x + pxSierp.y + pxSierp.z).toBeGreaterThan(0.02);
@@ -2528,6 +2595,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         apolCfg.minInteractiveSteps, apolCfg.settledSteps,
         apolCfg.defaultInteractiveEpsilon, apolCfg.defaultSettledEpsilon,
         1.0, 0.0, 2, apolParams, baseColor, accentColor,
+        ...defaultRcArgs(vec3, vec4),
       );
       expect(Number.isFinite(pxApol.x + pxApol.y + pxApol.z)).toBe(true);
       expect(pxApol.x + pxApol.y + pxApol.z).toBeGreaterThan(0.02);
@@ -2573,6 +2641,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
             juliaCfg.interactiveSteps, juliaCfg.settledSteps,
             juliaCfg.defaultInteractiveEpsilon, juliaCfg.defaultSettledEpsilon,
             1.0, 0.0, 2, juliaParams, baseColor, accentColor,
+            ...defaultRcArgs(vec3, vec4),
           );
           if (pxJ.x + pxJ.y + pxJ.z > 0.01) juliaFoldHits++;
         }
@@ -2589,8 +2658,236 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         juliaCfg.minInteractiveSteps, juliaCfg.settledSteps,
         juliaCfg.maxInteractiveEpsilon, juliaCfg.defaultSettledEpsilon,
         1.0, 0.0, 2, juliaParams, baseColor, accentColor,
+        ...defaultRcArgs(vec3, vec4),
       );
       expect(pxJuliaSky.x + pxJuliaSky.y + pxJuliaSky.z).toBe(0);
+    });
+
+    it('applies packed RenderConfig lighting, exposure, trapBias, variationMix, AO, fog, skyColor, and slicerInvert across f32 & df64', () => {
+      const luma = (px: { x: number; y: number; z: number }) => px.x + px.y + px.z;
+
+      // 1. Zero-length keyDir falls back cleanly to default key direction (no NaN)
+      const pxZeroDir = renderPixel({
+        type: 0,
+        zoom: 1.2,
+        params: [0, 8.0, 0, 0],
+        lightMain: [0, 0, 0, 0.65],
+        useF32: true,
+      });
+      const pxDefault = renderPixel({
+        type: 0,
+        zoom: 1.2,
+        params: [0, 8.0, 0, 0],
+        useF32: true,
+      });
+      expect(pxZeroDir.every((c: number) => Number.isFinite(c))).toBe(true);
+      expect(Math.abs(luma(pxZeroDir) - luma(pxDefault))).toBeLessThan(1e-5);
+
+      // 2. Exposure scales linear HDR radiance (higher exposure -> brighter, clamped <= 4.0)
+      const pxLowExp = renderPixel({
+        type: 0,
+        zoom: 1.2,
+        params: [0, 8.0, 0, 0],
+        colorOpts: [0.5, 0.15, 0.06, 0.0],
+        useF32: true,
+      });
+      const pxHighExp = renderPixel({
+        type: 0,
+        zoom: 1.2,
+        params: [0, 8.0, 0, 0],
+        colorOpts: [2.8, 0.15, 0.06, 0.0],
+        useF32: true,
+      });
+      expect(luma(pxHighExp)).toBeGreaterThan(luma(pxLowExp));
+      expect(Math.max(pxHighExp.x, pxHighExp.y, pxHighExp.z)).toBeLessThanOrEqual(4.0);
+
+      // 3. trapBias shifts palette mix between baseColor (0.7,0.3,0.9) and accentColor (1.0,0.8,0.4)
+      const pxNegBias = renderPixel({
+        type: 0,
+        zoom: 1.2,
+        params: [0, 8.0, 0, 0],
+        colorOpts: [1.35, 0.15, 0.0, -1.0],
+        useF32: true,
+      });
+      const pxPosBias = renderPixel({
+        type: 0,
+        zoom: 1.2,
+        params: [0, 8.0, 0, 0],
+        colorOpts: [1.35, 0.15, 0.0, 1.0],
+        useF32: true,
+      });
+      // Base is purple-blue (z > x), accent is warm gold (x > z)
+      expect(pxNegBias.z).toBeGreaterThan(pxNegBias.x);
+      expect(pxPosBias.x).toBeGreaterThan(pxPosBias.z);
+
+      // 4. AO flag & aoStrength control occlusion darkening (Mandelbulb crevice at uv=[0.48, 0.52])
+      const pxAoOn = renderPixel({
+        uv: [0.48, 0.52],
+        type: 0,
+        zoom: 1.2,
+        params: [0, 8.0, 0, 0],
+        atmosphere: [0.25, 5.5, 0.88, 1.0],
+        renderFlags: 3,
+        useF32: true,
+      });
+      const pxAoOff = renderPixel({
+        uv: [0.48, 0.52],
+        type: 0,
+        zoom: 1.2,
+        params: [0, 8.0, 0, 0],
+        atmosphere: [0.25, 5.5, 0.88, 1.0],
+        renderFlags: 2, // bit 0 cleared
+        useF32: true,
+      });
+      const pxAoZeroStrength = renderPixel({
+        uv: [0.48, 0.52],
+        type: 0,
+        zoom: 1.2,
+        params: [0, 8.0, 0, 0],
+        atmosphere: [0.25, 5.5, 0.88, 0.0],
+        renderFlags: 3,
+        useF32: true,
+      });
+      const pxAoStrong = renderPixel({
+        uv: [0.48, 0.52],
+        type: 0,
+        zoom: 1.2,
+        params: [0, 8.0, 0, 0],
+        atmosphere: [0.25, 5.5, 0.88, 2.0],
+        renderFlags: 3,
+        useF32: true,
+      });
+      expect(luma(pxAoOn)).toBeGreaterThan(0.05);
+      expect(luma(pxAoOff)).toBeGreaterThan(luma(pxAoOn));
+      expect(luma(pxAoOn)).toBeGreaterThan(luma(pxAoStrong));
+      expect(Math.min(pxAoStrong.x, pxAoStrong.y, pxAoStrong.z)).toBeGreaterThanOrEqual(0.0);
+      expect(Math.abs(luma(pxAoOff) - luma(pxAoZeroStrength))).toBeLessThan(1e-5);
+
+      // 5. skyColor applies to both normal sky misses and slicer ray-skip early returns
+      const pxSky = renderPixel({
+        uv: [0.02, 0.02],
+        type: 0,
+        zoom: 0.5,
+        params: [0, 8.0, 0, 0],
+        skyColor: [0.15, 0.25, 0.45],
+        useF32: true,
+      });
+      expect(pxSky.x).toBeCloseTo(0.15, 5);
+      expect(pxSky.y).toBeCloseTo(0.25, 5);
+      expect(pxSky.z).toBeCloseTo(0.45, 5);
+      expect(pxSky.w).toBe(1.0);
+
+      const pxPeelSkySkip = renderPixel({
+        type: 0,
+        zoom: 1.0,
+        camPos: [0, 0, -5.0],
+        slicerEnabled: 1.0,
+        slicerOffset: 100.0, // peelDepthWorld = 255 > escapeDist
+        slicerAxis: 3,
+        params: [0, 8.0, 0, 0],
+        skyColor: [0.2, 0.3, 0.4],
+        useF32: true,
+      });
+      expect(pxPeelSkySkip.x).toBeCloseTo(0.2, 5);
+      expect(pxPeelSkySkip.y).toBeCloseTo(0.3, 5);
+      expect(pxPeelSkySkip.z).toBeCloseTo(0.4, 5);
+
+      // 6. fogEnabled=false disables fog attenuation; fogColor tints distant hits when enabled
+      const pxFogOn = renderPixel({
+        uv: [0.5, 0.5],
+        type: 0,
+        zoom: 0.35,
+        params: [0, 8.0, 0, 0],
+        atmosphere: [0.9, 1.0, 0.88, 1.0],
+        fogColor: [0.0, 0.6, 0.9],
+        renderFlags: 3,
+        useF32: true,
+      });
+      const pxFogOff = renderPixel({
+        uv: [0.5, 0.5],
+        type: 0,
+        zoom: 0.35,
+        params: [0, 8.0, 0, 0],
+        atmosphere: [0.9, 1.0, 0.88, 1.0],
+        fogColor: [0.0, 0.6, 0.9],
+        renderFlags: 1, // fog disabled
+        useF32: true,
+      });
+      expect(pxFogOn.z).toBeGreaterThan(pxFogOn.x);
+      expect(Math.abs(pxFogOn.z - pxFogOff.z)).toBeGreaterThan(0.05);
+
+      // 7. slicerInvert (bit 2 = 4) flips the World Z cut-halfspace in both f32 and df64,
+      //    and flips View Peel (axis=3) to keep the foreground slab rather than cutting it away
+      // World Z slice at offset=0.0 from z=-5 looking +Z:
+      // Normal slicer cuts away z < 0 and hits back half (z >= 0) with cut face at z=0.
+      // Inverted slicer keeps z <= 0 and hits the front surface at z ~ -1.1 (earlier totalDist -> distinct shading/normal!).
+      const pxWorldSliceNorm = renderPixel({
+        type: 0,
+        zoom: 1.2,
+        slicerEnabled: 1.0,
+        slicerOffset: 0.0,
+        slicerAxis: 2,
+        params: [0, 8.0, 0, 0],
+        renderFlags: 3,
+        useF32: true,
+      });
+      const pxWorldSliceInv = renderPixel({
+        type: 0,
+        zoom: 1.2,
+        slicerEnabled: 1.0,
+        slicerOffset: 0.0,
+        slicerAxis: 2,
+        params: [0, 8.0, 0, 0],
+        renderFlags: 7, // 3 | 4
+        useF32: true,
+      });
+      expect(luma(pxWorldSliceInv)).toBeGreaterThan(0.05);
+      expect(Math.abs(luma(pxWorldSliceInv) - luma(pxWorldSliceNorm))).toBeGreaterThan(0.05);
+
+      // Deep df64 World Z-slice inverted at 1e6x
+      const zoomDeep = 1e6;
+      const pxDf64Inv = renderPixel({
+        type: 0,
+        zoom: zoomDeep,
+        camPos: [0.1, 0.1, -0.9854886466366202 - 5.0 / zoomDeep],
+        precisionMode: 1,
+        slicerEnabled: 1.0,
+        slicerOffset: -0.9854886466366202,
+        slicerAxis: 2,
+        params: [0, 8.0, 0, 0],
+        iters: [8, 12],
+        renderFlags: 7,
+        useF32: true,
+      });
+      expect(Number.isFinite(luma(pxDf64Inv))).toBe(true);
+      expect(luma(pxDf64Inv)).toBeGreaterThan(0.02);
+
+      // Inverted View Peel (axis=3, offset=1.0 -> peelDepthWorld=7.5): keeps foreground Mandelbulb (< 7.5 from cam)
+      // while normal View Peel at offset=1.0 (peelDepthWorld=7.5 from z=-5 -> past back of Mandelbulb) sees only sky!
+      const pxPeelFarNorm = renderPixel({
+        type: 0,
+        zoom: 1.0,
+        camPos: [0, 0, -5.0],
+        slicerEnabled: 1.0,
+        slicerOffset: 1.0,
+        slicerAxis: 3,
+        params: [0, 8.0, 0, 0],
+        renderFlags: 3,
+        useF32: true,
+      });
+      const pxPeelFarInv = renderPixel({
+        type: 0,
+        zoom: 1.0,
+        camPos: [0, 0, -5.0],
+        slicerEnabled: 1.0,
+        slicerOffset: 1.0,
+        slicerAxis: 3,
+        params: [0, 8.0, 0, 0],
+        renderFlags: 7,
+        useF32: true,
+      });
+      expect(luma(pxPeelFarNorm)).toBe(0);
+      expect(luma(pxPeelFarInv)).toBeGreaterThan(0.05);
     });
   });
 });

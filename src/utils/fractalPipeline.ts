@@ -7,15 +7,22 @@ import * as THREE from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { uniform, uv, int, float, vec4, select, equal, mix, max } from 'three/tsl';
 import type { renderFractalDf64 } from '../shaders/fractalEngine';
+import {
+  clampRenderConfig,
+  DEFAULT_RENDER_CONFIG,
+  diffRenderConfig,
+  renderConfigEquals,
+  type RenderConfig,
+} from '../renderConfig/types';
 
 /**
- * Shared Three.js TSL uniform bindings, 28-uniform marshaling, `accumSig` builder,
+ * Shared Three.js TSL uniform bindings, 35-uniform marshaling, `accumSig` builder,
  * node materials, ping-pong render-target options, and Halton sub-pixel sampling
  * helpers shared by live rendering (`FractalRenderSession`) and offscreen wallpaper
  * capture (`screenshot.ts`).
  */
 
-/** Full 28-uniform contract consumed by `renderFractal*` WGSL entrypoints. */
+/** Full 35-uniform contract consumed by `renderFractal*` WGSL entrypoints. */
 export interface FractalUniformMap {
   uniformResolution: any;
   uniformType: any;
@@ -44,6 +51,13 @@ export interface FractalUniformMap {
   uniformParameters: any;
   uniformBaseColor: any;
   uniformAccentColor: any;
+  uniformLightMain: any;
+  uniformLightFill: any;
+  uniformColorOpts: any;
+  uniformAtmosphere: any;
+  uniformFogColor: any;
+  uniformSkyColor: any;
+  uniformRenderFlags: any;
 }
 
 const tempRotationMat4 = new THREE.Matrix4();
@@ -94,6 +108,7 @@ export interface FractalUniformWriteInput {
   param3: number;
   baseColor?: string;
   accentColor?: string;
+  renderConfig?: RenderConfig;
   width?: number;
   height?: number;
   interacting?: number;
@@ -128,15 +143,26 @@ export interface AccumSignatureInput {
   param3: number;
   baseColor?: string;
   accentColor?: string;
+  renderConfig?: RenderConfig;
   physW: number;
   physH: number;
 }
 
+function encodeRenderFlags(cfg: RenderConfig): number {
+  return (
+    (cfg.flags.aoEnabled ? 1 : 0) |
+    (cfg.flags.fogEnabled ? 2 : 0) |
+    (cfg.flags.slicerInvert ? 4 : 0)
+  );
+}
+
 /**
- * Allocates the complete 28-uniform TSL map matching `fractalEngine.ts`'s WGSL
- * parameter contract, including 3-limb `float64` eye origin and `uniformZeroGuard = 0.0`.
+ * Allocates the complete 35-uniform TSL map matching `fractalEngine.ts`'s WGSL
+ * parameter contract, including 3-limb `float64` eye origin, `uniformZeroGuard = 0.0`,
+ * and packed `RenderConfig` appearance uniforms.
  */
 export function createFractalUniforms(init: FractalUniformInit): FractalUniformMap {
+  const cfg = init.renderConfig ? clampRenderConfig(init.renderConfig) : DEFAULT_RENDER_CONFIG;
   return {
     uniformResolution: uniform(new THREE.Vector2(init.width, init.height)),
     uniformType: intUniform(Math.floor(init.fractalType)),
@@ -171,11 +197,46 @@ export function createFractalUniforms(init: FractalUniformInit): FractalUniformM
     ),
     uniformBaseColor: uniform(new THREE.Color(init.baseColor || '#ffffff')),
     uniformAccentColor: uniform(new THREE.Color(init.accentColor || '#ffffff')),
+    uniformLightMain: uniform(
+      new THREE.Vector4(
+        cfg.lighting.keyDir[0],
+        cfg.lighting.keyDir[1],
+        cfg.lighting.keyDir[2],
+        cfg.lighting.keyIntensity,
+      ),
+    ),
+    uniformLightFill: uniform(
+      new THREE.Vector4(
+        cfg.lighting.fillIntensity,
+        cfg.lighting.ambient,
+        cfg.lighting.specPower,
+        cfg.lighting.specStrength,
+      ),
+    ),
+    uniformColorOpts: uniform(
+      new THREE.Vector4(
+        cfg.material.exposure,
+        cfg.lighting.rimStrength,
+        cfg.material.variationMix,
+        cfg.material.trapBias,
+      ),
+    ),
+    uniformAtmosphere: uniform(
+      new THREE.Vector4(
+        cfg.atmosphere.fogDensity,
+        cfg.atmosphere.fogStart,
+        cfg.atmosphere.fogScaleExp,
+        cfg.atmosphere.aoStrength,
+      ),
+    ),
+    uniformFogColor: uniform(new THREE.Color(cfg.atmosphere.fogColor || '#000000')),
+    uniformSkyColor: uniform(new THREE.Color(cfg.atmosphere.skyColor || '#000000')),
+    uniformRenderFlags: intUniform(encodeRenderFlags(cfg)),
   };
 }
 
 /**
- * Writes all per-frame/per-capture values into the shared 28-uniform TSL map
+ * Writes all per-frame/per-capture values into the shared 35-uniform TSL map
  * with zero allocations, ensuring live rendering and wallpaper capture stay bit-identical.
  */
 export function writeFractalUniforms(
@@ -226,6 +287,32 @@ export function writeFractalUniforms(
   );
   uniforms.uniformBaseColor.value.set(input.baseColor || '#ffffff');
   uniforms.uniformAccentColor.value.set(input.accentColor || '#ffffff');
+
+  const cfg = input.renderConfig ?? DEFAULT_RENDER_CONFIG;
+  const l = cfg.lighting;
+  const m = cfg.material;
+  const a = cfg.atmosphere;
+  const defDir = DEFAULT_RENDER_CONFIG.lighting.keyDir;
+  let kx = l.keyDir[0];
+  let ky = l.keyDir[1];
+  let kz = l.keyDir[2];
+  const kLen = Math.hypot(kx, ky, kz);
+  if (!Number.isFinite(kLen) || kLen <= 1e-8) {
+    kx = defDir[0];
+    ky = defDir[1];
+    kz = defDir[2];
+  } else if (Math.abs(kLen - 1.0) > 1e-6) {
+    kx /= kLen;
+    ky /= kLen;
+    kz /= kLen;
+  }
+  uniforms.uniformLightMain.value.set(kx, ky, kz, l.keyIntensity);
+  uniforms.uniformLightFill.value.set(l.fillIntensity, l.ambient, l.specPower, l.specStrength);
+  uniforms.uniformColorOpts.value.set(m.exposure, l.rimStrength, m.variationMix, m.trapBias);
+  uniforms.uniformAtmosphere.value.set(a.fogDensity, a.fogStart, a.fogScaleExp, a.aoStrength);
+  uniforms.uniformFogColor.value.set(a.fogColor || '#000000');
+  uniforms.uniformSkyColor.value.set(a.skyColor || '#000000');
+  uniforms.uniformRenderFlags.value = encodeRenderFlags(cfg);
 }
 
 /**
@@ -233,7 +320,7 @@ export function writeFractalUniforms(
  * any change invalidates the ping-pong history buffer and resets Sample 0.
  */
 export function buildAccumSignature(input: AccumSignatureInput): string {
-  return [
+  const parts = [
     Math.floor(input.fractalType),
     input.position[0],
     input.position[1],
@@ -258,7 +345,11 @@ export function buildAccumSignature(input: AccumSignatureInput): string {
     input.accentColor || '#ffffff',
     input.physW,
     input.physH,
-  ].join('|');
+  ];
+  if (input.renderConfig && !renderConfigEquals(input.renderConfig, DEFAULT_RENDER_CONFIG)) {
+    parts.push(JSON.stringify(diffRenderConfig(input.renderConfig)));
+  }
+  return parts.join('|');
 }
 
 /**
@@ -295,7 +386,7 @@ export function createAccumRtOptions(useFloat32: boolean) {
   };
 }
 
-/** Binds all 28 shared TSL uniforms onto a `wgslFn` raymarching entrypoint. */
+/** Binds all 35 shared TSL uniforms onto a `wgslFn` raymarching entrypoint. */
 export function buildFractalColorNode(
   shaderFn: typeof renderFractalDf64,
   u: FractalUniformMap,
@@ -329,6 +420,13 @@ export function buildFractalColorNode(
     uniformParameters: u.uniformParameters,
     uniformBaseColor: u.uniformBaseColor,
     uniformAccentColor: u.uniformAccentColor,
+    uniformLightMain: u.uniformLightMain,
+    uniformLightFill: u.uniformLightFill,
+    uniformColorOpts: u.uniformColorOpts,
+    uniformAtmosphere: u.uniformAtmosphere,
+    uniformFogColor: u.uniformFogColor,
+    uniformSkyColor: u.uniformSkyColor,
+    uniformRenderFlags: int(u.uniformRenderFlags),
   });
 }
 

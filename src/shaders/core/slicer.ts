@@ -30,36 +30,40 @@ export function buildSlicerRaySkipBlock(regime: ShaderRegime): string {
   const slicerOriginBlock = buildSlicerOriginBlock(regime);
   return `if (uniformSlicerEnabled > 0.5) {
       if (uniformSlicerAxis == 3) {
-        sliceNormalVec = -camForward;
-        let dirFwd = dot(rayDirection, camForward);
-        if (dirFwd > 1e-6) {
-          let tPlane = peelDepthWorld / dirFwd;
-          if (tPlane > escapeDist) {
-            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-          }
-          let safeGap = max(0.0005, (2.0 * effectiveEpsilon * tPlane) / max(0.05, dirFwd));
-          let safeT = tPlane - safeGap;
-          if (safeT > totalDist) {
-            totalDist = safeT;
-            prevDist = safeT;
-            lastValidDist = safeT;
+        sliceNormalVec = -camForward * slicerSign;
+        if (!slicerInv) {
+          let dirFwd = dot(rayDirection, camForward);
+          if (dirFwd > 1e-6) {
+            let tPlane = peelDepthWorld / dirFwd;
+            if (tPlane > escapeDist) {
+              return vec4<f32>(uniformSkyColor, 1.0);
+            }
+            let safeGap = max(0.0005, (2.0 * effectiveEpsilon * tPlane) / max(0.05, dirFwd));
+            let safeT = tPlane - safeGap;
+            if (safeT > totalDist) {
+              totalDist = safeT;
+              prevDist = safeT;
+              lastValidDist = safeT;
+            }
           }
         }
       } else {
         ${slicerOriginBlock}
-        sliceOrigAxisFrac = origAxisFrac;
-        sliceDirAxis = dirAxis;
-        sliceNormalVec = -sMask;
-        let startPlaneFrac = origAxisFrac + dirAxis * (totalDist * uniformWorldScale);
+        let signedOrigAxisFrac = origAxisFrac * slicerSign;
+        let signedDirAxis = dirAxis * slicerSign;
+        sliceOrigAxisFrac = signedOrigAxisFrac;
+        sliceDirAxis = signedDirAxis;
+        sliceNormalVec = -sMask * slicerSign;
+        let startPlaneFrac = signedOrigAxisFrac + signedDirAxis * (totalDist * uniformWorldScale);
         if (startPlaneFrac < 0.0) {
-          if (dirAxis <= 1e-12) {
-            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+          if (signedDirAxis <= 1e-12) {
+            return vec4<f32>(uniformSkyColor, 1.0);
           }
-          let tPlane = (-origAxisFrac * zoomScale) / dirAxis;
+          let tPlane = (-signedOrigAxisFrac * zoomScale) / signedDirAxis;
           if (tPlane > escapeDist) {
-            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+            return vec4<f32>(uniformSkyColor, 1.0);
           }
-          let safeGap = max(0.0005, (2.0 * effectiveEpsilon * tPlane) / max(0.05, dirAxis));
+          let safeGap = max(0.0005, (2.0 * effectiveEpsilon * tPlane) / max(0.05, signedDirAxis));
           let safeT = tPlane - safeGap;
           if (safeT > totalDist) {
             totalDist = safeT;
@@ -78,7 +82,7 @@ export function buildSlicerRaySkipBlock(regime: ShaderRegime): string {
 export const WGSL_SLICER_HIT_PLANE_CHECK = `if (uniformSlicerEnabled > 0.5) {
             let hitPlaneWorld = select(
               (sliceOrigAxisFrac + sliceDirAxis * (totalDist * uniformWorldScale)) * zoomScale,
-              dot(hitDeltaFrac, camForward) * zoomScale - peelDepthWorld,
+              (dot(hitDeltaFrac, camForward) * zoomScale - peelDepthWorld) * slicerSign,
               isViewPeel
             );
             if (abs(hitPlaneWorld) <= max(hitThreshold * 4.0, normalEpsWorld * 0.75)) {
@@ -94,7 +98,7 @@ export function buildSlicerEvalBlock(fractalDataFnName: string): string {
   return `var data = vec2<f32>(10.0, 0.0);
       var peelWorld: f32 = 0.0;
       if (isViewPeel) {
-        peelWorld = dot(evalDelta, camForward) * zoomScale - peelDepthWorld;
+        peelWorld = (dot(evalDelta, camForward) * zoomScale - peelDepthWorld) * slicerSign;
       }
       if (isViewPeel && phase == 0 && -peelWorld > threshold * 2.0) {
         data = vec2<f32>(-peelWorld, 0.0);
@@ -109,7 +113,7 @@ export function buildSlicerEvalBlock(fractalDataFnName: string): string {
           iterFloat,
           evalCone,
           effectiveSettle,
-          select(select(uniformSlicerEnabled, 0.0, uniformSlicerAxis == 3), 0.0, phase == 6),
+          select(select(uniformSlicerEnabled, 0.0, uniformSlicerAxis == 3), 0.0, phase == 6) * slicerSign,
           uniformSlicerOffset,
           uniformSlicerAxis,
           uniformLog2Zoom,
@@ -123,20 +127,22 @@ export function buildSlicerEvalBlock(fractalDataFnName: string): string {
 }
 
 /** World-axis CSG post-DE clipping snippet for `getFractalDataF32`. */
-export const WGSL_SLICER_CSG_F32 = `if (slicerEnabled > 0.5) {
+export const WGSL_SLICER_CSG_F32 = `if (abs(slicerEnabled) > 0.5) {
+      let sSign = select(-1.0, 1.0, slicerEnabled > 0.0);
       var axisCoord = pt.z;
       if (slicerAxis == 0) { axisCoord = pt.x; }
       else if (slicerAxis == 1) { axisCoord = pt.y; }
-      let planeWorld = (axisCoord - slicerOffset) * exp2(log2Zoom);
+      let planeWorld = (axisCoord - slicerOffset) * exp2(log2Zoom) * sSign;
       data.x = max(data.x, -planeWorld);
     }`;
 
 /** World-axis CSG post-DE clipping snippet for `getFractalDataDf64`. */
-export const WGSL_SLICER_CSG_DF64 = `if (slicerEnabled > 0.5) {
+export const WGSL_SLICER_CSG_DF64 = `if (abs(slicerEnabled) > 0.5) {
+      let sSign = select(-1.0, 1.0, slicerEnabled > 0.0);
       var axisCoord = vec2<f32>(ptDf.hi.z, ptDf.lo.z);
       if (slicerAxis == 0) { axisCoord = vec2<f32>(ptDf.hi.x, ptDf.lo.x); }
       else if (slicerAxis == 1) { axisCoord = vec2<f32>(ptDf.hi.y, ptDf.lo.y); }
       let planeFrac = dfSubF32(axisCoord, slicerOffset, zeroMask);
-      let planeWorld = (planeFrac.x + planeFrac.y) * exp2(log2Zoom);
+      let planeWorld = (planeFrac.x + planeFrac.y) * exp2(log2Zoom) * sSign;
       data.x = max(data.x, -planeWorld);
     }`;

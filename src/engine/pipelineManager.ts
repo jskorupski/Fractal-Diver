@@ -32,7 +32,7 @@ import {
 } from './threeWebGpuInterop';
 
 /**
- * Owns the 28-uniform TSL map, `f32`/`df64`/`fma`/`blit` node materials,
+ * Owns the 35-uniform TSL map, `f32`/`df64`/`fma`/`blit` node materials,
  * initial `compileAsync` warmup, lazy hardware-`FMA` swap, and deferred background
  * alternate-precision pipeline compilation with synchronous renderer state restore.
  */

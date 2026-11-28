@@ -11,6 +11,7 @@ import {
   createAccumRtOptions,
   writeFractalUniforms,
 } from '../utils/fractalPipeline';
+import type { RenderConfig } from '../renderConfig/types';
 import {
   canProbeHardwareFma,
   detectGpuTier,
@@ -77,6 +78,7 @@ export interface FractalRenderSessionProps {
   cameraJumpId?: number;
   wallSlideId?: number;
   focalLength?: number;
+  renderConfig?: RenderConfig;
 }
 
 export interface FractalRenderSessionCallbacks {
@@ -186,6 +188,7 @@ export class FractalRenderSession {
       param3: initialProps.parameters.param3,
       baseColor: initialProps.parameters.baseColor,
       accentColor: initialProps.parameters.accentColor,
+      renderConfig: initialProps.renderConfig,
     });
   }
 
@@ -470,6 +473,7 @@ export class FractalRenderSession {
       param3: p.parameters.param3,
       baseColor: p.parameters.baseColor,
       accentColor: p.parameters.accentColor,
+      renderConfig: p.renderConfig,
     });
 
     const precisionChanged = effectivePrecisionMode !== this.lastEffectivePrecisionMode;
@@ -640,6 +644,7 @@ export class FractalRenderSession {
       param3: p.parameters.param3,
       baseColor: p.parameters.baseColor,
       accentColor: p.parameters.accentColor,
+      renderConfig: p.renderConfig,
       physW,
       physH,
     });

@@ -259,7 +259,7 @@ export function buildGetFractalDataDf64(modules: readonly FractalShaderModule[])
     .map(
       (m, idx) => `${branchKeyword(idx)} (fractalType == ${m.id}) {
       data = ${m.df64DispatchCallWgsl};
-      if (slicerEnabled <= 0.5) {
+      if (abs(slicerEnabled) <= 0.5) {
         return data;
       }
     }`,

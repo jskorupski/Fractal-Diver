@@ -472,4 +472,68 @@ describe('takeWallpaperScreenshot', () => {
       renderHeight: 2160,
     });
   });
+
+  it('forwards custom renderConfig packed uniforms into offscreen wallpaper capture', async () => {
+    const { uniform } = await import('three/tsl');
+    const { DEFAULT_RENDER_CONFIG } = await import('../renderConfig/types');
+    (uniform as any).mockClear();
+
+    await takeWallpaperScreenshot({
+      fractalType: 0,
+      cameraPosition: [0, 0, -2.5],
+      focusDist: 2.5,
+      rotation: new THREE.Quaternion(),
+      parameters: {
+        qualityOffset: 0,
+        param1: 8,
+        param2: 0,
+        param3: 0,
+        baseColor: '#ffffff',
+        accentColor: '#ffaa00',
+      },
+      slicerEnabled: true,
+      slicerOffset: 0.1,
+      slicerAxis: 2,
+      adaptiveSettledIterations: 20,
+      settledSteps: 100,
+      interactiveSteps: 50,
+      interactiveEpsilon: 0.001,
+      settledEpsilon: 0.0001,
+      renderConfig: {
+        ...DEFAULT_RENDER_CONFIG,
+        lighting: { ...DEFAULT_RENDER_CONFIG.lighting, keyIntensity: 1.5, rimStrength: 0.45 },
+        material: { ...DEFAULT_RENDER_CONFIG.material, exposure: 2.1, trapBias: 0.3 },
+        atmosphere: {
+          ...DEFAULT_RENDER_CONFIG.atmosphere,
+          fogDensity: 0.8,
+          fogColor: '#123456',
+          skyColor: '#654321',
+        },
+        flags: { aoEnabled: true, fogEnabled: false, slicerInvert: true },
+      },
+    });
+
+    const allUniforms = (uniform as any).mock.results.map((r: any) => r.value);
+    const vec4Uniforms = allUniforms.filter((u: any) => u?.value?.isVector4);
+    const lightMain = vec4Uniforms[vec4Uniforms.length - 4].value;
+    const colorOpts = vec4Uniforms[vec4Uniforms.length - 2].value;
+    const atmosphere = vec4Uniforms[vec4Uniforms.length - 1].value;
+    expect(lightMain.w).toBe(1.5);
+    expect(colorOpts.x).toBe(2.1);
+    expect(colorOpts.y).toBe(0.45);
+    expect(colorOpts.w).toBe(0.3);
+    expect(atmosphere.x).toBe(0.8);
+
+    const colorUniforms = allUniforms.filter((u: any) => u?.value?.isColor);
+    const fogColor = colorUniforms[colorUniforms.length - 2].value;
+    const skyColor = colorUniforms[colorUniforms.length - 1].value;
+    const expFog = new THREE.Color('#123456');
+    const expSky = new THREE.Color('#654321');
+    expect(fogColor.r).toBeCloseTo(expFog.r, 5);
+    expect(skyColor.b).toBeCloseTo(expSky.b, 5);
+
+    const intUniforms = allUniforms.filter((u: any) => u?._type === 'int');
+    // aoEnabled (1) | slicerInvert (4) = 5
+    expect(intUniforms[intUniforms.length - 1].value).toBe(5);
+  });
 });

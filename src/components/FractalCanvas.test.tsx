@@ -2678,4 +2678,159 @@ describe('FractalCanvas Component', () => {
     expect(onSplitKernel).toHaveBeenCalledWith('split');
     splitView.unmount();
   });
+
+  it('packs RenderConfig into TSL uniforms and invalidates settled accumulation when renderConfig changes', async () => {
+    const { WebGPURenderer } = await import('three/webgpu');
+    const { uniform } = await import('three/tsl');
+    const { DEFAULT_RENDER_CONFIG } = await import('../renderConfig/types');
+
+    const rendererMock = createMockRenderer();
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      return rendererMock;
+    });
+
+    const rafCallbacks: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.push({ id, cb });
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      const idx = rafCallbacks.findIndex((item) => item.id === id);
+      if (idx !== -1) rafCallbacks.splice(idx, 1);
+    });
+
+    try {
+      (uniform as any).mockClear();
+      const customConfig = {
+        ...DEFAULT_RENDER_CONFIG,
+        lighting: {
+          ...DEFAULT_RENDER_CONFIG.lighting,
+          keyDir: [0, 1, 0] as const,
+          keyIntensity: 1.25,
+          fillIntensity: 0.4,
+          ambient: 0.2,
+          specPower: 64,
+          specStrength: 0.5,
+          rimStrength: 0.3,
+        },
+        material: {
+          ...DEFAULT_RENDER_CONFIG.material,
+          exposure: 2.0,
+          trapBias: -0.25,
+          variationMix: 0.2,
+        },
+        atmosphere: {
+          ...DEFAULT_RENDER_CONFIG.atmosphere,
+          fogDensity: 0.6,
+          fogStart: 3.0,
+          fogScaleExp: 0.5,
+          aoStrength: 1.5,
+          fogColor: '#112233',
+          skyColor: '#445566',
+        },
+        flags: {
+          aoEnabled: false,
+          fogEnabled: true,
+          slicerInvert: true,
+        },
+      };
+
+      const onFrameTime = vi.fn();
+      const { rerender, unmount } = render(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          settledTileCount={1}
+          targetSettledSamples={2}
+          renderConfig={customConfig}
+          onFrameTime={onFrameTime}
+        />,
+      );
+
+      await act(async () => {
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+      });
+
+      const allUniforms = (uniform as any).mock.results.map((r: any) => r.value);
+      const vec4Uniforms = allUniforms.filter((u: any) => u?.value?.isVector4);
+      // Order: uniformParameters, uniformLightMain, uniformLightFill, uniformColorOpts, uniformAtmosphere
+      const lightMain = vec4Uniforms[vec4Uniforms.length - 4].value;
+      const lightFill = vec4Uniforms[vec4Uniforms.length - 3].value;
+      const colorOpts = vec4Uniforms[vec4Uniforms.length - 2].value;
+      const atmosphere = vec4Uniforms[vec4Uniforms.length - 1].value;
+      expect(lightMain.toArray()).toEqual([0, 1, 0, 1.25]);
+      expect(lightFill.toArray()).toEqual([0.4, 0.2, 64, 0.5]);
+      expect(colorOpts.toArray()).toEqual([2.0, 0.3, 0.2, -0.25]);
+      expect(atmosphere.toArray()).toEqual([0.6, 3.0, 0.5, 1.5]);
+
+      const colorUniforms = allUniforms.filter((u: any) => u?.value?.isColor);
+      // Order: uniformBaseColor, uniformAccentColor, uniformFogColor, uniformSkyColor
+      const fogColor = colorUniforms[colorUniforms.length - 2].value;
+      const skyColor = colorUniforms[colorUniforms.length - 1].value;
+      const expectedFog = new THREE.Color('#112233');
+      const expectedSky = new THREE.Color('#445566');
+      expect(fogColor.r).toBeCloseTo(expectedFog.r, 5);
+      expect(fogColor.g).toBeCloseTo(expectedFog.g, 5);
+      expect(fogColor.b).toBeCloseTo(expectedFog.b, 5);
+      expect(skyColor.r).toBeCloseTo(expectedSky.r, 5);
+      expect(skyColor.g).toBeCloseTo(expectedSky.g, 5);
+      expect(skyColor.b).toBeCloseTo(expectedSky.b, 5);
+
+      const intUniforms = allUniforms.filter((u: any) => u?._type === 'int');
+      const flagsUniform = intUniforms[intUniforms.length - 1];
+      // aoEnabled=false (0) | fogEnabled=true (2) | slicerInvert=true (4) => 6
+      expect(flagsUniform.value).toBe(6);
+
+      const runNextRaf = (ts: number) => {
+        const next = rafCallbacks.shift();
+        expect(next).toBeDefined();
+        act(() => {
+          next!.cb(ts);
+        });
+      };
+
+      runNextRaf(100); // cold interactive paint
+      runNextRaf(120); // settled sample 0
+      expect(onFrameTime).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({ mode: 'settled-slice', sampleIndex: 0 }),
+      );
+
+      // Mutate renderConfig -> must wake RAF, update packed uniforms, and reset accumRT to sampleIndex 0
+      const updatedConfig = {
+        ...customConfig,
+        material: { ...customConfig.material, exposure: 0.75 },
+        flags: { aoEnabled: true, fogEnabled: false, slicerInvert: false },
+      };
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          settledTileCount={1}
+          targetSettledSamples={2}
+          renderConfig={updatedConfig}
+          onFrameTime={onFrameTime}
+        />,
+      );
+      expect(rafCallbacks.length).toBeGreaterThan(0);
+      runNextRaf(140);
+      expect(colorOpts.x).toBe(0.75);
+      expect(flagsUniform.value).toBe(1);
+      expect(onFrameTime).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({ mode: 'settled-slice', sampleIndex: 0 }),
+      );
+
+      unmount();
+    } finally {
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+    }
+  });
 });

@@ -13,13 +13,13 @@ import { assembleDf64Shader, assembleDualShader, assembleF32Shader } from './ass
 export const renderFractal = /*#__PURE__*/ (() => wgslFn(assembleDualShader()))();
 
 /**
- * Slim pure-f32 variant of `renderFractal` with identical 28-parameter signature and zero
+ * Slim pure-f32 variant of `renderFractal` with identical 35-parameter signature and zero
  * `df64`/`72-bit tf` register pressure for `precisionMode == 0` and `forceInteractiveF32`.
  */
 export const renderFractalF32 = /*#__PURE__*/ wgslFn(assembleF32Shader());
 
 /**
- * Slim pure-df64/tf variant of `renderFractal` with identical 28-parameter signature and zero
+ * Slim pure-df64/tf variant of `renderFractal` with identical 35-parameter signature and zero
  * dead `f32` kernels for deep-zoom `precisionMode == 1` (portable bitwise-split `dfTwoProd`/`dfTwoSqr`).
  */
 export const renderFractalDf64 = /*#__PURE__*/ wgslFn(assembleDf64Shader(false));
