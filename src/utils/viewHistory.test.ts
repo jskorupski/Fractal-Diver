@@ -466,4 +466,35 @@ describe('viewHistory (V2 schema)', () => {
     expect(decoded.view.slicer.axis).toBe(0);
     expect(decoded.view.slicer.offset).toBe(2);
   });
+
+  it('sanitizes XSS/CSS color payloads, prototype-pollution keys, out-of-bounds RenderConfig values, and oversized hashes in decodeViewHash', () => {
+    const cfg = FRACTAL_CONFIGS['0'];
+    const maliciousRaw =
+      '{"v":2,"f":"mandelbulb","p":[0,0,-4],"d":4,"q":[0,0,0,1],' +
+      '"__proto__":{"polluted":"yes"},' +
+      '"r":{"baseColor":"<script>alert(1)</script>","accentColor":"#fff;background:url(https://evil.test)",' +
+      '"lighting":{"keyIntensity":999,"ambient":"bad"},"material":{"exposure":null,"paletteMode":99},' +
+      '"atmosphere":{"fogDensity":-5,"fogColor":"red;position:fixed","skyColor":"javascript:alert(1)"},' +
+      '"flags":{"aoEnabled":"false","fogEnabled":true},"__proto__":{"pwned":1}}}';
+
+    const decoded = decodeViewHash(makeHash(maliciousRaw));
+    expect(decoded).not.toBeNull();
+    expect(decoded!.view.parameters.baseColor).toBe(cfg.parameters.baseColor);
+    expect(decoded!.view.parameters.accentColor).toBe(cfg.parameters.accentColor);
+    const rc = decoded!.view.renderConfig!;
+    expect(rc).toBeDefined();
+    expect(rc.atmosphere.fogColor).toBe(DEFAULT_RENDER_CONFIG.atmosphere.fogColor);
+    expect(rc.atmosphere.skyColor).toBe(DEFAULT_RENDER_CONFIG.atmosphere.skyColor);
+    expect(rc.lighting.keyIntensity).toBe(4);
+    expect(rc.lighting.ambient).toBe(DEFAULT_RENDER_CONFIG.lighting.ambient);
+    expect(rc.material.exposure).toBe(DEFAULT_RENDER_CONFIG.material.exposure);
+    expect(rc.material.paletteMode).toBe(4);
+    expect(rc.atmosphere.fogDensity).toBe(0);
+    expect(rc.flags.aoEnabled).toBe(DEFAULT_RENDER_CONFIG.flags.aoEnabled);
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+    expect(({} as { pwned?: unknown }).pwned).toBeUndefined();
+
+    // Oversized #v= hashes (> 2048 chars) are dropped cleanly
+    expect(decodeViewHash(`#v=${'A'.repeat(2050)}`)).toBeNull();
+  });
 });

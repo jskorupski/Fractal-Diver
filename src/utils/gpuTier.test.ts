@@ -31,6 +31,7 @@ describe('gpuTier detection', () => {
     expect(tier.defaultSettledSamples).toBe(16);
     expect(tier.maxTileCount).toBe(16);
     expect(tier.dprBudget.settledPixelBudget).toBe(2_500_000);
+    expect(tier.dprBudget.minLargeViewportInteractiveDpr).toBe(0.5);
   });
 
   it('uses adapter limits/features when device limits are default, protects 6-core Macs on mobile-high, and gates useFloat32Accum on device hasFeature', () => {

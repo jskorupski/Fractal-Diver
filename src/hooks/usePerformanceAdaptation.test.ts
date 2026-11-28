@@ -612,7 +612,7 @@ describe('usePerformanceAdaptation Hook', () => {
 
   it('prevents Julia Set settled carryover lock after deep degradation, keeps settled fidelity path-independent across all 6 fractals, and clamps lag floors to config bounds', () => {
     const juliaCfg = FRACTAL_CONFIGS['2'];
-    expect(juliaCfg.minInteractiveIterations).toBe(88);
+    expect(juliaCfg.minInteractiveIterations).toBe(64);
     expect(juliaCfg.defaultInteractiveIterations).toBe(104);
     expect(juliaCfg.minSettledIterations).toBe(104);
     expect(juliaCfg.defaultSettledIterations).toBe(120);
@@ -638,16 +638,16 @@ describe('usePerformanceAdaptation Hook', () => {
       { initialProps: { isInteracting: true, maxTileCount: 16 } }
     );
 
-    // Exhaust all 4 interactive tiers on Julia down to minInteractiveIterations (88), minInteractiveSteps (72), maxInteractiveEpsilon (0.00045)
+    // Exhaust all 4 interactive tiers on Julia down to minInteractiveIterations (64), minInteractiveSteps (56), maxInteractiveEpsilon (0.0006)
     for (let i = 0; i < 45; i++) {
       now += 100;
       act(() => {
         result.current.onFrameTime(0.25, now, { mode: 'interactive' });
       });
     }
-    expect(result.current.interactiveIterations).toBe(88);
-    expect(result.current.interactiveSteps).toBe(72);
-    expect(result.current.interactiveEpsilon).toBeCloseTo(0.00045, 9);
+    expect(result.current.interactiveIterations).toBe(64);
+    expect(result.current.interactiveSteps).toBe(56);
+    expect(result.current.interactiveEpsilon).toBeCloseTo(0.0006, 9);
 
     // Release into settled-slice mode: settled fidelity stays tier-deterministic (144 iters, 0.00005 eps) while pre-seeding K=4
     rerender({ isInteracting: false, maxTileCount: 16 });
@@ -704,7 +704,7 @@ describe('usePerformanceAdaptation Hook', () => {
     }
 
     // Moderate 120ms early Sample 0 slices (< 160ms severeSliceFloorSec) on minSettledScale=1.0 must NOT degrade settled fidelity,
-    // and emergency 250ms degradation floors at config.minSettledIterations (104), never state.interactiveIterations (88)
+    // and emergency 250ms degradation floors at config.minSettledIterations (104), never state.interactiveIterations (64)
     const minScaleHook = renderHook(
       ({ interacting }) =>
         usePerformanceAdaptation(2, interacting, {
@@ -725,7 +725,7 @@ describe('usePerformanceAdaptation Hook', () => {
         minScaleHook.result.current.onFrameTime(0.25, now, { mode: 'interactive' });
       });
     }
-    expect(minScaleHook.result.current.interactiveIterations).toBe(88);
+    expect(minScaleHook.result.current.interactiveIterations).toBe(64);
     minScaleHook.rerender({ interacting: false });
     for (let i = 0; i < 2; i++) {
       now += 120;

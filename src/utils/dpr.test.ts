@@ -10,6 +10,7 @@ import {
   calculateTargetDpr,
   getDeepZoomDprBudget,
 } from './dpr';
+import { getGpuTierConfig } from './gpuTier';
 
 describe('dpr helpers', () => {
   it('exposes calibrated pixel-budget and DPR constants', () => {
@@ -96,12 +97,11 @@ describe('dpr helpers', () => {
       expect(calculateTargetDpr(390, 844, 2.0, false, 0.4, mobileLowBudget)).toBe(0.5);
       expect(calculateTargetDpr(412, 915, 3.5, true, 1.0, mobileLowBudget)).toBe(1.75);
 
-      const desktopHighBudget = {
-        interactivePixelBudget: 1_400_000,
-        settledPixelBudget: 2_500_000,
-        maxInteractiveDpr: 1.5,
-        maxSettledDpr: 2.25,
-      };
+      const desktopHighBudget = getGpuTierConfig('desktop-high').dprBudget;
+      expect(desktopHighBudget.minLargeViewportInteractiveDpr).toBe(0.5);
+      expect(getDprBounds(1440, 900, 2.0, false, desktopHighBudget)).toEqual({ minDpr: 0.5, maxDpr: 1 });
+      expect(calculateTargetDpr(1440, 900, 2.0, false, 0.35, desktopHighBudget)).toBe(0.5);
+      expect(getDprBounds(1440, 900, 2.0, true, desktopHighBudget)).toEqual({ minDpr: 1, maxDpr: 1.25 });
       expect(getDprBounds(820, 1180, 2.0, true, desktopHighBudget)).toEqual({ minDpr: 1, maxDpr: 1.5 });
       expect(
         getDprBounds(412, 915, 3.5, false, { interactivePixelBudget: Number.NaN, maxInteractiveDpr: -1 })

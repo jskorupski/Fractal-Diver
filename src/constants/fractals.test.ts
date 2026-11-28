@@ -118,34 +118,37 @@ describe('Fractal Constants', () => {
   it('enforces tightened interactive quality floors across all 6 fractals', () => {
     const bulb = FRACTAL_CONFIGS['0'];
     expect(bulb.minInteractiveIterations).toBeGreaterThanOrEqual(8);
-    expect(bulb.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0009);
+    expect(bulb.minInteractiveSteps).toBeGreaterThanOrEqual(52);
+    expect(bulb.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0011);
 
     const menger = FRACTAL_CONFIGS['1'];
     expect(menger.minInteractiveIterations).toBeGreaterThanOrEqual(8);
     expect(menger.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0009);
 
     const julia = FRACTAL_CONFIGS['2'];
-    expect(julia.minInteractiveIterations).toBeGreaterThanOrEqual(88);
+    expect(julia.minInteractiveIterations).toBeGreaterThanOrEqual(64);
     expect(julia.defaultInteractiveIterations).toBeGreaterThanOrEqual(104);
     expect(julia.minSettledIterations).toBeGreaterThanOrEqual(104);
     expect(julia.defaultSettledIterations).toBeGreaterThanOrEqual(120);
-    expect(julia.minInteractiveSteps).toBeGreaterThanOrEqual(72);
+    expect(julia.minInteractiveSteps).toBeGreaterThanOrEqual(56);
     expect(julia.interactiveSteps).toBeGreaterThanOrEqual(96);
     expect(julia.defaultInteractiveEpsilon).toBeLessThanOrEqual(0.00035);
-    expect(julia.maxInteractiveEpsilon).toBeLessThanOrEqual(0.00045);
+    expect(julia.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0006);
 
     const sierpinski = FRACTAL_CONFIGS['3'];
-    expect(sierpinski.minInteractiveIterations).toBeGreaterThanOrEqual(14);
-    expect(sierpinski.minInteractiveSteps).toBeGreaterThanOrEqual(56);
+    expect(sierpinski.minInteractiveIterations).toBeGreaterThanOrEqual(10);
+    expect(sierpinski.defaultInteractiveIterations).toBeGreaterThanOrEqual(14);
+    expect(sierpinski.minInteractiveSteps).toBeGreaterThanOrEqual(48);
     expect(sierpinski.interactiveSteps).toBeGreaterThanOrEqual(80);
-    expect(sierpinski.maxInteractiveEpsilon).toBeLessThanOrEqual(0.00085);
+    expect(sierpinski.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0011);
 
     const mandelbox = FRACTAL_CONFIGS['4'];
-    expect(mandelbox.minInteractiveIterations).toBeGreaterThanOrEqual(22);
-    expect(mandelbox.minInteractiveSteps).toBeGreaterThanOrEqual(72);
+    expect(mandelbox.minInteractiveIterations).toBeGreaterThanOrEqual(18);
+    expect(mandelbox.defaultInteractiveIterations).toBeGreaterThanOrEqual(26);
+    expect(mandelbox.minInteractiveSteps).toBeGreaterThanOrEqual(56);
     expect(mandelbox.interactiveSteps).toBeGreaterThanOrEqual(100);
     expect(mandelbox.defaultInteractiveEpsilon).toBeLessThanOrEqual(0.00055);
-    expect(mandelbox.maxInteractiveEpsilon).toBeLessThanOrEqual(0.00095);
+    expect(mandelbox.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0011);
 
     const apollonian = FRACTAL_CONFIGS['5'];
     expect(apollonian.minInteractiveIterations).toBeGreaterThanOrEqual(8);

@@ -1106,6 +1106,102 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       }
     }, 15000);
 
+    it('keeps Sierpinski conservative early-escape DE accurate and gates DF64 iter cap on effectiveSettle', async () => {
+      const { evalSierpinski64 } = await import('../fractals/cpu/sierpinski');
+      const { SIERPINSKI_SHADER } = await import('./fractals/sierpinski');
+      const { FRACTAL_SHADER_MODULES } = await import('./fractals/index');
+      expect(SIERPINSKI_SHADER.df64IterCapWgsl).toContain('effectiveSettle');
+      expect(wgslDf64Code).toContain('effectiveSettle');
+      for (const mod of FRACTAL_SHADER_MODULES) {
+        if (!mod.usesTripleFloatOrigin) {
+          expect(mod.df64IterCapWgsl).toContain('effectiveSettle');
+        }
+      }
+
+      const { vec3, df3, getSierpinskiF32, getSierpinskiDf64 } = shaderF32;
+      const samplePts: Array<[number, number, number]> = [
+        [2.4, -1.8, 1.9],
+        [0.95, 0.92, 0.98],
+        [5.0, 5.0, 5.0],
+        [-3.2, 2.7, -1.5],
+      ];
+      for (const scale of [1.25, 1.75, 2.15]) {
+        for (const twist of [0.0, 0.45]) {
+          for (const apexStretch of [0.6, 1.0, 1.35]) {
+            for (const [px, py, pz] of samplePts) {
+              const ref = evalSierpinski64(px, py, pz, scale, twist, apexStretch, 18, 0.5);
+              for (const kCone of [5.0, 24.0]) {
+                const pt = vec3(px, py, pz);
+                const f32Res = getSierpinskiF32(pt, scale, twist, apexStretch, 18.5, 0.0, 0.001, kCone);
+                const df64Res = getSierpinskiDf64(
+                  df3(pt, vec3(0, 0, 0)),
+                  scale,
+                  twist,
+                  apexStretch,
+                  18.5,
+                  0.0,
+                  0.001,
+                  kCone,
+                  0.0,
+                );
+                for (const res of [f32Res, df64Res]) {
+                  expect(Number.isFinite(res.x)).toBe(true);
+                  expect(Number.isFinite(res.y)).toBe(true);
+                  expect(res.x).toBeGreaterThanOrEqual(0);
+                  // Conservative early-escape may underestimate slightly far away, never overestimate past float32 rounding.
+                  expect(res.x).toBeLessThanOrEqual(ref + 1e-4);
+                }
+              }
+              // Exact DE parity holds when coneWorld == 0.0 (no early bailout or cone LOD).
+              const exactPt = vec3(0.999, 0.999, 0.999);
+              const exactRef = evalSierpinski64(0.999, 0.999, 0.999, scale, twist, apexStretch, 18, 0.5);
+              const exactF32 = getSierpinskiF32(exactPt, scale, twist, apexStretch, 18.5, 0.0, 0.0, 5.0);
+              const exactDf64 = getSierpinskiDf64(df3(exactPt, vec3(0, 0, 0)), scale, twist, apexStretch, 18.5, 0.0, 0.0, 5.0, 0.0);
+              expect(Math.abs(exactF32.x - exactRef)).toBeLessThan(1e-4);
+              expect(Math.abs(exactDf64.x - exactRef)).toBeLessThan(1e-4);
+            }
+          }
+        }
+      }
+
+      // Interactive DF64 Sierpinski renders cleanly without blackouts or NaN.
+      const { vec2, vec3: vec3d, vec4, mat3x3, renderFractalDf64 } = shaderSlimDf64;
+      const o = splitOrigin3([1.0, 1.0, 1.0 - 5.0 / 1e8], vec3d);
+      const pxDf = renderFractalDf64(
+        vec2(0.5, 0.5),
+        vec2(800, 600),
+        3,
+        o.hi,
+        o.lo,
+        o.sub,
+        1e-8,
+        Math.log2(1e8),
+        mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1),
+        0.0,
+        1,
+        vec2(0, 0),
+        0,
+        1.0,
+        1,
+        14.0,
+        20.0,
+        0.0,
+        80.0,
+        400.0,
+        0.0005,
+        0.0001,
+        0.0,
+        0.0,
+        2,
+        vec4(1.5, 1.75, 0.0, 1.0),
+        vec3d(0.25, 0.82, 0.71),
+        vec3d(0.01, 0.14, 0.11),
+        ...defaultRcArgs(vec3d, vec4),
+      );
+      expect(pxDf.w).toBe(1.0);
+      expect(pxDf.every((c: number) => Number.isFinite(c) && c >= 0 && c <= 4)).toBe(true);
+    }, 15000);
+
     it('compiles renderFractalF32 with direct f32FloorFrac and matches renderFractal(precisionMode=0) within 1e-5 across all 6 fractals and slicers', () => {
       expect(wgslF32Code.trim().startsWith('fn renderFractalF32(')).toBe(true);
       expect(wgslF32Code).not.toContain('df64FloorFrac');

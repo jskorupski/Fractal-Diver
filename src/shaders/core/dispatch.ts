@@ -235,8 +235,8 @@ export function buildGetFractalDataF32(modules: readonly FractalShaderModule[]):
   fn getFractalDataF32(${WGSL_FRACTAL_DATA_PARAMS}) -> vec2<f32> {
     var data: vec2<f32> = vec2<f32>(10.0, 0.0);
     let kCone = mix(4.0, 16.0, effectiveSettle);
-    let kConeSierp = mix(10.0, 24.0, effectiveSettle);
-    let kConeMbox = mix(32.0, 96.0, effectiveSettle);
+    let kConeSierp = mix(5.0, 24.0, effectiveSettle);
+    let kConeMbox = mix(16.0, 96.0, effectiveSettle);
     let kEscape = mix(64.0, 256.0, effectiveSettle);
     let pt = originHi + (originLo + deltaFrac);
     ${dispatchBranches}
@@ -281,8 +281,8 @@ export function buildGetFractalDataDf64(modules: readonly FractalShaderModule[])
     ${tfPreBlock}
     let ptDf = makePointDf(originHi, originLo, originSub, deltaFrac, zeroMask);
     if (${nonTfCond}) {
-      let kConeSierpDf = mix(10.0, 24.0, effectiveSettle);
-      let kConeMbox = mix(24.0, 48.0, effectiveSettle);
+      let kConeSierpDf = mix(5.0, 24.0, effectiveSettle);
+      let kConeMbox = mix(12.0, 48.0, effectiveSettle);
       let kEscapeDf = mix(24.0, 96.0, effectiveSettle);
       ${dfBranches}
     }

@@ -33,7 +33,11 @@ Switch between six distinct mathematical structures anytime from the bottom dock
 - **Deep Zoom to $10^{13}\times$**: Zoom smoothly toward whatever is under your pointer or double-click / double-tap any feature to dive straight up to it, with automatic scale pacing from full-sculpture overviews down to microscopic filaments.
 - **Inspect Mode & Wide-Angle Fly Mode**: Start in **Inspect** mode to orbit outer forms, surface formations, and interior rooms cleanly without accidentally clipping through walls. Switch to **Fly** mode anytime (`M` or the right-rail Fly button) for a wide-angle explorer lens, **360° Free-Look**, and continuous **Fwd / Back** thrusters to cruise through arches, tunnels, and hollow interiors on both touchscreens and desktops.
 - **Cross-Section Slicer, View Peel & Invert**: Cut cleanly along world **X**, **Y**, or **Z** planes to inspect internal symmetry, flip cut halves via **Invert**, or switch to **View Peel** to shave away front layers right along your line of sight at any magnification.
-- **Live Geometry, Studio Lighting & Atmosphere**: Reshape each fractal, tune key/fill lighting, specular/rim, exposure, canyon fog, and ambient occlusion inside the `Form | Light | Atmosphere` studio tabs, and customize palettes in real time. Dragging any slider dissolves the surrounding panel chrome so the live fractal dominates the viewport, and each world's geometric emblem adapts live to your chosen colors.
+- **Live Geometry, Studio Lighting & Atmosphere**: Open the **Sculpt** studio (`Form | Light | Atmosphere`) to reshape formulas and customize looks in real time:
+  - **Form**: 3 curated world-specific sculpting sliders + live **Primary** / **Accent** color wells with 1-click **Swap** and camera-preserving **Reset** (each world's geometric emblem updates dynamically with your colors).
+  - **Light**: **Key Intensity**, **Fill Intensity**, **Ambient**, **Specular**, **Spec Power**, **Rim Light**, and **Exposure**.
+  - **Atmosphere**: **Ambient Occlusion** toggle + **AO Strength**, **Distance Fog** toggle + **Fog Density** / **Fog Start**, and custom **Fog** & **Sky** color wells.
+  Dragging any slider dissolves the surrounding panel chrome so the live fractal stays unobstructed.
 - **Undo / Redo, V2 Shareable Links & Native Wallpapers**: Step backward and forward through your exploration history, share exact deep-zoom discoveries with a compact V2 `#v=` link (preserving coordinates, sculpted shape, lighting/atmosphere settings, colors, and slice plane), or save supersampled **JPEG wallpapers** matched to your screen's native resolution.
 - **Works Offline (PWA)**: Install Fractal Diver to your home screen or desktop to launch and explore offline.
 
@@ -54,7 +58,7 @@ Switch between six distinct mathematical structures anytime from the bottom dock
 | **Switch World** | Bottom dock World Gallery or keys `1`–`6` | Bottom dock World Gallery |
 | **Undo / Redo View** | Bottom dock **Undo** / **Redo**, `⌘Z` / `⌘⇧Z`, or `Backspace` | Bottom dock **Undo** / **Redo** |
 | **Slice & View Peel** | **Slice** (`X`) | **Slice** |
-| **Sculpt & Colors** | **Sculpt** (`P`) | **Sculpt** |
+| **Sculpt, Light & Atmosphere** | **Sculpt** (`P`) | **Sculpt** |
 | **Save Wallpaper** | Top-right camera button | Top-right camera button |
 | **Share Current View** | Top-right **Share** button | **⋯** menu → **Share View** |
 | **Navigation Guide** | Top-right **?** button or `?` key | Top-right **?** button |
@@ -77,12 +81,13 @@ Fractal Diver requires **WebGPU** hardware acceleration:
 
 ## Under the Hood
 
-For curious engineers and contributors, here is a high-level overview of the architecture (see [Documentation](#documentation) below for full formulas, constants, and design invariants):
+Fractal Diver is built with **WebGPU**, **Three.js Shading Language (TSL / WGSL)**, **React 19**, and **TypeScript**:
 
-- **Dual-Precision Modular WGSL Raymarching (`src/shaders/`, `src/fractals/catalog.ts`)**: Standard 32-bit floats break down around a few thousand times magnification. Fractal Diver maintains canonical 64-bit camera coordinates on the CPU, splits the eye origin into three `f32` limbs, and switches seamlessly from camera-relative `f32` into emulated double-float (`df64`)—plus 72-bit triple-float (`tf`) modular folding for the Menger Sponge. Composable shader fragments (`math/`, `core/`, `fractals/`, `assemble.ts`) drive 35 packed uniforms (including configurable `RenderConfig` lighting, atmosphere, and slicer flags) with build-time symbol compaction (`wgslCompactPlugin`). At WebGPU startup, a 1-thread compute self-test (`src/utils/gpuTier.ts`) verifies whether the active GPU preserves single-rounded IEEE-754 `fma` residuals, automatically selecting a 2-op hardware-`fma` kernel on verified GPUs or a lean bitwise-split fallback on drivers that double-round `fma`.
-- **Adaptive Stepping & Optical Continuity**: Continuous pixel-cone iteration blending eliminates LOD popping across zoom scales. For conservative distance estimators (Mandelbulb, Julia, Mandelbox, Apollonian), a local Lipschitz slope tracker and closest-approach grazing fallback safely accelerate steps across canyons and tight folds without altering the distance estimators, paired with hollow-shell interior marching, 3-tap interactive / 4-tap settled tetrahedral normals, analytic cut-face normals, stochastic ambient occlusion, and single-pass ACES Filmic HDR tone mapping.
-- **Progressive Accumulation & Adaptive Performance (`src/engine/`, `FractalCanvas.tsx`, `usePerformanceAdaptation.ts`)**: A framework-free WebGPU session (`FractalRenderSession`, `AccumScheduler`, `CameraSmoother`, `PerformanceController`) classifies mobile and desktop GPU tiers, smoothly scales interactive resolution and raymarch budgets during motion, refines settled frames with Halton jitter and horizontal scissor tiling into ping-pong buffers, and halts `requestAnimationFrame` completely (**0% idle GPU usage**) once converged.
-- **CPU `float64` Physics Parity & Automated Probes (`src/camera/`, `src/interaction/`, `scripts/`)**: All six distance estimators (`src/fractals/cpu/*`) and slice planes are mirrored in `float64` on CPU for instant depth picking, context-aware 4-regime orbit, clearance-cushioned panning, and wide-angle flight. Vitest verifies the live WGSL shader via an in-memory WGSL-to-JS CPU transpiler (`src/shaders/fractalEngine.test.ts`), alongside Playwright headless WebGPU probes for visual regression, offline V2 `#v=` PWA reload, idle GPU lock, and interactive frame timing.
+- **Multi-Precision GPU Raymarching**: Smoothly transitions from fast single-precision raymarching at overview scales to emulated double- and triple-precision arithmetic for deep exploration up to ten trillion times magnification.
+- **Adaptive Performance & Zero-Idle Refinement**: Dynamically scales interactive render resolution and raymarching detail for smooth responsiveness on phones and desktops, progressively refines settled frames cleanly across tiles, and halts background GPU work (**0% idle usage**) once converged.
+- **Responsive Navigation Physics**: Mirrors all six fractal formulas in full 64-bit precision on the CPU for instant surface picking, geometry-aware orbiting, and smooth collision-cushioned flight without waiting on GPU readbacks.
+
+If you are experienced with **fractal distance estimators**, **emulated multi-precision arithmetic**, or **WebGPU performance tuning**, see the dedicated human-oriented technical overview: **[docs/ENGINEERING_DEEP_DIVE.md](docs/ENGINEERING_DEEP_DIVE.md)**.
 
 ---
 
@@ -122,10 +127,11 @@ Open [`http://localhost:3000`](http://localhost:3000) in a WebGPU-capable browse
 
 ### Documentation
 
+- **[docs/ENGINEERING_DEEP_DIVE.md](docs/ENGINEERING_DEEP_DIVE.md)** — Human-oriented deep dive into dual/triple-precision math, raymarching optimizations, GPU tiering, and adaptive WebGPU architecture.
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System topology, fractal parameter catalog, HUD & PWA architecture, and verification strategy.
-- **[docs/SHADER_MATH.md](docs/SHADER_MATH.md)** — Dual-regime `f32`/`df64`/`72-bit tf` math, runtime `FMA` vs. lean `SPLIT`, raymarching, LOD, and WGSL compaction rules.
-- **[docs/CAMERA_AND_PERFORMANCE.md](docs/CAMERA_AND_PERFORMANCE.md)** — Canonical `CameraState64`, 4-regime orbit, Inspect vs. Fly physics, hardware tiering, adaptive control, ping-pong lifecycle, and native wallpaper export.
-- **[AGENTS.md](AGENTS.md)** — Concise contributor & AI-agent workspace guide and skill routing.
+- **[docs/SHADER_MATH.md](docs/SHADER_MATH.md)** — Reference specs for `f32`/`df64`/`72-bit tf` math, runtime `FMA` vs. lean `SPLIT`, raymarching, LOD, and WGSL compaction rules.
+- **[docs/CAMERA_AND_PERFORMANCE.md](docs/CAMERA_AND_PERFORMANCE.md)** — Reference specs for `CameraState64`, 4-regime orbit, Inspect vs. Fly physics, hardware tiering, adaptive control, ping-pong lifecycle, and wallpaper export.
+- **[AGENTS.md](AGENTS.md)** — Contributor & AI-agent workspace guide and skill routing.
 
 ## License
 

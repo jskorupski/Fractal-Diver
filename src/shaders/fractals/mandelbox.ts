@@ -17,7 +17,7 @@ export const MANDELBOX_SHADER: FractalShaderModule = {
   def,
   usesTripleFloatOrigin: def.capabilities.usesTripleFloatOrigin,
   itersPerOctaveWgsl: `return 0.85;`,
-  df64IterCapWgsl: `maxIterCap = mix(clamp(uniformLog2Zoom + 12.0, 36.0, 56.0), 80.0, effectiveSettle);`,
+  df64IterCapWgsl: `maxIterCap = mix(clamp(uniformLog2Zoom + 8.0, 28.0, 44.0), 80.0, effectiveSettle);`,
   preMinLipWgsl: `let mboxScaleAbs = abs(uniformParameters.y);
     let mboxMinLip = clamp(((mboxScaleAbs - 1.0) / (mboxScaleAbs + 1.0)) * 1.35, 0.45, 1.0);`,
   minLipWgsl: `mboxMinLip`,

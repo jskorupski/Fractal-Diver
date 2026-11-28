@@ -98,7 +98,7 @@ describe('App Persistence, #v= Boot & Share Affordances', () => {
       expect(initialProps.focusDist).toBeCloseTo(5e-7, 15);
       expect(initialProps.zoom).toBeCloseTo(1e7, -2);
       expect(Math.abs(initialProps.rotation.dot(rot))).toBeGreaterThan(0.999999);
-      expect(initialProps.adaptiveIterations).toBe(28);
+      expect(initialProps.adaptiveIterations).toBe(26);
       expect(initialProps.parameters).toEqual(
         expect.objectContaining({
           qualityOffset: 2,

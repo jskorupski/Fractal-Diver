@@ -123,8 +123,7 @@ describe('Fractal Catalog (Single Source of Truth)', () => {
 
     // Perf profiles
     expect(bulb.perfProfile.heavyF32PreSplit).toBe(false);
-    expect(sierpinski.perfProfile.heavyF32PreSplit).toBe(false);
-    for (const def of [menger, julia, mandelbox, apollonian]) {
+    for (const def of [menger, julia, sierpinski, mandelbox, apollonian]) {
       expect(def.perfProfile.heavyF32PreSplit).toBe(true);
     }
 
@@ -159,7 +158,7 @@ describe('Fractal Catalog (Single Source of Truth)', () => {
       stepper: { kind: 'conservative', baseOmega: 1.25 },
     });
     expect(sierpinski.marchPolicy).toEqual({
-      df64StepCap: { interactive: 80, settled: 240 },
+      df64StepCap: { interactive: 64, settled: 240 },
       excludeFromDf64MinCone: true,
       stepper: { kind: 'exact', baseOmega: 1.5 },
     });

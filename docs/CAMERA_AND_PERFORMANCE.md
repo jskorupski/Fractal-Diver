@@ -46,7 +46,7 @@ All regimes use FOV/parallax-normalized `computeOrbitSensitivity` (`G_target = 1
 | :--- | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :--- |
 | **`mobile-low`** | `isFallbackAdapter`, compat (`!core-features-and-limits`) + touch or `maxBufferSize < 256 MiB`, or touch with `<= 4` cores / `<= 4 GB` | `33.3 ms` (30 FPS) | `22 ms` | `6` / `2` | `32` | `HalfFloatType` | `true` | `0.65M` (`1.25×`) / `1.4M` (`1.75×`), floor `0.5×` |
 | **`mobile-high`** | Default tier (flagship mobile GPUs, 6-core integrated Macs, Safari WebKit without `core-features-and-limits` at `>= 8192` tex) | `33.3 ms` (30 FPS) | `24 ms` | `10` / `2` | `32` | `HalfFloatType` | `true` | `1.1M` (`1.5×`) / `2.2M` (`2.25×`), floor `0.5×` |
-| **`desktop-high`** | `!hasTouch && !isTrueCompat && !isFallback && cores >= 8` + `>= 1 GiB` adapter buffer (or `>= 256 MiB` + `>= 8 GB` RAM when `backend.adapter` omitted) | `22.2 ms` (45 FPS) | `28 ms` | `16` / `4` | `16` | `FloatType` if `float32-filterable`, else `HalfFloatType` | `false` | `1.4M` (`1.5×`) / `2.5M` (`2.25×`) |
+| **`desktop-high`** | `!hasTouch && !isTrueCompat && !isFallback && cores >= 8` + `>= 1 GiB` adapter buffer (or `>= 256 MiB` + `>= 8 GB` RAM when `backend.adapter` omitted) | `22.2 ms` (45 FPS) | `28 ms` | `16` / `4` | `16` | `FloatType` if `float32-filterable`, else `HalfFloatType` | `false` | `1.4M` (`1.5×`) / `2.5M` (`2.25×`), floor `0.5×` |
 
 ### Deep-Zoom `df64` DPR Budgeting (`src/utils/dpr.ts`)
 Keep `App.tsx` importing `getDprBounds` / `getDeepZoomDprBudget` directly from [`src/utils/dpr.ts`](../src/utils/dpr.ts) (never `FractalCanvas.tsx`, preserving `App.test.tsx`'s canvas mock):
@@ -65,9 +65,9 @@ Keep `App.tsx` importing `getDprBounds` / `getDeepZoomDprBudget` directly from [
 - **Shedding Order (Strictly Non-Destructive)**:
   - **Tier 0**: 1-step bonus-epsilon release on heavy lag (`multiplier > 1.35`).
   - **Tier 1 (`interactiveResolutionScale` → DPR)**: Snaps quantized `0.25×` DPR boundaries and carries real `(prevDpr / nextDpr)²` pixel-ratio spillover directly into Tier 2. Recovery requires 60Hz-achievable headroom (`max(targetFrameTime * recoveryHeadroomRatio, 0.0185)`), upward `0.05` hysteresis, and exponential `dprStepUpHoldUntil` backoff (`2s → 4s → 8s`) preserved across short release gaps.
-  - **Tier 2 (`interactiveSteps`)**: Down to per-fractal `minInteractiveSteps` (cavity-preserving floors: `72` on Julia/Mandelbox/Apollonian, `64` on Mandelbulb/Menger, `56` on Sierpinski).
-  - **Tier 3 (`interactiveEpsilon`)**: Pixel-bounded up to `maxInteractiveEpsilon` (`0.00045` Julia, `0.00085` Sierpinski/Apollonian, `0.0009` Mandelbulb/Menger, `0.00095` Mandelbox).
-  - **Tier 4 (Emergency `interactiveIterations`)**: Down to `minInteractiveIterations` (Julia `88..104`, Mandelbox `>= 22`, Sierpinski `>= 14`, Mandelbulb/Menger/Apollonian `>= 8`).
+  - **Tier 2 (`interactiveSteps`)**: Down to per-fractal `minInteractiveSteps` (`72` on Apollonian, `64` on Menger, `56` on Julia/Mandelbox, `52` on Mandelbulb, `48` on Sierpinski).
+  - **Tier 3 (`interactiveEpsilon`)**: Pixel-bounded up to `maxInteractiveEpsilon` (`0.0006` Julia, `0.00085` Apollonian, `0.0009` Menger, `0.0011` Mandelbulb/Sierpinski/Mandelbox).
+  - **Tier 4 (Emergency `interactiveIterations`)**: Down to `minInteractiveIterations` (Julia `64..104`, Mandelbox `>= 18` with default `26`, Sierpinski `>= 10` with default `14`, Mandelbulb/Menger/Apollonian `>= 8`).
 - **Sticky `forceInteractiveF32` Deep-Zoom Valve**:
   - Available when `tier.allowInteractiveF32Fallback && isDeepZoom && zoom < MAX_F32_FALLBACK_ZOOM (10000)`.
   - Triggers after 2 severe `> 350 ms` stalls or when Tiers 1–4 are exhausted with `smoothedDelta > 45 ms`.
@@ -78,7 +78,7 @@ Keep `App.tsx` importing `getDprBounds` / `getDeepZoomDprBudget` directly from [
 1. **Tier-Deterministic Single-Shot Target Selection**: `selectSettledTargetOnce` picks `(settledEpsilon, settledIterations, settledSteps, settledResolutionScale = 1.0)` **once** on settle entry strictly from `tierId` (`mobile-low`: `defaultSettled*`; `mobile-high`: midpoint iters + `minSettledEpsilon`; `desktop-high`: `maxSettledIterations` + `minSettledEpsilon`) — completely independent of interactive exploration/DRS history and with zero mid-accumulation iteration-ramp restarts.
 2. **Per-Fractal Tile Memory & Sample 0 Pre-Seeding**:
    - Remembers `lastSettledTileCount` per fractal across settles (gently halving on fast `< 0.45 * sliceBudgetMs` completion; cleared on fractal switch, resize, or `resetKnobs()`).
-   - Pre-seeds Sample 0 at `K >= 4` on `mobile-low`, prior interactive pressure (DRS/steps/eps/iters shedding), or `mobile-high` heavy `f32` fractals (`1, 2, 4, 5`).
+   - Pre-seeds Sample 0 at `K >= 4` on `mobile-low`, prior interactive pressure (DRS/steps/eps/iters shedding), or `mobile-high` heavy `f32` fractals (`1, 2, 3, 4, 5`).
    - Pre-seeds `df64` Slice 0 at `K >= 8 / 16 / 32` (`K = 32` on Julia `df64` or `>= 10^5×`).
 3. **Scissor Tile Splitting Before Quality Shedding**:
    - Splits horizontal scissor bands `K ∈ {1, 2, 4, 8, 16, 32}` (up to `tier.maxTileCount`, upgrading exact-multiple `K` mid-sample via `tileIndex * ratio`) whenever `sliceMs > 1.25 * T_slice`.

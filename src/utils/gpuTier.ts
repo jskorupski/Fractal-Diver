@@ -93,6 +93,7 @@ const TIER_PRESETS: Record<GpuTierId, GpuTierConfig> = {
       settledPixelBudget: 2_500_000,
       maxInteractiveDpr: MAX_INTERACTIVE_DPR,
       maxSettledDpr: MAX_SETTLED_DPR,
+      minLargeViewportInteractiveDpr: 0.5,
     },
   },
 };

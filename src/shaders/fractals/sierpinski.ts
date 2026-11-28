@@ -17,7 +17,8 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
   def,
   usesTripleFloatOrigin: def.capabilities.usesTripleFloatOrigin,
   itersPerOctaveWgsl: `return 1.0 / max(0.3, log2(max(1.25, param1)));`,
-  df64IterCapWgsl: `maxIterCap = clamp(64.0 / max(0.32, log2(max(1.25, uniformParameters.y))), 64.0, 160.0);`,
+  df64IterCapWgsl: `let sIterScale = 1.0 / max(0.32, log2(max(1.25, uniformParameters.y)));
+        maxIterCap = mix(clamp(28.0 * sIterScale, 28.0, 72.0), clamp(64.0 * sIterScale, 64.0, 160.0), effectiveSettle);`,
   f32DispatchCallWgsl: `getSierpinskiF32(pt, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeSierp)`,
   df64DispatchCallWgsl: `getSierpinskiDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeSierpDf, zeroMask)`,
   f32KernelWgsl: `
@@ -28,7 +29,10 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
     let sA = sin(twist) * 0.57735027;
     let kD = (1.0 - cA) * 0.33333334;
     let offXY = safeScale - 1.0;
-    let offZ = offXY * clamp(apexStretch, 0.5, 1.5);
+    let clampedApex = clamp(apexStretch, 0.5, 1.5);
+    let offZ = offXY * clampedApex;
+    let rAttr = sqrt(2.0 + clampedApex * clampedApex);
+    let bailR2 = select(1e8, select(4096.0, 256.0, kCone > 0.0 && kCone < 12.0), coneWorld > 0.0);
     var z = point;
     var folds: f32 = 0.0;
     var scaleFactor: f32 = 1.0;
@@ -38,6 +42,7 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
 
     var hasBlend = false;
+    var bailedEarly = false;
     var blendW = sf;
     var prevZ = z;
     var prevScale = scaleFactor;
@@ -47,7 +52,7 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
     var stepsDone: f32 = 0.0;
 
     for (var i: i32 = 0; i < 256; i = i + 1) {
-      if (dot(z, z) > 1e8) { break; }
+      if (dot(z, z) > bailR2) { bailedEarly = true; break; }
       if (i == n && sf < 1e-5) { break; }
 
       prevZ = z;
@@ -92,7 +97,9 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
       }
     }
 
-    let dCurr = length(z) / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
+    let rawLen = length(z);
+    let effLen = select(rawLen, max(0.0, rawLen - rAttr), bailedEarly);
+    let dCurr = effLen / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
     let trapCurr = clamp(folds / (1.5 * max(1.0, stepsDone)), 0.0, 1.0);
     if (hasBlend) {
       let dPrev = length(prevZ) / max(1e-30, prevScale) * exp2(log2Zoom - prevScaleLog2);
@@ -109,7 +116,10 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
     var zy = vec2<f32>(pt.hi.y, pt.lo.y);
     var zz = vec2<f32>(pt.hi.z, pt.lo.z);
     let scaleM1 = dfTwoSum(safeScale, -1.0, g);
-    let offZ = dfMulF32(scaleM1, clamp(apexStretch, 0.5, 1.5), g);
+    let clampedApex = clamp(apexStretch, 0.5, 1.5);
+    let offZ = dfMulF32(scaleM1, clampedApex, g);
+    let rAttr = sqrt(2.0 + clampedApex * clampedApex);
+    let bailR2 = select(1e8, select(4096.0, 256.0, kCone > 0.0 && kCone < 12.0), coneWorld > 0.0);
     let hasRot = abs(twist) > 1e-6;
     var cA = vec2<f32>(1.0, 0.0);
     var sA = vec2<f32>(0.0, 0.0);
@@ -128,6 +138,7 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
 
     var hasBlend = false;
+    var bailedEarly = false;
     var blendW = sf;
     var prevZx = zx;
     var prevZy = zy;
@@ -140,7 +151,7 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
 
     for (var i: i32 = 0; i < 256; i = i + 1) {
       let zHi = vec3<f32>(zx.x, zy.x, zz.x);
-      if (dot(zHi, zHi) > 1e8) { break; }
+      if (dot(zHi, zHi) > bailR2) { bailedEarly = true; break; }
       if (i == n && sf < 1e-5) { break; }
 
       prevZx = zx;
@@ -211,7 +222,9 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
 
     let zCurr = df3(vec3<f32>(zx.x, zy.x, zz.x), vec3<f32>(zx.y, zy.y, zz.y));
     let zLen = df3Length(zCurr, g);
-    let dCurr = (zLen.x + zLen.y) / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
+    let rawLen = zLen.x + zLen.y;
+    let effLen = select(rawLen, max(0.0, rawLen - rAttr), bailedEarly);
+    let dCurr = effLen / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
     let trapCurr = clamp(folds / (1.5 * max(1.0, stepsDone)), 0.0, 1.0);
     if (hasBlend) {
       let zPrev = df3(vec3<f32>(prevZx.x, prevZy.x, prevZz.x), vec3<f32>(prevZx.y, prevZy.y, prevZz.y));
