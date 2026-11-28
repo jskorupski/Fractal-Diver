@@ -51,6 +51,10 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
     var prevCount = 1.0;
     var stepsDone: f32 = 0.0;
 
+    if (coneWorld > 0.0 && dot(z, z) > 9.0) {
+      return vec2<f32>(max(0.0, length(z) - rAttr) * exp2(log2Zoom), 0.0);
+    }
+
     for (var i: i32 = 0; i < 256; i = i + 1) {
       if (dot(z, z) > bailR2) { bailedEarly = true; break; }
       if (i == n && sf < 1e-5) { break; }
@@ -148,6 +152,11 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
     var prevFolds = folds;
     var prevCount = 1.0;
     var stepsDone: f32 = 0.0;
+
+    if (coneWorld > 0.0 && dot(pt.hi, pt.hi) > 9.0) {
+      let farLen = df3Length(pt, g);
+      return vec2<f32>(max(0.0, (farLen.x + farLen.y) - rAttr) * exp2(log2Zoom), 0.0);
+    }
 
     for (var i: i32 = 0; i < 256; i = i + 1) {
       let zHi = vec3<f32>(zx.x, zy.x, zz.x);

@@ -30,6 +30,7 @@ import { PipelineManager } from './pipelineManager';
 import { AccumScheduler } from './accumScheduler';
 import {
   getRendererDevice,
+  getRendererQueue,
   hasRendererFeature,
   isWebGLBackend,
   resetRendererInfo,
@@ -127,6 +128,8 @@ export class FractalRenderSession {
   private rendererSession = 0;
   private initChain: Promise<void> | null = null;
   private warmAltFn: (() => void) | null = null;
+  private interactiveGpuProbeInFlight = false;
+  private lastInteractiveGpuDeltaSec = 0;
 
   constructor(
     initialProps: FractalRenderSessionProps,
@@ -224,6 +227,8 @@ export class FractalRenderSession {
       this.scheduleFrame();
     } else {
       this.lastFrameTime = null;
+      this.interactiveGpuProbeInFlight = false;
+      this.lastInteractiveGpuDeltaSec = 0;
       this.cancelScheduledFrame();
     }
   }
@@ -416,6 +421,7 @@ export class FractalRenderSession {
       this.accumScheduler.wasSettledPass = false;
     }
 
+    const hadPrevFrameClock = this.lastFrameTime !== null;
     const rawDelta =
       this.lastFrameTime === null
         ? 1 / 60
@@ -582,6 +588,15 @@ export class FractalRenderSession {
         ? this.pipelineManager.interactiveF32Mat
         : activeInteractiveMat;
 
+      const measuredGpuDelta = this.lastInteractiveGpuDeltaSec;
+      this.lastInteractiveGpuDeltaSec = 0;
+      const queue =
+        isActivelyMoving && !this.interactiveGpuProbeInFlight
+          ? getRendererQueue(renderer)
+          : null;
+      const canProbeGpu = Boolean(queue && typeof queue.onSubmittedWorkDone === 'function');
+      const gpuSubmitMs = canProbeGpu ? performance.now() : 0;
+
       try {
         this.flushPendingCanvasResize(renderer);
         renderer.setScissorTest?.(false);
@@ -595,7 +610,31 @@ export class FractalRenderSession {
       }
       this.screenDirty = false;
 
-      this.callbacks.onFrameTime?.(Math.min(rawDelta, 1.0), isStillSmoothing, {
+      if (canProbeGpu && queue?.onSubmittedWorkDone) {
+        this.interactiveGpuProbeInFlight = true;
+        const probeSession = this.rendererSession;
+        queue.onSubmittedWorkDone().then(
+          () => {
+            if (this.rendererSession !== probeSession) return;
+            this.interactiveGpuProbeInFlight = false;
+            if (this.props.isVisible) {
+              this.lastInteractiveGpuDeltaSec = Math.min(
+                1.0,
+                Math.max(0.001, (performance.now() - gpuSubmitMs) / 1000),
+              );
+            }
+          },
+          () => {
+            if (this.rendererSession === probeSession) {
+              this.interactiveGpuProbeInFlight = false;
+            }
+          },
+        );
+      }
+
+      const reportedDelta = Math.min(1.0, Math.max(rawDelta, measuredGpuDelta));
+      const isSyntheticFirstFrame = !hadPrevFrameClock && measuredGpuDelta <= 0;
+      this.callbacks.onFrameTime?.(reportedDelta, isStillSmoothing, {
         mode: 'interactive',
         completedAccumulation: false,
         tileIndex: 0,
@@ -603,6 +642,7 @@ export class FractalRenderSession {
         sampleIndex: 0,
         targetSamples: 1,
         isMoving: isStillSmoothing,
+        ...(isSyntheticFirstFrame ? { isSyntheticFirstFrame: true } : {}),
       });
 
       const latest = this.props;
@@ -786,6 +826,8 @@ export class FractalRenderSession {
               this.isReady = false;
               this.accumScheduler.settledSliceInFlight = false;
               this.accumScheduler.pendingSettledWake = false;
+              this.interactiveGpuProbeInFlight = false;
+              this.lastInteractiveGpuDeltaSec = 0;
               this.props.settleTimeRef.current = 0;
               this.cancelScheduledFrame();
               this.callbacks.onReadyChange(false);
@@ -958,6 +1000,8 @@ export class FractalRenderSession {
       this.viewportSizer.resetForNewSession();
       this.accumScheduler.resetForNewSession();
       this.lastFrameTime = null;
+      this.interactiveGpuProbeInFlight = false;
+      this.lastInteractiveGpuDeltaSec = 0;
       this.warmAltFn = null;
       this.pipelineManager.resetSessionReadiness();
       if (retryTimer !== null) {

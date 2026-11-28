@@ -57,6 +57,7 @@ export interface FrameTimeSliceMeta {
   sampleIndex?: number;
   targetSamples?: number;
   isMoving?: boolean;
+  isSyntheticFirstFrame?: boolean;
 }
 
 export interface PerformanceAdaptationOptions {
@@ -86,6 +87,7 @@ export interface ExtraFractalState {
   dprStepUpHoldUntil: number;
   dprStepUpStreak: number;
   lastDprStepUpAt: number;
+  coldInteractiveSeeded: boolean;
 }
 
 export interface PerformanceSnapshot extends AdaptationState {
@@ -186,6 +188,7 @@ export function createDefaultExtraState(): ExtraFractalState {
     dprStepUpHoldUntil: 0,
     dprStepUpStreak: 0,
     lastDprStepUpAt: 0,
+    coldInteractiveSeeded: false,
   };
 }
 
@@ -241,7 +244,13 @@ function applySettledSliceEntry(
   maxTileCount: number,
 ): void {
   const shouldPreSplitTiles = selectSettledTargetOnce(state, perfProfile, tierId);
-  const minPreSeedK = shouldPreSplitTiles ? Math.min(maxTileCount, 4) : 1;
+  const isHeavyMobile =
+    (tierId === 'mobile-high' || tierId === 'mobile-low') && perfProfile.heavyF32PreSplit;
+  const minPreSeedK = isHeavyMobile
+    ? Math.min(maxTileCount, 8)
+    : shouldPreSplitTiles
+      ? Math.min(maxTileCount, 4)
+      : 1;
   const rememberedK = Math.min(maxTileCount, Math.max(1, extra.lastSettledTileCount));
   extra.settledTileCount = Math.max(minPreSeedK, rememberedK);
   extra.tilesAtMaxCount = 0;
@@ -264,8 +273,8 @@ export function calculateAdjustmentMultiplier(
     maxAdjustment = Math.min(6.0, errorRatio * 0.75);
     gain = 1.0;
   } else if (isInteracting && errorRatio > 1.0) {
-    maxAdjustment = Math.min(2.0, errorRatio * 0.5);
-    gain = 0.75;
+    maxAdjustment = Math.min(2.5, errorRatio * 0.85);
+    gain = 0.85;
   }
 
   const adjustment = Math.max(-maxAdjustment, Math.min(maxAdjustment, errorRatio * gain));
@@ -683,6 +692,21 @@ export class PerformanceController {
     }
 
     if (tierId !== undefined && (tierChanged || fractalChanged)) {
+      if (
+        (tierId === 'mobile-high' || tierId === 'mobile-low') &&
+        perfProfile.heavyF32PreSplit &&
+        !extra.coldInteractiveSeeded &&
+        !extra.manualSettledOverride
+      ) {
+        extra.coldInteractiveSeeded = true;
+        if (state.interactiveResolutionScale >= 1.0 - 1e-6) {
+          const seeded = Math.max(minInteractiveScale, 0.5);
+          if (seeded < state.interactiveResolutionScale - 1e-6) {
+            state.interactiveResolutionScale = seeded;
+            changed = true;
+          }
+        }
+      }
       if (!isInteracting && !extra.manualSettledOverride) {
         const maxTileCount = Math.round(clampFiniteNum(options?.maxTileCount, 1, 32, 16));
         applySettledSliceEntry(state, extra, perfProfile, tierId, maxTileCount);
@@ -832,6 +856,9 @@ export class PerformanceController {
     }
 
     if (!effectiveInteracting && isSliceMode && sliceMeta?.mode === 'interactive') {
+      return 'waiting';
+    }
+    if (effectiveInteracting && sliceMeta?.isSyntheticFirstFrame) {
       return 'waiting';
     }
 
@@ -987,7 +1014,11 @@ export class PerformanceController {
 
     if (now - this.lastUpdate < 66) return 'waiting';
     if (effectiveInteracting) {
-      if (this.sampleCount < 3 && this.consecutiveSevereStallCount < 2) {
+      if (
+        this.sampleCount < 3 &&
+        this.consecutiveSevereStallCount < 2 &&
+        !(this.consecutiveSlowCount >= 2 && delta > interactiveTargetSec * 2.0)
+      ) {
         return 'waiting';
       }
     } else if (this.sampleCount < 3 && delta <= 0.1) {
@@ -1236,6 +1267,7 @@ export class PerformanceController {
     const perfProfile = getFractalDefinition(this.fractalType).perfProfile;
     const nextState = createDefaultAdaptationState(perfProfile.quality);
     const nextExtra = createDefaultExtraState();
+    nextExtra.coldInteractiveSeeded = true;
     const tierId = this.options?.tierId;
     if (!this.isInteracting && tierId !== undefined) {
       const maxTileCount = Math.round(clampFiniteNum(this.options?.maxTileCount, 1, 32, 16));

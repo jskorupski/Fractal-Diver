@@ -649,11 +649,11 @@ describe('usePerformanceAdaptation Hook', () => {
     expect(result.current.interactiveSteps).toBe(56);
     expect(result.current.interactiveEpsilon).toBeCloseTo(0.0006, 9);
 
-    // Release into settled-slice mode: settled fidelity stays tier-deterministic (144 iters, 0.00005 eps) while pre-seeding K=4
+    // Release into settled-slice mode: settled fidelity stays tier-deterministic while pre-seeding K=8 on heavy mobile Julia
     rerender({ isInteracting: false, maxTileCount: 16 });
     expect(result.current.settledIterations).toBe(expectedJuliaMid);
     expect(result.current.settledEpsilon).toBe(juliaCfg.minSettledEpsilon);
-    expect(result.current.settledTileCount).toBe(4);
+    expect(result.current.settledTileCount).toBe(8);
 
     // Pre-seeded tile count respects smaller maxTileCount (e.g. 2) without lowering settled fidelity
     rerender({ isInteracting: true, maxTileCount: 2 });
@@ -1337,10 +1337,10 @@ describe('usePerformanceAdaptation Hook', () => {
     });
     expect(result.current.forceInteractiveF32).toBe(false);
 
-    // 5. Heavy f32 fractal (Mandelbox = 4) pre-seeds K >= 4 on mobile-high, remembers escalated K=16 across settles,
+    // 5. Heavy f32 fractal (Mandelbox = 4) pre-seeds K >= 8 on mobile-high, remembers escalated K=16 across settles,
     // and allows applySettledLagDegradation on the first 4 tiles after reaching maxTileCount even at sampleIndex = 1!
     rerender({ fractal: 4, isInteracting: false, isDeepZoom: false });
-    expect(result.current.settledTileCount).toBe(4);
+    expect(result.current.settledTileCount).toBe(8);
 
     // Escalate K: 4 -> 16 on Sample 1 (sampleIndex = 1)
     now += 100;

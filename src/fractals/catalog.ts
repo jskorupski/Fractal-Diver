@@ -416,10 +416,10 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
       quality: {
         minInteractiveIterations: 10,
         defaultInteractiveIterations: 14,
-        maxInteractiveIterations: 36,
+        maxInteractiveIterations: 28,
         minSettledIterations: 14,
         defaultSettledIterations: 20,
-        maxSettledIterations: 48,
+        maxSettledIterations: 32,
         minInteractiveSteps: 48,
         interactiveSteps: 80,
         settledSteps: 400,

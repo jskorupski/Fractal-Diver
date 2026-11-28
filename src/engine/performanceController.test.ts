@@ -41,8 +41,64 @@ describe('PerformanceController (pure engine)', () => {
     );
     expect(snap.settledIterations).toBe(expectedMidIter);
     expect(snap.settledEpsilon).toBe(def2.perfProfile.quality.minSettledEpsilon);
-    // Julia has heavyF32PreSplit=true -> pre-splits Sample 0 to K=4 on mobile-high
-    expect(snap.settledTileCount).toBe(4);
+    // Julia has heavyF32PreSplit=true -> pre-splits Sample 0 to K=8 on mobile-high and cold-seeds interactiveResolutionScale=0.5
+    expect(snap.settledTileCount).toBe(8);
+    expect(snap.interactiveResolutionScale).toBeCloseTo(1 / 1.5, 6);
+  });
+
+  it('cold-seeds heavy mobile fractals without penalizing Mandelbulb/desktop-high, ignores synthetic first frames, and drops after 2 consecutive slow frames', () => {
+    const optsMobile = {
+      minInteractiveScale: 0.5,
+      tierId: 'mobile-high' as const,
+      interactiveTargetMs: 1000 / 30,
+      sliceBudgetMs: 24,
+      maxTileCount: 16,
+    };
+    const bulbCtrl = new PerformanceController(0, false, optsMobile);
+    bulbCtrl.syncContext(0, false, optsMobile);
+    expect(bulbCtrl.getSnapshot().interactiveResolutionScale).toBe(1.0);
+    expect(bulbCtrl.getSnapshot().settledTileCount).toBe(1);
+
+    // Switching to Sierpinski on mobile-high cold-seeds 0.5 interactive scale & K=8 Sample 0 pre-split
+    bulbCtrl.syncContext(3, true, optsMobile);
+    expect(bulbCtrl.getSnapshot(3).interactiveResolutionScale).toBe(0.5);
+
+    const desktopCtrl = new PerformanceController(3, false, {
+      minInteractiveScale: 0.5,
+      tierId: 'desktop-high',
+      interactiveTargetMs: 1000 / 45,
+      sliceBudgetMs: 28,
+      maxTileCount: 16,
+    });
+    desktopCtrl.syncContext(3, false, {
+      minInteractiveScale: 0.5,
+      tierId: 'desktop-high',
+      interactiveTargetMs: 1000 / 45,
+      sliceBudgetMs: 28,
+      maxTileCount: 16,
+    });
+    expect(desktopCtrl.getSnapshot().interactiveResolutionScale).toBe(1.0);
+
+    // Synthetic Frame-1 1/60 delta must not poison EMA or block 2-frame heavy-lag fast drop
+    const fastDropCtrl = new PerformanceController(0, true, optsMobile);
+    fastDropCtrl.syncContext(0, true, optsMobile);
+    expect(
+      fastDropCtrl.onFrameTime(1 / 60, 1000, {
+        mode: 'interactive',
+        isMoving: true,
+        isSyntheticFirstFrame: true,
+      }),
+    ).toBe('waiting');
+    expect(fastDropCtrl.getSnapshot().interactiveResolutionScale).toBe(1.0);
+
+    // Two real consecutive slow frames (> 2x interactive target) drop DPR immediately without waiting for frame 3
+    expect(fastDropCtrl.onFrameTime(0.085, 1100, { mode: 'interactive', isMoving: true })).toBe(
+      'waiting',
+    );
+    expect(fastDropCtrl.onFrameTime(0.085, 1200, { mode: 'interactive', isMoving: true })).toBe(
+      true,
+    );
+    expect(fastDropCtrl.getSnapshot().interactiveResolutionScale).toBeLessThan(1.0);
   });
 
   it('uses catalog perfProfile.heavyF32PreSplit and deepZoomSettledStepCap across all fractals', () => {

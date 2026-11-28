@@ -25,7 +25,7 @@ flowchart TD
 | `0` | **Mandelbulb** (`mandelbulb`) | `getMandelbulbF32` / `Df64` | Power (`8.0`, `[1.5, 24.0]`) | 3D Tilt (`0.0`, `[-3.14, 3.14]`) | Julia Morph (`0.0`, `[-1.0, 1.0]`) | `1.2` / Off | `52–120` | `0.0011` | `10–22` |
 | `1` | **Menger Sponge** (`menger`) | `getMengerSpongeF32` / `Tf` | Scale (`3.48`, `[3.0, 8.0]`) | Carve (`1.0`, `[0.0, 1.45]`) | Phase Shift (`0.0`, `[-0.5, 0.5]`) | `1.0` / Off | `64–120` | `0.0009` | `14–32` |
 | `2` | **Julia Set** (`julia`) | `getJuliaF32` / `Df64` | C Depth (`0.1`, `[-0.45, 0.45]`) | C Real (`-0.8`, `[-0.9, 0.55]`) | C Imag (`0.156`, `[-0.5, 0.5]`) | `1.2` / On (Z=0) | `56–96` | `0.0006` | `120–168` |
-| `3` | **Sierpinski** (`sierpinski`) | `getSierpinskiF32` / `Df64` | Scale (`1.75`, `[1.25, 2.15]`) | Spiral Twist (`0.0`, `[-3.14, 3.14]`) | Apex Stretch (`1.0`, `[0.5, 1.35]`) | `1.0` / Off | `48–80` | `0.0011` | `20–48` |
+| `3` | **Sierpinski** (`sierpinski`) | `getSierpinskiF32` / `Df64` | Scale (`1.75`, `[1.25, 2.15]`) | Spiral Twist (`0.0`, `[-3.14, 3.14]`) | Apex Stretch (`1.0`, `[0.5, 1.35]`) | `1.0` / Off | `48–80` | `0.0011` | `20–32` |
 | `4` | **Mandelbox** (`mandelbox`) | `getMandelboxF32` / `Df64` | Scale (`2.0`, `[1.65, 3.8]`) | Min Radius (`0.135`, `[0.01, 1.1]`) | Fixed Radius (`1.0`, `[0.5, 1.65]`) | `0.15` / Off | `56–100` | `0.0011` | `36–80` |
 | `5` | **Apollonian** (`apollonian`) | `getApollonianF32` / `Df64` | Scale (`1.0`, `[0.75, 1.85]`) | Lattice Twist (`0.0`, `[-1.0, 1.0]`) | Cell Shift (`0.0`, `[-1.0, 1.0]`) | `1.5` / On (Z=0) | `72–96` | `0.00085` | `14–48` |
 

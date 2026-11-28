@@ -2833,4 +2833,130 @@ describe('FractalCanvas Component', () => {
       rafSpy.mockRestore();
     }
   });
+
+  it('emits isSyntheticFirstFrame on frame 1 and propagates non-blocking queue.onSubmittedWorkDone duration only during active interaction', async () => {
+    const { WebGPURenderer, RenderTarget } = await import('three/webgpu');
+    let resolveWorkDone!: () => void;
+    const onSubmittedWorkDone = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveWorkDone = resolve;
+        }),
+    );
+    const rendererMock = createMockRenderer({
+      backend: {
+        device: {
+          lost: new Promise(() => {}),
+          queue: { onSubmittedWorkDone },
+        },
+      },
+    });
+    (WebGPURenderer as any).mockImplementation(function () {
+      return rendererMock;
+    });
+    (RenderTarget as any).mockImplementation(function (w = 1, h = 1, options: Record<string, any> = {}) {
+      return {
+        width: w,
+        height: h,
+        options,
+        texture: { isRenderTargetTexture: true, width: w, height: h },
+        scissor: { set: vi.fn() },
+        setSize: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    let nowMs = 1000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    const rafCallbacks: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.push({ id, cb });
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      const idx = rafCallbacks.findIndex((item) => item.id === id);
+      if (idx !== -1) rafCallbacks.splice(idx, 1);
+    });
+
+    try {
+      const onFrameTime = vi.fn();
+      const { rerender, unmount } = render(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          isInteracting={false}
+          settledTileCount={1}
+          targetSettledSamples={2}
+          onFrameTime={onFrameTime}
+        />,
+      );
+
+      await act(async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+
+      const stepRaf = (ts: number) => {
+        const next = rafCallbacks.shift();
+        expect(next).toBeDefined();
+        act(() => {
+          next!.cb(ts);
+        });
+      };
+
+      // Frame 0: cold !isActivelyMoving paint -> emits isSyntheticFirstFrame: true, skips GPU probe
+      stepRaf(100);
+      expect(onFrameTime).toHaveBeenCalledTimes(1);
+      expect(onFrameTime).toHaveBeenLastCalledWith(
+        expect.any(Number),
+        false,
+        expect.objectContaining({
+          mode: 'interactive',
+          isSyntheticFirstFrame: true,
+        }),
+      );
+      expect(onSubmittedWorkDone).not.toHaveBeenCalled();
+
+      // Enter active interaction: interactive frame should arm GPU work-done timing probe
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          isInteracting={true}
+          settledTileCount={1}
+          targetSettledSamples={2}
+          onFrameTime={onFrameTime}
+        />,
+      );
+
+      stepRaf(116);
+      expect(onSubmittedWorkDone).toHaveBeenCalledTimes(1);
+      const secondMeta = onFrameTime.mock.calls[1][2];
+      expect(secondMeta.mode).toBe('interactive');
+      expect(secondMeta.isSyntheticFirstFrame).toBeUndefined();
+
+      // Advance clock by 120 ms and resolve GPU probe before next RAF (16 ms rAF delta)
+      nowMs = 1120;
+      await act(async () => {
+        resolveWorkDone();
+        await Promise.resolve();
+      });
+
+      stepRaf(132);
+      expect(onSubmittedWorkDone).toHaveBeenCalledTimes(2);
+      const thirdCall = onFrameTime.mock.calls[2];
+      expect(thirdCall[0]).toBeGreaterThanOrEqual(0.119);
+      expect(thirdCall[2].mode).toBe('interactive');
+      expect(thirdCall[2].isSyntheticFirstFrame).toBeUndefined();
+
+      unmount();
+    } finally {
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
 });
