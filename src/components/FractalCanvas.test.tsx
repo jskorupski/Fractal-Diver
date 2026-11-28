@@ -5,7 +5,8 @@
 
 import { render, screen, act } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
-import FractalCanvas, { calculateTargetDpr, getDprBounds } from './FractalCanvas';
+import FractalCanvas from './FractalCanvas';
+import { calculateTargetDpr, getDprBounds } from '../utils/dpr';
 import * as THREE from 'three';
 
 function createMockRenderer(overrides: Record<string, any> = {}) {

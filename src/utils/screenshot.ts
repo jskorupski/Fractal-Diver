@@ -22,6 +22,8 @@ import {
   createFractalUniforms,
   createPlaceholderTex,
   halton,
+  writeFractalUniforms,
+  type FractalUniformInit,
 } from './fractalPipeline';
 import {
   MAX_FOCUS_DIST,
@@ -32,6 +34,16 @@ import {
   splitVec3To3Limbs,
 } from './cpuFractalDE';
 import { canProbeHardwareFma, probeHardwareFma } from './gpuTier';
+import {
+  getRendererDevice,
+  getRendererQueue,
+  initRenderTargetSafe,
+  isRendererDeviceLost,
+  isWebGLBackend,
+  safeDisposeRenderer,
+  stopInternalAnimationLoop,
+  updateRendererNodeFrame,
+} from '../engine/threeWebGpuInterop';
 
 export interface WallpaperScreenshotProps {
   fractalType: number;
@@ -140,14 +152,7 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     placeholderTex?.dispose?.();
     geometry?.dispose?.();
     if (scene && mesh) scene.remove(mesh);
-    if (renderer) {
-      if ((renderer as any)._initialized !== false) {
-        renderer.dispose?.();
-      } else {
-        (renderer as any)._animation?.dispose?.();
-        (renderer as any).backend?.dispose?.();
-      }
-    }
+    safeDisposeRenderer(renderer);
   };
 
   try {
@@ -162,22 +167,21 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     renderer.setSize(renderWidth, renderHeight, false);
     await renderer.init();
 
-    const rendererAny = renderer as any;
-    rendererAny._animation?.stop?.();
+    stopInternalAnimationLoop(renderer);
 
-    if (rendererAny.backend?.isWebGLBackend) {
+    if (isWebGLBackend(renderer)) {
       throw new Error('WebGPU is unavailable for offscreen wallpaper capture');
     }
 
     let deviceLost = false;
-    const device = rendererAny.backend?.device;
+    const device = getRendererDevice(renderer);
     if (device?.lost) {
       device.lost.then(() => {
         deviceLost = true;
       });
     }
     const checkDeviceLost = () => {
-      if (deviceLost || rendererAny._isDeviceLost) {
+      if (deviceLost || isRendererDeviceLost(renderer)) {
         throw new Error('WebGPU device lost during wallpaper capture');
       }
     };
@@ -211,7 +215,7 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
 
     placeholderTex = createPlaceholderTex();
 
-    const uniforms = createFractalUniforms({
+    const uniformPayload: FractalUniformInit = {
       width: renderWidth,
       height: renderHeight,
       fractalType: props.fractalType,
@@ -243,7 +247,10 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
       param3: props.parameters.param3,
       baseColor: props.parameters.baseColor,
       accentColor: props.parameters.accentColor,
-    });
+    };
+
+    const uniforms = createFractalUniforms(uniformPayload);
+    writeFractalUniforms(uniforms, uniformPayload);
 
     historyTexNode = textureLoad(placeholderTex, (ivec2 as (n: unknown) => any)(screenCoordinate));
     blitTexNode = textureLoad(placeholderTex, (ivec2 as (n: unknown) => any)(screenCoordinate));
@@ -262,8 +269,8 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
       new RenderTarget(renderWidth, renderHeight, rtOptions),
     ];
 
-    rendererAny.initRenderTarget?.(rts[0]);
-    rendererAny.initRenderTarget?.(rts[1]);
+    initRenderTargetSafe(renderer, rts[0]);
+    initRenderTargetSafe(renderer, rts[1]);
 
     geometry = new THREE.PlaneGeometry(2, 2);
     mesh = new THREE.Mesh(geometry, accumMat);
@@ -275,7 +282,7 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     const syncInterval = precisionMode === 1 ? 1 : STRIP_SYNC_INTERVAL;
     const rowsPerTile = Math.max(1, Math.floor(targetTilePixels / renderWidth));
     const tileCount = Math.max(1, Math.min(renderHeight, Math.ceil(renderHeight / rowsPerTile)));
-    const queue = rendererAny.backend?.device?.queue;
+    const queue = getRendererQueue(renderer);
 
     let lastWriteIdx: 0 | 1 = 0;
     for (let s = 0; s < WALLPAPER_SAMPLES; s++) {
@@ -309,7 +316,7 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
             renderer.setRenderTarget?.(writeRT);
             writeRT.scissor?.set(0, y0, renderWidth, tileH);
             renderer.setScissorTest?.(tileCount > 1);
-            rendererAny._nodes?.nodeFrame?.update?.();
+            updateRendererNodeFrame(renderer);
             renderer.render(scene, camera);
           } finally {
             renderer.setScissorTest?.(false);
@@ -338,7 +345,7 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     renderer.setScissorTest?.(false);
     renderer.setRenderTarget?.(null);
     renderer.autoClear = true;
-    rendererAny._nodes?.nodeFrame?.update?.();
+    updateRendererNodeFrame(renderer);
     renderer.render(scene, camera);
 
     finalCanvas = document.createElement('canvas');
