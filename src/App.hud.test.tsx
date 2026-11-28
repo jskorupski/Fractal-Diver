@@ -2,7 +2,8 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as THREE from 'three';
 import App from './App';
-import { encodeViewHash } from './utils/viewHistory';
+import FractalCanvas from './components/FractalCanvas';
+import { decodeViewHash, encodeViewHash } from './utils/viewHistory';
 
 vi.mock('./components/FractalCanvas', () => ({
   default: vi.fn((props: any) => (
@@ -422,7 +423,20 @@ describe('App Studio HUD & Navigation', () => {
     expect(state.renderConfig?.flags.aoEnabled).toBe(false);
     expect(state.renderConfig?.flags.slicerInvert).toBe(true);
 
-    const hash = encodeViewHash(state.fractalType, state.view!);
+    const mockedCanvas = FractalCanvas as unknown as ReturnType<typeof vi.fn>;
+    const lastCanvasProps = mockedCanvas.mock.calls[mockedCanvas.mock.calls.length - 1][0];
+    expect(lastCanvasProps.renderConfig?.lighting.keyIntensity).toBe(1.5);
+    expect(lastCanvasProps.renderConfig?.flags.aoEnabled).toBe(false);
+    expect(lastCanvasProps.renderConfig?.flags.slicerInvert).toBe(true);
+
+    const hash = encodeViewHash(state.fractalType, {
+      ...state.view!,
+      renderConfig: state.renderConfig ?? undefined,
+    });
     expect(hash).toContain('#v=');
+    const decoded = decodeViewHash(hash);
+    expect(decoded?.renderConfig?.lighting.keyIntensity).toBe(1.5);
+    expect(decoded?.renderConfig?.flags.aoEnabled).toBe(false);
+    expect(decoded?.renderConfig?.flags.slicerInvert).toBe(true);
   });
 });

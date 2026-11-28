@@ -391,7 +391,7 @@ export default function App() {
         slicerEnabled={slicer.enabled}
         slicerOffset={slicer.offset}
         slicerAxis={slicer.axis}
-        // TODO(wave4-seam): pass currentView.renderConfig once arch-render-cfg merges
+        renderConfig={renderConfig}
         onTouchStart={interaction.handleTouchStart}
         onTouchMove={interaction.handleTouchMove}
         onTouchEnd={interaction.handleTouchEnd}

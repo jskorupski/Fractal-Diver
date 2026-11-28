@@ -114,7 +114,7 @@ export function useWallpaperExport({
         interactiveEpsilon,
         settledEpsilon,
         focalLength: targetFocalLength,
-        // TODO(wave4-seam): pass currentView.renderConfig once arch-render-cfg merges
+        renderConfig: currentView.renderConfig,
       });
     } catch (e) {
       console.error('Screenshot failed', e);
