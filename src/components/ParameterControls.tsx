@@ -3,14 +3,29 @@
  * SPDX-License-Identifier: MIT
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import { getFractalDefinition } from '../fractals/catalog';
-import { STOP_HUD_PROPS } from '../utils/theme';
+import {
+  DEFAULT_RENDER_CONFIG,
+  RENDER_CONFIG_BOUNDS,
+  type RenderConfig,
+  type RenderConfigInput,
+} from '../renderConfig/types';
+import { DockPanelShell } from './DockPanelShell';
 import { Icon } from './Icons';
+import { VernierSlider } from './VernierSlider';
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const safeHexColor = (val: string | undefined, fallback: string) =>
   typeof val === 'string' && HEX_COLOR_RE.test(val) ? val : fallback;
+
+type SculptTab = 'form' | 'light' | 'atmosphere';
+
+const SCULPT_TABS: readonly { id: SculptTab; label: string }[] = [
+  { id: 'form', label: 'Form' },
+  { id: 'light', label: 'Light' },
+  { id: 'atmosphere', label: 'Atmosphere' },
+];
 
 interface ParameterToggleProps {
   enabled: boolean;
@@ -41,6 +56,7 @@ interface ParameterPanelProps {
     baseColor?: string;
     accentColor?: string;
   };
+  renderConfig?: RenderConfig;
   enabled: boolean;
   onUpdate: (updates: {
     param1?: number;
@@ -49,6 +65,7 @@ interface ParameterPanelProps {
     baseColor?: string;
     accentColor?: string;
   }) => void;
+  onUpdateRenderConfig?: (updates: RenderConfigInput) => void;
   onResetParams?: () => void;
   onClose?: () => void;
   isDragging: boolean;
@@ -60,8 +77,10 @@ interface ParameterPanelProps {
 export const ParameterPanel: React.FC<ParameterPanelProps> = ({
   fractalType,
   parameters,
+  renderConfig = DEFAULT_RENDER_CONFIG,
   enabled,
   onUpdate,
+  onUpdateRenderConfig,
   onResetParams,
   onClose,
   isDragging,
@@ -69,12 +88,9 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
   setIsDragging,
   setDraggingParam,
 }) => {
-  if (!enabled) return null;
+  const [activeTab, setActiveTab] = useState<SculptTab>('form');
 
-  const stopSliderDrag = () => {
-    setIsDragging(false);
-    setDraggingParam(null);
-  };
+  if (!enabled) return null;
 
   const def = getFractalDefinition(fractalType);
   const specs = def.paramSpecs;
@@ -84,6 +100,10 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
   const safeBase = safeHexColor(parameters.baseColor, '#6699ff');
   const safeAccent = safeHexColor(parameters.accentColor, '#3366cc');
   const fadeOthers = isParamDrag ? 'opacity-0 pointer-events-none' : 'opacity-100';
+
+  const defL = DEFAULT_RENDER_CONFIG.lighting;
+  const defM = DEFAULT_RENDER_CONFIG.material;
+  const defA = DEFAULT_RENDER_CONFIG.atmosphere;
 
   const handleReset = () => {
     if (onResetParams) onResetParams();
@@ -96,146 +116,332 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
         accentColor: defaults.accentColor,
       });
     }
+    onUpdateRenderConfig?.(DEFAULT_RENDER_CONFIG);
   };
 
   return (
-    <div
-      data-testid="parameters-panel"
-      {...STOP_HUD_PROPS}
-      className={`fd-dock-panel-host fd-panel-shell fd-panel-scroll sm:w-[368px] animate-in fade-in slide-in-from-bottom-4 ${
-        isParamDrag ? 'bg-transparent border-transparent fd-ghost-bg' : 'fd-surface-panel'
-      } ${isDragging && !isParamDrag ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+    <DockPanelShell
+      testId="parameters-panel"
+      kicker={fractalName}
+      title="Sculpt"
+      widthClass="sm:w-[368px]"
+      isOwnDrag={isParamDrag}
+      isHiddenByOtherDrag={isDragging && !isParamDrag}
+      fadeChrome={isParamDrag}
+      onClose={onClose}
+      closeLabel="Close sculpt panel"
+      headerActions={
+        <button
+          type="button"
+          onClick={handleReset}
+          aria-label="Reset fractal parameters"
+          title="Reset parameters to defaults (keeps camera)"
+          className="fd-focus fd-close-btn min-h-11 sm:min-h-8 px-3 sm:px-2.5 gap-1.5 text-[11px] font-medium"
+        >
+          <Icon name="reset" size={12} />
+          <span>Reset</span>
+        </button>
+      }
     >
-      <div aria-hidden="true" className={`fd-drag-handle sm:hidden ${fadeOthers}`} />
+      <div
+        role="tablist"
+        aria-label="Sculpt sections"
+        className={`fd-seg grid grid-cols-3 w-full transition-opacity ${fadeOthers}`}
+      >
+        {SCULPT_TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={`fd-focus min-h-9 sm:min-h-7 text-[11px] font-medium transition-colors cursor-pointer ${
+              activeTab === tab.id
+                ? 'fd-accent-pill font-semibold'
+                : 'fd-muted hover:text-white hover:bg-white/5'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
 
-      <div className="flex flex-col gap-3">
-        <div className={`fd-panel-head transition-opacity ${fadeOthers}`}>
-          <div className="flex flex-col min-w-0">
-            <span className="fd-kicker truncate">{fractalName}</span>
-            <span className="font-serif text-lg fd-ink leading-tight">Sculpt</span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+      {activeTab === 'form' && (
+        <>
+          {specs.map((spec) => (
+            <VernierSlider
+              key={spec.key}
+              paramKey={spec.key}
+              label={spec.label}
+              value={parameters[spec.key]}
+              defaultValue={defaults[spec.key]}
+              min={spec.min}
+              max={spec.max}
+              step={spec.step}
+              decimals={spec.step < 0.01 ? 3 : 2}
+              draggingParam={draggingParam}
+              setIsDragging={setIsDragging}
+              setDraggingParam={setDraggingParam}
+              onChange={(v) => onUpdate({ [spec.key]: v })}
+            />
+          ))}
+
+          <div className={`flex items-center gap-2 pt-2.5 border-t transition-opacity ${fadeOthers}`}>
+            <label className="fd-color-well">
+              <input
+                type="color"
+                aria-label="Primary Tone"
+                value={safeBase}
+                onChange={(e) => onUpdate({ baseColor: e.target.value })}
+                className="fd-color-input fd-focus-out w-7 h-7 rounded-xs cursor-pointer shrink-0"
+              />
+              <span className="flex flex-col min-w-0">
+                <span className="text-[10px] fd-muted leading-tight">Primary</span>
+                <span className="text-[11px] font-mono uppercase fd-ink tabular-nums truncate">{safeBase}</span>
+              </span>
+            </label>
+
             <button
               type="button"
-              onClick={handleReset}
-              aria-label="Reset fractal parameters"
-              title="Reset parameters to defaults (keeps camera)"
-              className="fd-focus fd-close-btn min-h-11 sm:min-h-8 px-3 sm:px-2.5 gap-1.5 text-[11px] font-medium"
+              onClick={() => onUpdate({ baseColor: safeAccent, accentColor: safeBase })}
+              aria-label="Swap primary and accent colors"
+              title="Swap Primary & Accent colors"
+              className="fd-focus fd-close-btn min-w-11 min-h-11 sm:min-w-9 sm:min-h-9 fd-muted"
             >
-              <Icon name="reset" size={12} />
-              <span>Reset</span>
+              <Icon name="swap" size={14} />
             </button>
-            {onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close sculpt panel"
-                className="fd-focus fd-close-btn fd-close-sq"
-              >
-                <Icon name="close" size={14} />
-              </button>
-            )}
+
+            <label className="fd-color-well">
+              <input
+                type="color"
+                aria-label="Accent Tone"
+                value={safeAccent}
+                onChange={(e) => onUpdate({ accentColor: e.target.value })}
+                className="fd-color-input fd-focus-out w-7 h-7 rounded-xs cursor-pointer shrink-0"
+              />
+              <span className="flex flex-col min-w-0">
+                <span className="text-[10px] fd-muted leading-tight">Accent</span>
+                <span className="text-[11px] font-mono uppercase fd-ink tabular-nums truncate">{safeAccent}</span>
+              </span>
+            </label>
           </div>
-        </div>
+        </>
+      )}
 
-        {specs.map((spec) => {
-          const val = parameters[spec.key];
-          const defVal = defaults[spec.key];
-          const decimals = spec.step < 0.01 ? 3 : 2;
-          const span = Math.max(1e-6, spec.max - spec.min);
-          const pct = Math.max(0, Math.min(100, ((val - spec.min) / span) * 100));
-          const defPct = Math.max(0, Math.min(100, ((defVal - spec.min) / span) * 100));
-          const isBipolar = spec.min < 0 && spec.max > 0;
-          const zeroPct = isBipolar ? ((0 - spec.min) / span) * 100 : 0;
-          const fillLeft = isBipolar ? Math.min(zeroPct, pct) : 0;
-          const fillWidth = isBipolar ? Math.abs(pct - zeroPct) : pct;
+      {activeTab === 'light' && (
+        <>
+          <VernierSlider
+            paramKey="rc-keyIntensity"
+            label="Key Intensity"
+            value={renderConfig.lighting.keyIntensity}
+            defaultValue={defL.keyIntensity}
+            min={RENDER_CONFIG_BOUNDS.lighting.keyIntensity[0]}
+            max={RENDER_CONFIG_BOUNDS.lighting.keyIntensity[1]}
+            step={0.02}
+            draggingParam={draggingParam}
+            setIsDragging={setIsDragging}
+            setDraggingParam={setDraggingParam}
+            onChange={(v) => onUpdateRenderConfig?.({ lighting: { keyIntensity: v } })}
+          />
+          <VernierSlider
+            paramKey="rc-fillIntensity"
+            label="Fill Intensity"
+            value={renderConfig.lighting.fillIntensity}
+            defaultValue={defL.fillIntensity}
+            min={RENDER_CONFIG_BOUNDS.lighting.fillIntensity[0]}
+            max={RENDER_CONFIG_BOUNDS.lighting.fillIntensity[1]}
+            step={0.02}
+            draggingParam={draggingParam}
+            setIsDragging={setIsDragging}
+            setDraggingParam={setDraggingParam}
+            onChange={(v) => onUpdateRenderConfig?.({ lighting: { fillIntensity: v } })}
+          />
+          <VernierSlider
+            paramKey="rc-ambient"
+            label="Ambient"
+            value={renderConfig.lighting.ambient}
+            defaultValue={defL.ambient}
+            min={RENDER_CONFIG_BOUNDS.lighting.ambient[0]}
+            max={RENDER_CONFIG_BOUNDS.lighting.ambient[1]}
+            step={0.01}
+            draggingParam={draggingParam}
+            setIsDragging={setIsDragging}
+            setDraggingParam={setDraggingParam}
+            onChange={(v) => onUpdateRenderConfig?.({ lighting: { ambient: v } })}
+          />
+          <VernierSlider
+            paramKey="rc-specStrength"
+            label="Specular"
+            value={renderConfig.lighting.specStrength}
+            defaultValue={defL.specStrength}
+            min={RENDER_CONFIG_BOUNDS.lighting.specStrength[0]}
+            max={RENDER_CONFIG_BOUNDS.lighting.specStrength[1]}
+            step={0.01}
+            draggingParam={draggingParam}
+            setIsDragging={setIsDragging}
+            setDraggingParam={setDraggingParam}
+            onChange={(v) => onUpdateRenderConfig?.({ lighting: { specStrength: v } })}
+          />
+          <VernierSlider
+            paramKey="rc-specPower"
+            label="Spec Power"
+            value={renderConfig.lighting.specPower}
+            defaultValue={defL.specPower}
+            min={RENDER_CONFIG_BOUNDS.lighting.specPower[0]}
+            max={RENDER_CONFIG_BOUNDS.lighting.specPower[1]}
+            step={1}
+            decimals={0}
+            draggingParam={draggingParam}
+            setIsDragging={setIsDragging}
+            setDraggingParam={setDraggingParam}
+            onChange={(v) => onUpdateRenderConfig?.({ lighting: { specPower: v } })}
+          />
+          <VernierSlider
+            paramKey="rc-rimStrength"
+            label="Rim Light"
+            value={renderConfig.lighting.rimStrength}
+            defaultValue={defL.rimStrength}
+            min={RENDER_CONFIG_BOUNDS.lighting.rimStrength[0]}
+            max={RENDER_CONFIG_BOUNDS.lighting.rimStrength[1]}
+            step={0.01}
+            draggingParam={draggingParam}
+            setIsDragging={setIsDragging}
+            setDraggingParam={setDraggingParam}
+            onChange={(v) => onUpdateRenderConfig?.({ lighting: { rimStrength: v } })}
+          />
+          <VernierSlider
+            paramKey="rc-exposure"
+            label="Exposure"
+            value={renderConfig.material.exposure}
+            defaultValue={defM.exposure}
+            min={RENDER_CONFIG_BOUNDS.material.exposure[0]}
+            max={RENDER_CONFIG_BOUNDS.material.exposure[1]}
+            step={0.02}
+            draggingParam={draggingParam}
+            setIsDragging={setIsDragging}
+            setDraggingParam={setDraggingParam}
+            onChange={(v) => onUpdateRenderConfig?.({ material: { exposure: v } })}
+          />
+        </>
+      )}
 
-          return (
-            <div
-              key={spec.key}
-              className={`flex flex-col gap-0.5 transition-opacity ${
-                draggingParam && draggingParam !== spec.key ? 'opacity-0 pointer-events-none' : 'opacity-100'
+      {activeTab === 'atmosphere' && (
+        <>
+          <div className={`flex items-center justify-between gap-2 transition-opacity ${fadeOthers}`}>
+            <span className="text-xs font-medium fd-muted">Ambient Occlusion</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={renderConfig.flags.aoEnabled}
+              aria-label="Enable ambient occlusion"
+              onClick={() =>
+                onUpdateRenderConfig?.({ flags: { aoEnabled: !renderConfig.flags.aoEnabled } })
+              }
+              className={`fd-focus min-h-9 sm:min-h-7 px-3 rounded-xs border text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
+                renderConfig.flags.aoEnabled
+                  ? 'fd-accent-pill'
+                  : 'bg-white/5 fd-subtle hover:text-white'
               }`}
             >
-              <div className={`flex justify-between items-baseline ${isParamDrag ? 'fd-drag-shadow' : ''}`}>
-                <span className="text-xs font-medium fd-ink">{spec.label}</span>
-                <span className="text-xs font-mono font-medium fd-accent-text tabular-nums">
-                  {val.toFixed(decimals)}
+              {renderConfig.flags.aoEnabled ? 'On' : 'Off'}
+            </button>
+          </div>
+          <VernierSlider
+            paramKey="rc-aoStrength"
+            label="AO Strength"
+            value={renderConfig.atmosphere.aoStrength}
+            defaultValue={defA.aoStrength}
+            min={RENDER_CONFIG_BOUNDS.atmosphere.aoStrength[0]}
+            max={RENDER_CONFIG_BOUNDS.atmosphere.aoStrength[1]}
+            step={0.02}
+            draggingParam={draggingParam}
+            setIsDragging={setIsDragging}
+            setDraggingParam={setDraggingParam}
+            onChange={(v) => onUpdateRenderConfig?.({ atmosphere: { aoStrength: v } })}
+          />
+
+          <div className={`flex items-center justify-between gap-2 pt-1 border-t transition-opacity ${fadeOthers}`}>
+            <span className="text-xs font-medium fd-muted">Distance Fog</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={renderConfig.flags.fogEnabled}
+              aria-label="Enable distance fog"
+              onClick={() =>
+                onUpdateRenderConfig?.({ flags: { fogEnabled: !renderConfig.flags.fogEnabled } })
+              }
+              className={`fd-focus min-h-9 sm:min-h-7 px-3 rounded-xs border text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
+                renderConfig.flags.fogEnabled
+                  ? 'fd-accent-pill'
+                  : 'bg-white/5 fd-subtle hover:text-white'
+              }`}
+            >
+              {renderConfig.flags.fogEnabled ? 'On' : 'Off'}
+            </button>
+          </div>
+          <VernierSlider
+            paramKey="rc-fogDensity"
+            label="Fog Density"
+            value={renderConfig.atmosphere.fogDensity}
+            defaultValue={defA.fogDensity}
+            min={RENDER_CONFIG_BOUNDS.atmosphere.fogDensity[0]}
+            max={RENDER_CONFIG_BOUNDS.atmosphere.fogDensity[1]}
+            step={0.01}
+            draggingParam={draggingParam}
+            setIsDragging={setIsDragging}
+            setDraggingParam={setDraggingParam}
+            onChange={(v) => onUpdateRenderConfig?.({ atmosphere: { fogDensity: v } })}
+          />
+          <VernierSlider
+            paramKey="rc-fogStart"
+            label="Fog Start"
+            value={renderConfig.atmosphere.fogStart}
+            defaultValue={defA.fogStart}
+            min={RENDER_CONFIG_BOUNDS.atmosphere.fogStart[0]}
+            max={RENDER_CONFIG_BOUNDS.atmosphere.fogStart[1]}
+            step={0.1}
+            decimals={1}
+            draggingParam={draggingParam}
+            setIsDragging={setIsDragging}
+            setDraggingParam={setDraggingParam}
+            onChange={(v) => onUpdateRenderConfig?.({ atmosphere: { fogStart: v } })}
+          />
+
+          <div className={`flex items-center gap-2 pt-2.5 border-t transition-opacity ${fadeOthers}`}>
+            <label className="fd-color-well">
+              <input
+                type="color"
+                aria-label="Fog Color"
+                value={safeHexColor(renderConfig.atmosphere.fogColor, '#000000')}
+                onChange={(e) => onUpdateRenderConfig?.({ atmosphere: { fogColor: e.target.value } })}
+                className="fd-color-input fd-focus-out w-7 h-7 rounded-xs cursor-pointer shrink-0"
+              />
+              <span className="flex flex-col min-w-0">
+                <span className="text-[10px] fd-muted leading-tight">Fog</span>
+                <span className="text-[11px] font-mono uppercase fd-ink tabular-nums truncate">
+                  {safeHexColor(renderConfig.atmosphere.fogColor, '#000000')}
                 </span>
-              </div>
-              <div className="fd-slider-box">
-                <div aria-hidden="true" className="fd-rail">
-                  <div className="fd-rail-fill" style={{ left: `${fillLeft}%`, width: `${fillWidth}%` }} />
-                  <span className="fd-rail-tick" style={{ left: `${defPct}%` }} />
-                </div>
-                <input
-                  type="range"
-                  aria-label={spec.label}
-                  min={spec.min}
-                  max={spec.max}
-                  step={spec.step}
-                  value={val}
-                  onDoubleClick={() => onUpdate({ [spec.key]: defVal })}
-                  onMouseDown={(e) => {
-                    if (e.button !== 0) return;
-                    setIsDragging(true);
-                    setDraggingParam(spec.key);
-                  }}
-                  onMouseUp={stopSliderDrag}
-                  onTouchStart={() => {
-                    setIsDragging(true);
-                    setDraggingParam(spec.key);
-                  }}
-                  onTouchEnd={stopSliderDrag}
-                  onTouchCancel={stopSliderDrag}
-                  onChange={(e) => onUpdate({ [spec.key]: parseFloat(e.target.value) })}
-                  className="fd-range w-full h-9 sm:h-7 cursor-pointer relative z-10 focus-visible:outline-none"
-                />
-              </div>
-            </div>
-          );
-        })}
+              </span>
+            </label>
 
-        <div className={`flex items-center gap-2 pt-2.5 border-t transition-opacity ${fadeOthers}`}>
-          <label className="fd-color-well">
-            <input
-              type="color"
-              aria-label="Primary Tone"
-              value={safeBase}
-              onChange={(e) => onUpdate({ baseColor: e.target.value })}
-              className="fd-color-input fd-focus-out w-7 h-7 rounded-xs cursor-pointer shrink-0"
-            />
-            <span className="flex flex-col min-w-0">
-              <span className="text-[10px] fd-muted leading-tight">Primary</span>
-              <span className="text-[11px] font-mono uppercase fd-ink tabular-nums truncate">{safeBase}</span>
-            </span>
-          </label>
-
-          <button
-            type="button"
-            onClick={() => onUpdate({ baseColor: safeAccent, accentColor: safeBase })}
-            aria-label="Swap primary and accent colors"
-            title="Swap Primary & Accent colors"
-            className="fd-focus fd-close-btn min-w-11 min-h-11 sm:min-w-9 sm:min-h-9 fd-muted"
-          >
-            <Icon name="swap" size={14} />
-          </button>
-
-          <label className="fd-color-well">
-            <input
-              type="color"
-              aria-label="Accent Tone"
-              value={safeAccent}
-              onChange={(e) => onUpdate({ accentColor: e.target.value })}
-              className="fd-color-input fd-focus-out w-7 h-7 rounded-xs cursor-pointer shrink-0"
-            />
-            <span className="flex flex-col min-w-0">
-              <span className="text-[10px] fd-muted leading-tight">Accent</span>
-              <span className="text-[11px] font-mono uppercase fd-ink tabular-nums truncate">{safeAccent}</span>
-            </span>
-          </label>
-        </div>
-      </div>
-    </div>
+            <label className="fd-color-well">
+              <input
+                type="color"
+                aria-label="Sky Color"
+                value={safeHexColor(renderConfig.atmosphere.skyColor, '#000000')}
+                onChange={(e) => onUpdateRenderConfig?.({ atmosphere: { skyColor: e.target.value } })}
+                className="fd-color-input fd-focus-out w-7 h-7 rounded-xs cursor-pointer shrink-0"
+              />
+              <span className="flex flex-col min-w-0">
+                <span className="text-[10px] fd-muted leading-tight">Sky</span>
+                <span className="text-[11px] font-mono uppercase fd-ink tabular-nums truncate">
+                  {safeHexColor(renderConfig.atmosphere.skyColor, '#000000')}
+                </span>
+              </span>
+            </label>
+          </div>
+        </>
+      )}
+    </DockPanelShell>
   );
 };

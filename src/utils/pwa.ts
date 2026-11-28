@@ -7,6 +7,15 @@ export const IDLE_UPDATE_RELOAD_MS = 5 * 60 * 1000;
 export const UPDATE_CHECK_THROTTLE_MS = 60_000;
 export const PWA_RELOAD_VIEW_STORAGE_KEY = 'fractal-diver:pwa-reload-view';
 
+/** Returns `true` when running inside an installed standalone PWA shell. */
+export function isStandaloneDisplayMode(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return Boolean(
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+      (navigator as { standalone?: boolean }).standalone,
+  );
+}
+
 export interface PwaReloadHooks {
   canReload?: () => boolean;
   beforeReload?: () => void;

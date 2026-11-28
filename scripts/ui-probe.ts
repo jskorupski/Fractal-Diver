@@ -7,15 +7,28 @@ import {
   auditViewportGeometry,
   createConfiguredContext,
   createViewportContext,
+  measurePngPixelStats,
   parseViewportSpec,
+  resetDebugView,
+  setDebugPanels,
+  setDebugView,
+  setHudHidden,
   verifyPwaOfflineReadiness,
   waitForFractalSettled,
   withHarnessSession,
+  type DebugBridgeState,
   type LayoutAuditReport,
+  type PngPixelStats,
   type PwaOfflineReport,
   type RuntimeErrorCollector,
   type ViewportPreset,
 } from './lib/agent-harness.js';
+import {
+  BUILTIN_SCENES,
+  DEFAULT_SCENES,
+  VALID_PANELS,
+  expandSceneSpec,
+} from './lib/scene-spec.js';
 import { FRACTAL_NAMES } from '../src/constants/fractals.js';
 import {
   DEFAULT_REMOTE_PREVIEW_MAX_BYTES,
@@ -23,33 +36,15 @@ import {
   formatByteSize,
 } from './lib/preview-image-limit.js';
 
-const BUILTIN_SCENES = new Set([
-  'default',
-  'mandelbox',
-  'mandelbulb',
-  'parameters',
-  'slicer',
-  'debug',
-  'select-open',
-  'hud-hidden',
-  'custom',
-]);
+export { expandSceneSpec };
 
-const DEFAULT_SCENES = ['default', 'mandelbox', 'parameters', 'slicer'];
-
-const VALID_PANELS = new Set(['params', 'slicer', 'debug']);
-
-export interface PixelStats {
-  nonBlackRatio: number;
-  lumaStdDev: number;
-  blackout: boolean;
-}
+export type PixelStats = Pick<PngPixelStats, 'nonBlackRatio' | 'lumaStdDev' | 'blackout'>;
 
 export interface ProbeCaptureRecord {
   scene: string;
   viewport: string;
   file: string;
-  settledState: Record<string, unknown>;
+  settledState: DebugBridgeState;
   audit: LayoutAuditReport | null;
   errors: RuntimeErrorCollector;
   pixelStats?: PixelStats;
@@ -70,54 +65,6 @@ interface CliOptions {
   pwaCheck: boolean;
   compressPreviews: boolean;
   maxPreviewBytes: number;
-}
-
-/**
- * Expand a comma-separated `--scene` spec (`catalog`, `fractal-<id>`, or built-in names)
- * into concrete ordered scene identifiers.
- */
-export function expandSceneSpec(sceneArg: string, hasCustomView = false): string[] {
-  const trimmed = sceneArg.trim();
-  if (!trimmed) {
-    if (hasCustomView) return ['custom'];
-    throw new Error('At least one --scene must be specified.');
-  }
-
-  const expanded: string[] = [];
-  for (const token of trimmed.split(',').map((s) => s.trim()).filter(Boolean)) {
-    if (token === 'catalog') {
-      const sortedIds = Object.keys(FRACTAL_NAMES).sort((a, b) => Number(a) - Number(b));
-      for (const id of sortedIds) {
-        expanded.push(`fractal-${id}`);
-      }
-      continue;
-    }
-
-    if (token.startsWith('fractal-')) {
-      const id = token.slice('fractal-'.length);
-      if (Object.prototype.hasOwnProperty.call(FRACTAL_NAMES, id)) {
-        expanded.push(token);
-        continue;
-      }
-      throw new Error(
-        `Unknown fractal id "${id}" in scene "${token}". Known IDs: ${Object.keys(FRACTAL_NAMES).join(', ')}`,
-      );
-    }
-
-    if (BUILTIN_SCENES.has(token)) {
-      expanded.push(token);
-      continue;
-    }
-
-    throw new Error(
-      `Unknown scene "${token}". Valid scenes: catalog, fractal-<id>, ${Array.from(BUILTIN_SCENES).join(', ')}`,
-    );
-  }
-
-  if (expanded.length === 0) {
-    throw new Error('At least one --scene must be specified.');
-  }
-  return expanded;
 }
 
 function printHelp(): void {
@@ -253,7 +200,7 @@ async function applyScene(
   page: Page,
   scene: string,
   options: { viewJson: Record<string, unknown> | null; panels: string[] },
-): Promise<Record<string, unknown>> {
+): Promise<DebugBridgeState> {
   const openListbox = page.getByRole('listbox');
   if (await openListbox.isVisible().catch(() => false)) {
     await page.keyboard.press('Escape');
@@ -261,56 +208,32 @@ async function applyScene(
   }
 
   // Always start from clean panels and hidden override stylesheet reset
-  await page.evaluate(() => {
-    document.getElementById('probe-hide-hud-style')?.remove();
-    const dbg = (window as unknown as {
-      __FRACTAL_DIVER_DEBUG__?: {
-        resetView: (t?: number) => void;
-        setPanels: (p: { paramsEnabled?: boolean; slicerExpanded?: boolean; debugExpanded?: boolean }) => void;
-      };
-    }).__FRACTAL_DIVER_DEBUG__;
-    if (!dbg) throw new Error('Missing __FRACTAL_DIVER_DEBUG__ bridge on window');
-    dbg.setPanels({ paramsEnabled: false, slicerExpanded: false, debugExpanded: false });
-    dbg.resetView(0);
-  });
+  await setHudHidden(page, false);
+  await setDebugPanels(page, { paramsEnabled: false, slicerExpanded: false, debugExpanded: false });
+  await resetDebugView(page, 0);
 
   if (scene.startsWith('fractal-')) {
     const id = Number(scene.slice('fractal-'.length));
-    await page.evaluate((targetId) => {
-      const dbg = (window as unknown as {
-        __FRACTAL_DIVER_DEBUG__: { resetView: (t?: number) => void };
-      }).__FRACTAL_DIVER_DEBUG__;
-      dbg.resetView(targetId);
-    }, id);
+    await resetDebugView(page, id);
   } else if (scene === 'mandelbox') {
-    await page.evaluate(() => {
-      const dbg = (window as unknown as {
-        __FRACTAL_DIVER_DEBUG__: { setView: (u: Record<string, unknown>) => void };
-      }).__FRACTAL_DIVER_DEBUG__;
-      dbg.setView({
-        fractalType: 4,
-        zoom: 0.23,
-        offset: [-0.6, 0.04, 0.45],
-        rotationEuler: [0.38, 0.66, -0.09],
-        parameters: {
-          param1: 1.92,
-          param2: 0.22,
-          param3: 1.0,
-          baseColor: '#ec4899',
-          accentColor: '#22d3ee',
-        },
-      });
+    await setDebugView(page, {
+      fractalType: 4,
+      zoom: 0.23,
+      offset: [-0.6, 0.04, 0.45],
+      rotationEuler: [0.38, 0.66, -0.09],
+      parameters: {
+        param1: 1.92,
+        param2: 0.22,
+        param3: 1.0,
+        baseColor: '#ec4899',
+        accentColor: '#22d3ee',
+      },
     });
   } else if (scene === 'mandelbulb') {
-    await page.evaluate(() => {
-      const dbg = (window as unknown as {
-        __FRACTAL_DIVER_DEBUG__: { setView: (u: Record<string, unknown>) => void };
-      }).__FRACTAL_DIVER_DEBUG__;
-      dbg.setView({
-        fractalType: 0,
-        zoom: 0.68,
-        rotationEuler: [0.22, -0.45, 0.08],
-      });
+    await setDebugView(page, {
+      fractalType: 0,
+      zoom: 0.68,
+      rotationEuler: [0.22, -0.45, 0.08],
     });
   } else if (scene === 'parameters') {
     await page.getByTestId('sculpt-toggle').click();
@@ -323,65 +246,38 @@ async function applyScene(
       await axisBtn.click();
     }
   } else if (scene === 'debug') {
-    await page.evaluate(() => {
-      const dbg = (window as unknown as {
-        __FRACTAL_DIVER_DEBUG__: { setPanels: (p: { debugExpanded?: boolean }) => void };
-      }).__FRACTAL_DIVER_DEBUG__;
-      dbg.setPanels({ debugExpanded: true });
-    });
+    await setDebugPanels(page, { debugExpanded: true });
     await page.getByText(/Engine Telemetry/i).waitFor({ state: 'visible', timeout: 5000 });
   } else if (scene === 'hud-hidden') {
-    await page.evaluate(() => {
-      const dbg = (window as unknown as {
-        __FRACTAL_DIVER_DEBUG__: { setView: (u: Record<string, unknown>) => void };
-      }).__FRACTAL_DIVER_DEBUG__;
-      dbg.setView({
-        fractalType: 4,
-        zoom: 0.23,
-        offset: [-0.6, 0.04, 0.45],
-        rotationEuler: [0.38, 0.66, -0.09],
-        parameters: {
-          param1: 1.92,
-          param2: 0.22,
-          param3: 1.0,
-          baseColor: '#ec4899',
-          accentColor: '#22d3ee',
-        },
-      });
-      const style = document.createElement('style');
-      style.id = 'probe-hide-hud-style';
-      style.textContent =
-        'main[data-testid="app-container"] > :not(:has(canvas)) { opacity: 0 !important; pointer-events: none !important; }';
-      document.head.appendChild(style);
+    await setDebugView(page, {
+      fractalType: 4,
+      zoom: 0.23,
+      offset: [-0.6, 0.04, 0.45],
+      rotationEuler: [0.38, 0.66, -0.09],
+      parameters: {
+        param1: 1.92,
+        param2: 0.22,
+        param3: 1.0,
+        baseColor: '#ec4899',
+        accentColor: '#22d3ee',
+      },
     });
+    await setHudHidden(page, true);
   }
 
   if (options.viewJson) {
-    await page.evaluate((viewUpdate) => {
-      const dbg = (window as unknown as {
-        __FRACTAL_DIVER_DEBUG__: { setView: (u: Record<string, unknown>) => void };
-      }).__FRACTAL_DIVER_DEBUG__;
-      dbg.setView(viewUpdate);
-    }, options.viewJson);
+    await setDebugView(page, options.viewJson);
   }
 
   if (options.panels.length > 0) {
-    await page.evaluate((panelList) => {
-      const dbg = (window as unknown as {
-        __FRACTAL_DIVER_DEBUG__: {
-          setView: (u: Record<string, unknown>) => void;
-          setPanels: (p: { paramsEnabled?: boolean; slicerExpanded?: boolean; debugExpanded?: boolean }) => void;
-        };
-      }).__FRACTAL_DIVER_DEBUG__;
-      if (panelList.includes('slicer')) {
-        dbg.setView({ slicer: { enabled: true } });
-      }
-      dbg.setPanels({
-        ...(panelList.includes('params') ? { paramsEnabled: true } : {}),
-        ...(panelList.includes('slicer') ? { slicerExpanded: true } : {}),
-        ...(panelList.includes('debug') ? { debugExpanded: true } : {}),
-      });
-    }, options.panels);
+    if (options.panels.includes('slicer')) {
+      await setDebugView(page, { slicer: { enabled: true } });
+    }
+    await setDebugPanels(page, {
+      ...(options.panels.includes('params') ? { paramsEnabled: true } : {}),
+      ...(options.panels.includes('slicer') ? { slicerExpanded: true } : {}),
+      ...(options.panels.includes('debug') ? { debugExpanded: true } : {}),
+    });
   }
 
   const settledState = await waitForFractalSettled(page);
@@ -397,64 +293,6 @@ interface CapturedArtifact {
   record: ProbeCaptureRecord;
   png: Buffer;
   runtimeErrorCount: number;
-}
-
-async function computePixelStats(
-  page: Page,
-  pngBuffer: Buffer,
-): Promise<PixelStats> {
-  const dataUrl = `data:image/png;base64,${pngBuffer.toString('base64')}`;
-  return await page.evaluate(async (src) => {
-    const img = new Image();
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error('Failed to load captured PNG for pixel check'));
-      img.src = src;
-    });
-
-    const w = 160;
-    const h = 100;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('2D context unavailable');
-    ctx.drawImage(img, 0, 0, w, h);
-
-    const data = ctx.getImageData(0, 0, w, h).data;
-    const xStart = Math.floor(w * 0.2);
-    const xEnd = Math.ceil(w * 0.8);
-    const yStart = Math.floor(h * 0.2);
-    const yEnd = Math.ceil(h * 0.8);
-
-    let total = 0;
-    let lit = 0;
-    let lumaSum = 0;
-    let lumaSqSum = 0;
-
-    for (let y = yStart; y < yEnd; y++) {
-      for (let x = xStart; x < xEnd; x++) {
-        const idx = (y * w + x) * 4;
-        const r = data[idx];
-        const g = data[idx + 1];
-        const b = data[idx + 2];
-        total += 1;
-        if (r + g + b > 18) lit += 1;
-        const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        lumaSum += luma;
-        lumaSqSum += luma * luma;
-      }
-    }
-
-    const mean = total > 0 ? lumaSum / total : 0;
-    const variance = total > 0 ? Math.max(0, lumaSqSum / total - mean * mean) : 0;
-    const nonBlackRatio = total > 0 ? Number((lit / total).toFixed(4)) : 0;
-    return {
-      nonBlackRatio,
-      lumaStdDev: Number(Math.sqrt(variance).toFixed(2)),
-      blackout: nonBlackRatio < 0.02,
-    };
-  }, dataUrl);
 }
 
 function escapeHtml(value: string): string {
@@ -608,7 +446,12 @@ async function main(): Promise<void> {
         try {
           const utilPage = await utilContext.newPage();
           for (const item of captured) {
-            const stats = await computePixelStats(utilPage, item.png);
+            const fullStats = await measurePngPixelStats(utilPage, item.png);
+            const stats: PixelStats = {
+              nonBlackRatio: fullStats.nonBlackRatio,
+              lumaStdDev: fullStats.lumaStdDev,
+              blackout: fullStats.blackout,
+            };
             item.record.pixelStats = stats;
             const basename = path.basename(item.record.file);
             if (stats.blackout) {
