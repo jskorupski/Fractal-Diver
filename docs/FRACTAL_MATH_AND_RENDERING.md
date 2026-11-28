@@ -1,0 +1,101 @@
+# Fractal Mathematics & WebGPU Rendering Guide
+
+This guide introduces the mathematics and rendering techniques that power Fractal Diver. It is written for developers, graphics learners, and math enthusiasts who want to understand **how** real-time 3D fractals work from the ground up—starting from basic sphere tracing and building step-by-step to $10^{13}\times$ precision and real-time shader optimizations.
+
+> **Looking for compact technical reference tables?** If you are writing shader code or using an AI coding assistant, see [`.agents/references/shader-math-spec.md`](../.agents/references/shader-math-spec.md).
+
+---
+
+## 1. Drawing Infinite Fractals Without Triangles
+
+Traditional 3D graphics engines represent objects as meshes of flat triangles. A true 3D fractal has infinite surface detail at every magnification, so no triangle mesh can capture it—zooming in would quickly expose blocky polygon edges.
+
+Instead, Fractal Diver represents every fractal implicitly with a **Distance Estimator (DE)**: a mathematical function $\text{DE}(p)$ that takes any 3D point $p$ in space and returns a guaranteed safe distance to the nearest part of the fractal surface.
+
+To render each pixel on your screen cleanly from the camera:
+
+```text
+Camera Eye ──(step d0)──▶ p1 ──(step d1)──▶ p2 ──(step d2)──▶ Surface Hit!
+                           (safe empty spheres guaranteed to contain no geometry)
+```
+
+1. **Cast a ray** forward from the camera through the pixel.
+2. **Ask $\text{DE}(p)$** how far away the fractal is from the current point $p$.
+3. **Advance along the ray** by that safe step distance—since $\text{DE}(p)$ guarantees nothing lies closer than that radius, the ray can safely skip empty space in large bounds.
+4. **Stop when the distance shrinks below a tiny surface threshold** ($\epsilon$), compute surface curvature (normals) and lighting, and shade the pixel.
+
+This algorithm is called **sphere tracing** (or raymarching). Because distance estimators evaluate pure formulas per pixel rather than reading stored vertices, zooming ten billion times tighter simply evaluates the same formula on smaller coordinates.
+
+---
+
+## 2. Six Worlds, Four Mathematical Families
+
+The six fractals in Fractal Diver span four distinct mathematical families, which is why each behaves differently as you sculpt or zoom into it:
+
+1. **Escape-Time Hypercomplex Polynomials (`Mandelbulb`, `Julia Set`)**
+   - Just as the classic 2D Mandelbrot and Julia sets iterate $z \leftarrow z^2 + c$ in complex numbers, the **Mandelbulb** transforms 3D spherical coordinates by raising radius to an exponent (**Power**) and multiplying polar/azimuth angles, while the **Julia Set** iterates quaternion squaring around a fixed 4D seed vector sliced cleanly into 3D space.
+   - Because points either stay trapped forever (forming the fractal interior) or escape to infinity, their distance estimates use a derivative-tracked **Hubbard–Douady potential** ($\frac{r \ln r}{|\nabla r|}$). Both worlds can also form hollow interior chambers that you can fly right into.
+2. **Geometric Folding Iterated Function Systems (`Menger Sponge`, `Sierpinski Tetrahedron`)**
+   - Instead of squaring polynomials, IFS fractals fold space across symmetry planes—absolute-value reflection planes for the cubic **Menger Sponge**, and diagonal planes ($x+y<0$, $x+z<0$, $y+z<0$) for the **Sierpinski Tetrahedron**—then scale and shift away from symmetry centers.
+   - Because every fold preserves Euclidean geometry away from creases, both yield **exact** or nearly exact geometric distances right up to sharp edges.
+3. **Hybrid Box & Sphere Folding (`Mandelbox`)**
+   - The **Mandelbox** combines cube clamping (`clamp(z, -1, 1) * 2 - z`) with a conditional spherical inversion inside **Min Radius** and **Fixed Radius** shells before scaling. That mixture produces architectural beams, bridges, and vaulted canyons depending on **Scale** and **Min Radius**.
+4. **Kleinian Sphere-Inversion Lattices (`Apollonian Gasket`)**
+   - The **Apollonian Gasket** repeats infinite 3D lattice wrapping (`fract`/`mod`) paired with 3D sphere inversions, creating endless packed tangencies of spheres and arches stretching infinitely in all directions.
+
+Every sculpting control in the **Form** tab feeds directly into these iteration transforms, bounded carefully so fractals morph coherently without blowing up numerically.
+
+---
+
+## 3. Breaking the 32-Bit Precision Wall ($1\times$ to $10^{13}\times$)
+
+Most GPU shaders run exclusively in standard 32-bit floating-point (`f32`), which stores about **7 decimal digits** of precision (~24 mantissa bits). That creates two hard walls as you zoom deeper:
+
+- **Wall 1 (~500× magnification)**: If the camera sits near `x = 1.0` and steps along tiny increments of `0.00001`, storing the camera position separately and subtracting it inside the shader loses low bits to floating-point rounding—causing geometry to jitter like shaking jelly blocks.
+- **Wall 2 (~2,400× magnification)**: Even with relative subtraction fixed, steps smaller than `1e-7` collide with the spacing between consecutive 32-bit floats. Normals quantize into blocky cubes and rays stop moving cleanly.
+
+Fractal Diver breaks past both walls—all the way to **$10^{13}\times$ magnification**—using a four-layer precision strategy:
+
+### Step A: Camera-Relative Coordinates (`f32` Regime)
+For overviews and moderate zooms (`< 2,400` demand), the CPU keeps the camera's true eye position in full 64-bit precision (`float64`), splits each coordinate into coarse and fine `f32` parts (`originHi + originLo`), and asks the GPU to evaluate points **centered on the eye**. Nearby surfaces sit near `(0, 0, 0)` where 32-bit floats have maximum density, giving crisp frames at high speed.
+
+### Step B: Dual-Precision Hysteresis & Double-Float Math (`df64`)
+When $\text{zoom} \cdot \max(1, |p_x|, |p_y|, |p_z|)$ crosses **`2,400`** (and dropping back only below **`1,800`** so boundaries never flicker), Fractal Diver switches seamlessly to **emulated double-float arithmetic (`df64`)**:
+- Every deep-zoom coordinate is carried as a **pair of 32-bit floats** `(hi, lo)`, reconstructing **~48 bits (~14.5 decimal digits)** of mantissa using classic error-free floating-point transforms (Knuth's `TwoSum` and Dekker's `TwoProd`).
+- Three `f32` limbs (`originHi`, `originLo`, `originSub`) travel from CPU to GPU so all 53 bits of the CPU's `float64` eye coordinate arrive losslessly.
+
+### Step C: Guarding Against Fast-Math Compilers & Broken Hardware `FMA`
+Emulated multi-precision arithmetic relies on statements like `(a + b) - a` returning exact rounding error residuals—not zero! Modern shader compilers use aggressive `-ffast-math` algebraic reassociation that silently deletes those residuals unless blocked.
+- Fractal Diver loads an opaque zero guard from a uniform buffer (`zeroMask`) and XORs floating-point bits at critical error-free steps so the compiler cannot simplify them away.
+- Even more subtly, hardware `fma(a, b, -p)` (Fused Multiply-Add) should compute exact product errors in 2 instructions—but several mobile Vulkan GPU drivers (verified on Qualcomm Adreno 750) **double-round** `fma()` inside WGSL, corrupting the low bits completely. At WebGPU startup, Fractal Diver dispatches a 1-thread compute self-test on the active GPU: GPUs that preserve exact residuals unlock the fast hardware `FMA` path, while double-rounding drivers automatically use a lean bitwise 12-bit split fallback.
+
+### Step D: 72-Bit Triple-Float Folding (`Menger Sponge`)
+Even 48 bits (`df64`) lose modulo phase alignment on the Menger Sponge past $10^{10}\times$ magnification, because every folding layer multiplies coordinates by ~3.48×. For Menger deep zoom, Fractal Diver packs all three eye limbs into **72-bit triple-float (`tf`)** numbers before performing exact range-reduced modular folding—keeping cubic arches razor-sharp all the way to $10^{13}\times$.
+
+---
+
+## 4. Making Real-Time Raymarching Fast & Artifacts-Free
+
+High-precision distance math is expensive on mobile and integrated GPUs, so Fractal Diver pairs it with several raymarching refinements:
+
+### Smooth Detail Blending (Zero LOD Popping)
+A raymarcher only needs enough fractal iterations to resolve features visible inside a single pixel's viewing cone. As you zoom in or look at closer foreground edges, the required detail depth rises continuously (`coneOctaves`). Fractal Diver blends adjacent integer iteration counts smoothly with `smoothstep` and includes a lens-angle term (`focalOctaves`) so widening the camera to Fly mode keeps crisp detail everywhere without sudden "popping" transitions.
+
+Crucially, pixel-cone thresholds use a **minimum virtual height anchor (`max(720, height * focal)`)** rather than raw low-DPR pixels during fast drags—preventing objects from swelling into thick, blobby shapes while your finger or mouse is moving.
+
+### Adaptive Over-Relaxation & Dynamic Slope Tracking
+Exact distance functions (like **Menger** and **Sierpinski**) allow standard sphere tracing with modest **over-relaxation** (`omega > 1`), stepping slightly farther than the safe radius and taking one step back if an overshoot happens.
+
+Polynomial and fold-based fractals (**Mandelbulb**, **Julia**, **Mandelbox**, **Apollonian**) are **conservative** estimators: deep in crevices, their estimator drops to `0.25–0.45×` true Euclidean distance, forcing rays to crawl in hundreds of tiny steps. Fractal Diver tracks the observed ray-to-surface slope $\frac{|d_{\text{prev}} - d|}{\Delta t}$ dynamically as the ray marches—gradually relaxing step size down toward a per-fractal safety floor (`minLip`) across long open corridors while snapping instantly back to safe `1.0×` steps on steepening corners. Rays that run out of steps right after grazing a foreground edge check their closest recorded angular approach (`bestRatio`), closing tiny pinholes cleanly against the background.
+
+### Sierpinski Conservative Early Escape
+Classic tetrahedral IFS loops keep transforming escaped points all the way out to radius $10{,}000$ (`dot(z, z) > 1e8`), burning up to ~80% of inner iterations on empty sky or grazing rays. Because every point on the Sierpinski attractor sits strictly inside a bounding sphere of radius $r_{\text{attr}} = \sqrt{2 + \text{clamp}(\text{apexStretch}, 0.5, 1.5)^2} \le 2.062$, once a folded point leaves $|z| > 16$ interactively (`|z| > 64` when settled), we can safely exit the loop early and return the strictly conservative lower bound $(|z| - r_{\text{attr}}) / s^k$. That eliminates ~60–80% of wasted inner iterations during Sierpinski drags with zero overestimation or clipping.
+
+### Fast Drag Shading, Cross-Section Cutting & Linear HDR
+- **Motion vs. Rest Divergence**: During drags, all non-triple-float worlds lower their `df64` iteration ceiling (`effectiveSettle`) and switch from 4-tap tetrahedral surface normals to 3-tap forward-difference normals anchored to the center hit (saving 25% of shading probes). Once still, full 4-tap normals and 1-tap Interleaved Gradient Noise (IGN) ambient occlusion refine cleanly over multiple samples.
+- **Cross-Section Slicer & View Peel**: World `X / Y / Z` planes and camera-relative **View Peel** fast-forward rays right across empty cut space (`Slicer Ray-Skip`) and shade flat cut interiors analytically without finite-difference probes (`phase == 6`).
+- **Single-Pass Linear HDR → ACES Filmic**: Shaders write unclamped scene-referred linear HDR color into floating-point accumulation targets and apply Three.js `ACESFilmicToneMapping` + sRGB conversion once on final display, preserving bright specular highlights and smooth anti-aliasing.
+
+---
+
+**Continue Reading:** [GPU Performance & Camera Physics →](./GPU_PERFORMANCE_AND_CAMERA.md) · [Architecture Guide →](./ARCHITECTURE.md)

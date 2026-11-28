@@ -12,7 +12,7 @@ description: >-
 
 Follow this workflow whenever modifying modular shaders under [`src/shaders/`](../../../src/shaders/), pure CPU DE evaluators under [`src/fractals/cpu/`](../../../src/fractals/cpu/) (re-exported via [`src/utils/cpuFractalDE.ts`](../../../src/utils/cpuFractalDE.ts)), [`src/fractals/catalog.ts`](../../../src/fractals/catalog.ts), or [`src/renderConfig/types.ts`](../../../src/renderConfig/types.ts).
 
-> **Math & Formula Reference**: Read [`docs/SHADER_MATH.md`](../../../docs/SHADER_MATH.md) for all exact dual-regime equations, `dfBarrier`/`zeroMask` fast-math guards, runtime `FMA` vs Lean `SPLIT` internals, per-fractal bailouts/clamps, `RenderConfig` packed uniforms, and `df64` step/iteration caps.
+> **Math & Formula Reference**: Read [`shader-math-spec.md`](../../references/shader-math-spec.md) for all exact dual-regime equations, `dfBarrier`/`zeroMask` fast-math guards, runtime `FMA` vs Lean `SPLIT` internals, per-fractal bailouts/clamps, `RenderConfig` packed uniforms, and `df64` step/iteration caps.
 
 ---
 
@@ -28,7 +28,7 @@ Follow this workflow whenever modifying modular shaders under [`src/shaders/`](.
 3. **[`src/fractals/cpu/`](../../../src/fractals/cpu/)**:
    - Add `src/fractals/cpu/<slug>.ts` mirroring the formula in `float64` (`Math.fround`-quantizing `p1`/`p2`/`p3`/`slicerOffset`, matching `getItersPerOctave` and `getMaxCpuIters`), and register in `src/fractals/cpu/index.ts`.
 4. **Tests & Docs**:
-   - Update [`src/shaders/fractalEngine.test.ts`](../../../src/shaders/fractalEngine.test.ts), [`src/fractals/catalog.test.ts`](../../../src/fractals/catalog.test.ts), [`src/utils/cpuFractalDE.test.ts`](../../../src/utils/cpuFractalDE.test.ts), [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md), [`docs/SHADER_MATH.md`](../../../docs/SHADER_MATH.md), and [`README.md`](../../../README.md).
+   - Update [`src/shaders/fractalEngine.test.ts`](../../../src/shaders/fractalEngine.test.ts), [`src/fractals/catalog.test.ts`](../../../src/fractals/catalog.test.ts), [`src/utils/cpuFractalDE.test.ts`](../../../src/utils/cpuFractalDE.test.ts), [`shader-math-spec.md`](../../references/shader-math-spec.md), [`architecture-spec.md`](../../references/architecture-spec.md), [`docs/FRACTAL_MATH_AND_RENDERING.md`](../../../docs/FRACTAL_MATH_AND_RENDERING.md), [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md), and [`README.md`](../../../README.md).
 
 ---
 

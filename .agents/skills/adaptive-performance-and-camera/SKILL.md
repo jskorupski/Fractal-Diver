@@ -12,7 +12,7 @@ description: >-
 
 Use this runbook when tuning hardware tiers, ping-pong accumulation slicing, DPR budgeting, resize/idle-sleep behavior, Powers-of-Ten camera physics, Inspect vs Fly navigation, or native-resolution wallpaper export.
 
-> **Complete Reference**: Read [`docs/CAMERA_AND_PERFORMANCE.md`](../../../docs/CAMERA_AND_PERFORMANCE.md) for all tier tables, DPR formulas, 4-tier cascade thresholds, `forceInteractiveF32` rules, 4-regime orbit geometry, and WebGPURenderer lifecycle details.
+> **Complete Reference**: Read [`camera-and-perf-spec.md`](../../references/camera-and-perf-spec.md) for all tier tables, DPR formulas, 4-tier cascade thresholds, `forceInteractiveF32` rules, 4-regime orbit geometry, and WebGPURenderer lifecycle details.
 
 ---
 

@@ -87,7 +87,7 @@ Fractal Diver is built with **WebGPU**, **Three.js Shading Language (TSL / WGSL)
 - **Adaptive Performance & Zero-Idle Refinement**: Dynamically scales interactive render resolution and raymarching detail for smooth responsiveness on phones and desktops, progressively refines settled frames cleanly across tiles, and halts background GPU work (**0% idle usage**) once converged.
 - **Responsive Navigation Physics**: Mirrors all six fractal formulas in full 64-bit precision on the CPU for instant surface picking, geometry-aware orbiting, and smooth collision-cushioned flight without waiting on GPU readbacks.
 
-If you are experienced with **fractal distance estimators**, **emulated multi-precision arithmetic**, or **WebGPU performance tuning**, see the dedicated human-oriented technical overview: **[docs/ENGINEERING_DEEP_DIVE.md](docs/ENGINEERING_DEEP_DIVE.md)**.
+To explore how the fractal distance estimators, precision arithmetic, GPU tiering, and camera physics work under the hood, start with our technical guides: **[Fractal Math & Rendering](docs/FRACTAL_MATH_AND_RENDERING.md)** and **[GPU Performance & Camera Physics](docs/GPU_PERFORMANCE_AND_CAMERA.md)**.
 
 ---
 
@@ -127,11 +127,13 @@ Open [`http://localhost:3000`](http://localhost:3000) in a WebGPU-capable browse
 
 ### Documentation
 
-- **[docs/ENGINEERING_DEEP_DIVE.md](docs/ENGINEERING_DEEP_DIVE.md)** — Human-oriented deep dive into dual/triple-precision math, raymarching optimizations, GPU tiering, and adaptive WebGPU architecture.
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System topology, fractal parameter catalog, HUD & PWA architecture, and verification strategy.
-- **[docs/SHADER_MATH.md](docs/SHADER_MATH.md)** — Reference specs for `f32`/`df64`/`72-bit tf` math, runtime `FMA` vs. lean `SPLIT`, raymarching, LOD, and WGSL compaction rules.
-- **[docs/CAMERA_AND_PERFORMANCE.md](docs/CAMERA_AND_PERFORMANCE.md)** — Reference specs for `CameraState64`, 4-regime orbit, Inspect vs. Fly physics, hardware tiering, adaptive control, ping-pong lifecycle, and wallpaper export.
-- **[AGENTS.md](AGENTS.md)** — Contributor & AI-agent workspace guide and skill routing.
+**Guides (`docs/`):**
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — Project tour, module layout, Sculpt studio/sharing overview, and contributor guide.
+- **[docs/FRACTAL_MATH_AND_RENDERING.md](docs/FRACTAL_MATH_AND_RENDERING.md)** — Step-by-step guide to 3D fractal distance estimation, deep-zoom precision up to $10^{13}\times$, and raymarching techniques.
+- **[docs/GPU_PERFORMANCE_AND_CAMERA.md](docs/GPU_PERFORMANCE_AND_CAMERA.md)** — Guide to adaptive WebGPU scheduling, progressive tiling, zero-idle convergence, and deep-zoom camera physics.
+
+**AI Agent Specs (`AGENTS.md`, `.agents/`):**
+- **[AGENTS.md](AGENTS.md)** — Compact workspace guide, engineering guardrails, and routing to `.agents/references/` specs and `.agents/skills/` workflows.
 
 ## License
 

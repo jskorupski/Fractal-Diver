@@ -17,15 +17,14 @@ Compact operating guide for **Fractal Diver**, a real-time 3D fractal explorer b
 
 ## 2. Documentation & Skill Routing
 
-Load the matching reference before editing a subsystem:
+`AGENTS.md` and `.agents/` hold compact agent-ready technical specs and workflows; `README.md` and `docs/*.md` are narrative guides for readers and contributors (keep them in sync when user-facing features or high-level design concepts change).
 
-| Task Area | Read First (Docs) | Load Skill (`.agents/skills/`) |
+| Task Area | Read First (Agent Spec) | Load Skill (`.agents/skills/`) |
 | :--- | :--- | :--- |
-| System topology, fractal catalog, HUD, PWA, build pipeline | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | — |
-| Human-oriented overview of fractal math, precision & WebGPU tuning | [`docs/ENGINEERING_DEEP_DIVE.md`](./docs/ENGINEERING_DEEP_DIVE.md) | — |
-| WGSL raymarching, `f32`/`df64`/`tf` precision, `FMA` vs Lean `SPLIT`, LOD, DE clamps, `wgslCompactPlugin` | [`docs/SHADER_MATH.md`](./docs/SHADER_MATH.md) | `wgsl-fractal-authoring` |
-| Camera physics (`cpuFractalDE`), Inspect vs Fly, hardware tiering, DPR, EMA adaptation, ping-pong `WebGPURenderer`, wallpaper export | [`docs/CAMERA_AND_PERFORMANCE.md`](./docs/CAMERA_AND_PERFORMANCE.md) | `adaptive-performance-and-camera` |
-| Headless WebGPU UI/catalog probes, layout audits, SVG/ICO/PNG icons, `og-image.jpg` | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | `visual-probe-and-icons` |
+| System topology, fractal catalog, HUD, PWA, build pipeline | [`.agents/references/architecture-spec.md`](./.agents/references/architecture-spec.md) | — |
+| WGSL raymarching, `f32`/`df64`/`tf` precision, `FMA` vs Lean `SPLIT`, LOD, DE clamps, `wgslCompactPlugin` | [`.agents/references/shader-math-spec.md`](./.agents/references/shader-math-spec.md) | `wgsl-fractal-authoring` |
+| Camera physics (`cpuFractalDE`), Inspect vs Fly, hardware tiering, DPR, EMA adaptation, ping-pong `WebGPURenderer`, wallpaper export | [`.agents/references/camera-and-perf-spec.md`](./.agents/references/camera-and-perf-spec.md) | `adaptive-performance-and-camera` |
+| Headless WebGPU UI/catalog probes, layout audits, SVG/ICO/PNG icons, `og-image.jpg` | [`.agents/references/architecture-spec.md`](./.agents/references/architecture-spec.md) | `visual-probe-and-icons` |
 | Ephemeral HTTPS LAN preview (mobile/external WebGPU), pre-release verification, Cloudflare deploy | — | `lan-webgpu-preview-and-deploy` |
 
 ---
