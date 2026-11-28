@@ -4,12 +4,10 @@
  */
 
 import React, { useEffect, useId, useRef } from 'react';
-import { FRACTAL_CONFIGS, FRACTAL_NAMES } from '../constants/fractals';
-import { FRACTAL_VISUAL_META, STOP_HUD_PROPS } from '../utils/theme';
+import { FRACTAL_DEFINITIONS, getFractalDefinition } from '../fractals/catalog';
+import { STOP_HUD_PROPS } from '../utils/theme';
 import { FractalSpecimen } from './FractalSpecimen';
 import { Icon } from './Icons';
-
-const FRACTAL_IDS = Object.keys(FRACTAL_NAMES).sort((a, b) => Number(a) - Number(b));
 
 export type WorldPaletteMap = Record<number, readonly [string | undefined, string | undefined]>;
 
@@ -32,8 +30,7 @@ export const FractalSelectorTrigger: React.FC<{
   onToggle: () => void;
   onOpenWithFocus: (index?: number, viaSpace?: boolean) => void;
 }> = React.memo(({ fractalType, open, listboxId, triggerRef, baseColor, accentColor, onToggle, onOpenWithFocus }) => {
-  const key = String(fractalType);
-  const name = FRACTAL_NAMES[key] ?? 'Mandelbulb';
+  const name = getFractalDefinition(fractalType).name;
 
   return (
     <button
@@ -116,15 +113,16 @@ export const FractalWorldGallery: React.FC<{
       spaceKeyDownInsideRef.current = false;
       return;
     }
-    const targetIdx = initialFocusIndexRef.current ?? fractalType;
+    const targetId = initialFocusIndexRef.current ?? fractalType;
+    const targetIdx = FRACTAL_DEFINITIONS.findIndex((d) => d.id === targetId);
     initialFocusIndexRef.current = null;
-    (optionRefs.current[targetIdx] ?? optionRefs.current[0])?.focus();
+    (optionRefs.current[targetIdx >= 0 ? targetIdx : 0] ?? optionRefs.current[0])?.focus();
   }, [open, fractalType, initialFocusIndexRef]);
 
   if (!open) return null;
 
   const focusOption = (idx: number) => {
-    optionRefs.current[(idx + FRACTAL_IDS.length) % FRACTAL_IDS.length]?.focus();
+    optionRefs.current[(idx + FRACTAL_DEFINITIONS.length) % FRACTAL_DEFINITIONS.length]?.focus();
   };
 
   const commitOption = (idNum: number) => {
@@ -134,7 +132,8 @@ export const FractalWorldGallery: React.FC<{
 
   const handleListboxKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const activeIdx = optionRefs.current.findIndex((el) => el === document.activeElement);
-    const cur = activeIdx >= 0 ? activeIdx : fractalType;
+    const fallbackIdx = Math.max(0, FRACTAL_DEFINITIONS.findIndex((d) => d.id === fractalType));
+    const cur = activeIdx >= 0 ? activeIdx : fallbackIdx;
     if (e.key === 'Escape' || e.key === 'Tab') {
       e.preventDefault();
       e.stopPropagation();
@@ -150,10 +149,10 @@ export const FractalWorldGallery: React.FC<{
       focusOption(0);
     } else if (e.key === 'End') {
       e.preventDefault();
-      focusOption(FRACTAL_IDS.length - 1);
+      focusOption(FRACTAL_DEFINITIONS.length - 1);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      commitOption(cur);
+      commitOption(FRACTAL_DEFINITIONS[cur]?.id ?? 0);
     } else if (e.key === ' ') {
       e.preventDefault();
       spaceKeyDownInsideRef.current = true;
@@ -171,7 +170,8 @@ export const FractalWorldGallery: React.FC<{
       openedViaSpaceRef.current = false;
       e.preventDefault();
       const activeIdx = optionRefs.current.findIndex((el) => el === document.activeElement);
-      commitOption(activeIdx >= 0 ? activeIdx : fractalType);
+      const chosenId = activeIdx >= 0 ? (FRACTAL_DEFINITIONS[activeIdx]?.id ?? fractalType) : fractalType;
+      commitOption(chosenId);
     }
   };
 
@@ -186,11 +186,11 @@ export const FractalWorldGallery: React.FC<{
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-baseline gap-2">
           <span className="font-serif text-lg fd-ink">Select World</span>
-          <span className="text-[11px] fd-subtle">6 forms</span>
+          <span className="text-[11px] fd-subtle">{FRACTAL_DEFINITIONS.length} forms</span>
         </div>
         <div className="flex items-center gap-2">
           <span className="hidden sm:inline-flex items-center gap-1 text-[11px] fd-subtle">
-            <kbd className="fd-kbd">1</kbd>–<kbd className="fd-kbd">6</kbd>
+            <kbd className="fd-kbd">1</kbd>–<kbd className="fd-kbd">{FRACTAL_DEFINITIONS.length}</kbd>
           </span>
           <button
             type="button"
@@ -212,28 +212,25 @@ export const FractalWorldGallery: React.FC<{
         onKeyUp={handleListboxKeyUp}
         className="grid grid-cols-3 gap-2 sm:gap-2.5"
       >
-        {FRACTAL_IDS.map((idStr, idx) => {
-          const idNum = Number(idStr);
-          const name = FRACTAL_NAMES[idStr]!;
-          const cfg = FRACTAL_CONFIGS[idStr]!;
-          const meta = FRACTAL_VISUAL_META[idStr] ?? FRACTAL_VISUAL_META['0'];
+        {FRACTAL_DEFINITIONS.map((def, idx) => {
+          const idNum = def.id;
           const isSelected = fractalType === idNum;
-          const isSliced = slicerStates ? Boolean(slicerStates[idNum]) : cfg.slicer.enabled;
+          const isSliced = slicerStates ? Boolean(slicerStates[idNum]) : def.defaults.slicer.enabled;
           const [cardBase, cardAccent] = paletteStates?.[idNum] ?? [
-            cfg.parameters.baseColor,
-            cfg.parameters.accentColor,
+            def.defaults.parameters.baseColor,
+            def.defaults.parameters.accentColor,
           ];
 
           return (
             <button
-              key={idStr}
+              key={def.key}
               ref={(el) => {
                 optionRefs.current[idx] = el;
               }}
               type="button"
               role="option"
               aria-selected={isSelected}
-              aria-label={name}
+              aria-label={def.name}
               onClick={() => commitOption(idNum)}
               className="fd-focus fd-world-card group"
             >
@@ -266,9 +263,9 @@ export const FractalWorldGallery: React.FC<{
               </div>
               <div className="px-2 py-1.5 sm:px-2.5 sm:py-2 flex flex-col gap-0.5 min-w-0">
                 <span className="font-serif text-xs sm:text-sm fd-ink leading-tight truncate">
-                  {name}
+                  {def.name}
                 </span>
-                <span className="text-[10px] fd-muted truncate">{meta.tag}</span>
+                <span className="text-[10px] fd-muted truncate">{def.visual.tag}</span>
               </div>
             </button>
           );

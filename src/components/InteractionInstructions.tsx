@@ -4,9 +4,7 @@
  */
 
 import React from 'react';
-import { FRACTAL_NAMES } from '../constants/fractals';
-import { isFiniteFractal } from '../utils/cpuFractalDE';
-import { FRACTAL_VISUAL_META } from '../utils/theme';
+import { getFractalDefinition } from '../fractals/catalog';
 
 interface InteractionInstructionsProps {
   isDragging: boolean;
@@ -33,11 +31,11 @@ export const InteractionInstructions: React.FC<InteractionInstructionsProps> = R
     isInside = false,
     flyMode = false,
   }) => {
-    const key = String(fractalType);
-    const meta = FRACTAL_VISUAL_META[key] ?? FRACTAL_VISUAL_META['0'];
-    const name = FRACTAL_NAMES[key] ?? 'Mandelbulb';
+    const def = getFractalDefinition(fractalType);
+    const meta = def.visual;
+    const name = def.name;
     const fade = isDragging || isHidden ? 'opacity-0' : 'opacity-100';
-    const finite = isFiniteFractal(fractalType);
+    const finite = def.capabilities.finite;
     const modeTag = slicerEnabled
       ? slicerAxis === 3
         ? 'Peel'

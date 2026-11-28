@@ -4,7 +4,7 @@
  */
 
 import { memo, useState, useEffect, useRef } from 'react';
-import { FRACTAL_CONFIGS, FRACTAL_NAMES } from '../constants/fractals';
+import { getFractalDefinition, isValidFractalId } from '../fractals/catalog';
 import type { Df64KernelMode } from '../utils/gpuTier';
 import { STOP_HUD_PROPS } from '../utils/theme';
 import { Icon } from './Icons';
@@ -202,15 +202,17 @@ const DebugPanel = memo(function DebugPanel({
     setDrafts((prev) => ({ ...prev, [f[0]]: f[7] ? clamped.toFixed(f[7]) : String(clamped) }));
   };
 
-  const cfg = FRACTAL_CONFIGS[String(fractalType)];
-  const defaultMap: Record<ValueKey, number> | null = cfg
+  const def = getFractalDefinition(fractalType);
+  const validWorld = isValidFractalId(fractalType);
+  const q = def.perfProfile.quality;
+  const defaultMap: Record<ValueKey, number> | null = validWorld
     ? {
-        interactive: cfg.defaultInteractiveIterations,
-        settled: cfg.defaultSettledIterations,
-        interactiveSteps: cfg.interactiveSteps,
-        settledSteps: cfg.settledSteps,
-        interactiveEpsilon: cfg.defaultInteractiveEpsilon,
-        settledEpsilon: cfg.defaultSettledEpsilon,
+        interactive: q.defaultInteractiveIterations,
+        settled: q.defaultSettledIterations,
+        interactiveSteps: q.interactiveSteps,
+        settledSteps: q.settledSteps,
+        interactiveEpsilon: q.defaultInteractiveEpsilon,
+        settledEpsilon: q.defaultSettledEpsilon,
       }
     : null;
 
@@ -238,8 +240,8 @@ const DebugPanel = memo(function DebugPanel({
     }
   };
 
-  const fractalName = FRACTAL_NAMES[String(fractalType)] ?? `World ${fractalType}`;
-  const regime = activeDf64 ? (fractalType === 1 ? 'TF72' : 'DF64') : 'F32';
+  const fractalName = validWorld ? def.name : `World ${fractalType}`;
+  const regime = activeDf64 ? def.capabilities.deepZoomRegime : 'F32';
   const fpsDot =
     values.fps >= 55 || values.fps === 0
       ? 'bg-emerald-400'

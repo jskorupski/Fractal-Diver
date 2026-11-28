@@ -4,7 +4,7 @@
  */
 
 import type { SyntheticEvent } from 'react';
-import { FRACTAL_CONFIGS } from '../constants/fractals';
+import { FRACTAL_DEFINITIONS, getFractalDefinition } from '../fractals/catalog';
 
 const stop = (e: SyntheticEvent) => e.stopPropagation();
 
@@ -25,29 +25,23 @@ export interface FractalVisualMeta {
   brightBackdrop?: boolean;
 }
 
-const hexToRgbTuple = (h: string) =>
-  `${parseInt(h.slice(1, 3), 16)}, ${parseInt(h.slice(3, 5), 16)}, ${parseInt(h.slice(5, 7), 16)}`;
-
-const meta = (index: string, tag: string, accent: string, hue: number, brightBackdrop?: boolean): FractalVisualMeta => ({
-  index,
-  tag,
-  accent,
-  accentRgb: hexToRgbTuple(accent),
-  hue,
-  ...(brightBackdrop ? { brightBackdrop } : {}),
-});
-
 /**
- * Curated per-fractal editorial metadata and WCAG AA+ (>= 8.2:1 on obsidian) adaptive accents.
+ * Curated per-fractal editorial metadata and WCAG AA+ (>= 8.2:1 on obsidian) adaptive accents,
+ * derived directly from `FRACTAL_DEFINITIONS`.
  */
-export const FRACTAL_VISUAL_META: Record<string, FractalVisualMeta> = {
-  '0': meta('01', 'Organic Bulb', '#E2B887', 68),
-  '1': meta('02', 'Cubic Lattice', '#7BB7BF', 200),
-  '2': meta('03', '4D Section', '#D59BF0', 308),
-  '3': meta('04', 'Tetrahedral IFS', '#6FE3C8', 168),
-  '4': meta('05', 'Box Fold', '#E8B8E0', 322),
-  '5': meta('06', 'Sphere Packing', '#F4AE7A', 54, true),
-};
+export const FRACTAL_VISUAL_META: Record<string, FractalVisualMeta> = Object.fromEntries(
+  FRACTAL_DEFINITIONS.map((def) => [
+    def.key,
+    {
+      index: def.visual.index,
+      tag: def.visual.tag,
+      accent: def.visual.accent,
+      accentRgb: def.visual.accentRgb,
+      hue: def.visual.hue,
+      ...(def.visual.brightBackdrop ? { brightBackdrop: def.visual.brightBackdrop } : {}),
+    },
+  ]),
+);
 
 const HEX_RE = /^#([0-9a-f]{6})$/i;
 
@@ -89,9 +83,9 @@ export function resolveAdaptiveTheme(
   hue: number;
   brightBackdrop: boolean;
 } {
-  const key = String(fractalType);
-  const meta = FRACTAL_VISUAL_META[key] ?? FRACTAL_VISUAL_META['0'];
-  const defaultBase = FRACTAL_CONFIGS[key]?.parameters.baseColor?.toLowerCase();
+  const def = getFractalDefinition(fractalType);
+  const meta = def.visual;
+  const defaultBase = def.defaults.parameters.baseColor.toLowerCase();
   const normalized = baseColor?.trim().toLowerCase();
 
   if (!normalized || normalized === defaultBase || !HEX_RE.test(normalized)) {

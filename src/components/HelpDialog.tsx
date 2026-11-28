@@ -4,6 +4,7 @@
  */
 
 import { memo, useEffect, useId, useRef, useState } from 'react';
+import { FRACTAL_DEFINITIONS } from '../fractals/catalog';
 import { Icon, type IconName } from './Icons';
 
 interface HelpDialogProps {
@@ -12,6 +13,8 @@ interface HelpDialogProps {
 }
 
 type GuideRow = readonly [string, string, IconName, (readonly string[])?];
+
+const FRACTAL_COUNT = FRACTAL_DEFINITIONS.length;
 
 const DESKTOP_SECTIONS: readonly { title: string; wide?: boolean; items: readonly GuideRow[] }[] = [
   {
@@ -39,7 +42,7 @@ const DESKTOP_SECTIONS: readonly { title: string; wide?: boolean; items: readonl
     wide: true,
     items: [
       ['Undo / Redo View', 'Step cleanly back & forward', 'undo', ['⌘Z', '⌘⇧Z']],
-      ['Switch World', 'Jump directly across all 6 forms', 'fit', ['1', '6']],
+      ['Switch World', `Jump directly across all ${FRACTAL_COUNT} forms`, 'fit', ['1', String(FRACTAL_COUNT)]],
       ['Sculpt Parameters', 'Tune geometry & live palette', 'sculpt', ['P']],
       ['Hide UI / Telemetry', 'Clean view or live metrics', 'camera', ['H', '⌥D']],
       ['Save & Share', 'Copy #v= link or save wallpaper', 'camera'],
@@ -227,7 +230,7 @@ export const HelpDialog = memo(function HelpDialog({ open, onClose }: HelpDialog
             <span>
               {mode === 'desktop'
                 ? 'Touchscreens: 1-finger orbit · 2-finger pan/pinch · 2-finger tap to surface'
-                : 'Shortcuts: 1–6 worlds · X slice/peel · P sculpt · WASD fly · ? guide'}
+                : `Shortcuts: 1–${FRACTAL_COUNT} worlds · X slice/peel · P sculpt · WASD fly · ? guide`}
             </span>
             <span className="inline-flex items-center gap-1.5">
               Press <kbd className="fd-kbd">?</kbd> or <kbd className="fd-kbd">Esc</kbd>

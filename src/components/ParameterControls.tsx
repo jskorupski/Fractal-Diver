@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { FRACTAL_CONFIGS, FRACTAL_NAMES, FRACTAL_PARAM_SPECS } from '../constants/fractals';
+import { getFractalDefinition } from '../fractals/catalog';
 import { STOP_HUD_PROPS } from '../utils/theme';
 import { Icon } from './Icons';
 
@@ -76,10 +76,10 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
     setDraggingParam(null);
   };
 
-  const key = String(fractalType);
-  const specs = FRACTAL_PARAM_SPECS[key] ?? FRACTAL_PARAM_SPECS['0'];
-  const cfg = FRACTAL_CONFIGS[key] ?? FRACTAL_CONFIGS['0'];
-  const fractalName = FRACTAL_NAMES[key] ?? 'Mandelbulb';
+  const def = getFractalDefinition(fractalType);
+  const specs = def.paramSpecs;
+  const defaults = def.defaults.parameters;
+  const fractalName = def.name;
   const isParamDrag = draggingParam !== null && draggingParam !== 'slicer';
   const safeBase = safeHexColor(parameters.baseColor, '#6699ff');
   const safeAccent = safeHexColor(parameters.accentColor, '#3366cc');
@@ -89,11 +89,11 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
     if (onResetParams) onResetParams();
     else {
       onUpdate({
-        param1: cfg.parameters.param1,
-        param2: cfg.parameters.param2,
-        param3: cfg.parameters.param3,
-        baseColor: cfg.parameters.baseColor,
-        accentColor: cfg.parameters.accentColor,
+        param1: defaults.param1,
+        param2: defaults.param2,
+        param3: defaults.param3,
+        baseColor: defaults.baseColor,
+        accentColor: defaults.accentColor,
       });
     }
   };
@@ -140,7 +140,7 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
 
         {specs.map((spec) => {
           const val = parameters[spec.key];
-          const defVal = cfg.parameters[spec.key];
+          const defVal = defaults[spec.key];
           const decimals = spec.step < 0.01 ? 3 : 2;
           const span = Math.max(1e-6, spec.max - spec.min);
           const pct = Math.max(0, Math.min(100, ((val - spec.min) / span) * 100));
