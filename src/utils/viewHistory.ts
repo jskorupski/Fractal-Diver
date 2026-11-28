@@ -4,14 +4,28 @@
  */
 
 import * as THREE from 'three';
-import { FRACTAL_CONFIGS, clampFractalParams } from '../constants/fractals';
 import {
-  type Vec3Tuple,
   MAX_FOCUS_DIST,
   MIN_FOCUS_DIST,
+  type Vec3Tuple,
   applyCameraUpdate,
   cameraToLegacy,
-} from './cpuFractalDE';
+} from '../camera/state';
+import {
+  FRACTAL_DEF_BY_KEY,
+  FRACTAL_DEF_BY_SLUG,
+  type FractalSlug,
+  getFractalDefinition,
+  isValidFractalId,
+} from '../fractals/catalog';
+import {
+  DEFAULT_RENDER_CONFIG,
+  type RenderConfig,
+  type RenderConfigDiff,
+  clampRenderConfig,
+  diffRenderConfig,
+  renderConfigEquals,
+} from '../renderConfig/types';
 
 export const MAX_WAYPOINTS = 24;
 export const MAX_VIEW_HASH_LENGTH = 2048;
@@ -54,10 +68,13 @@ export interface ViewWaypoint {
   rotation: [number, number, number, number];
   parameters: ViewParameters;
   slicer: ViewSlicer;
+  renderConfig?: RenderConfig;
 }
 
 export interface DecodedViewHash {
   fractalType: number;
+  fractalSlug: FractalSlug;
+  renderConfig?: RenderConfig;
   view: {
     position: Vec3Tuple;
     focusDist: number;
@@ -66,6 +83,7 @@ export interface DecodedViewHash {
     rotation: THREE.Quaternion;
     parameters: ViewParameters;
     slicer: ViewSlicer;
+    renderConfig?: RenderConfig;
   };
 }
 
@@ -87,7 +105,21 @@ function toSuperscript(n: number): string {
 
 function clampFinite(val: unknown, min: number, max: number, fallback: number): number {
   if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
-  return Math.max(min, Math.min(max, val));
+  const clamped = Math.max(min, Math.min(max, val));
+  return clamped === 0 ? 0 : clamped;
+}
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return (
+    val !== null &&
+    typeof val === 'object' &&
+    !Array.isArray(val) &&
+    Object.getPrototypeOf(val) === Object.prototype
+  );
+}
+
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
 /**
@@ -138,7 +170,7 @@ export function formatScaleReadout(focusDist: number): ScaleReadoutData {
 }
 
 export function normalizeRotationTuple(
-  r: THREE.Quaternion | readonly [number, number, number, number]
+  r: THREE.Quaternion | readonly [number, number, number, number],
 ): [number, number, number, number] {
   const qx = Array.isArray(r) ? r[0] : (r as THREE.Quaternion).x;
   const qy = Array.isArray(r) ? r[1] : (r as THREE.Quaternion).y;
@@ -159,7 +191,8 @@ export function createWaypoint(
     rotation: THREE.Quaternion | readonly [number, number, number, number];
     parameters: ViewParameters;
     slicer: ViewSlicer;
-  }
+    renderConfig?: RenderConfig;
+  },
 ): ViewWaypoint {
   return {
     fractalType: fractalType === 0 ? 0 : fractalType,
@@ -168,7 +201,30 @@ export function createWaypoint(
     rotation: normalizeRotationTuple(view.rotation),
     parameters: { ...view.parameters, qualityOffset: view.parameters.qualityOffset ?? 0 },
     slicer: { ...view.slicer },
+    ...(view.renderConfig ? { renderConfig: clampRenderConfig(view.renderConfig) } : {}),
   };
+}
+
+function areDynamicParamsEqual(a: ViewParameters, b: ViewParameters): boolean {
+  const recA = a as unknown as Record<string, unknown>;
+  const recB = b as unknown as Record<string, unknown>;
+  const keys = new Set([...Object.keys(recA), ...Object.keys(recB)]);
+  for (const key of keys) {
+    if (key === 'baseColor' || key === 'accentColor') continue;
+    const va = recA[key];
+    const vb = recB[key];
+    if (typeof va === 'number' || typeof vb === 'number') {
+      const na = typeof va === 'number' && Number.isFinite(va) ? va : 0;
+      const nb = typeof vb === 'number' && Number.isFinite(vb) ? vb : 0;
+      if (Math.abs(na - nb) > 1e-4) return false;
+    } else if (va !== vb) {
+      return false;
+    }
+  }
+  return (
+    (a.baseColor ?? '').toLowerCase() === (b.baseColor ?? '').toLowerCase() &&
+    (a.accentColor ?? '').toLowerCase() === (b.accentColor ?? '').toLowerCase()
+  );
 }
 
 export function isWaypointDistinct(a: ViewWaypoint, b: ViewWaypoint): boolean {
@@ -180,14 +236,13 @@ export function isWaypointDistinct(a: ViewWaypoint, b: ViewWaypoint): boolean {
   ) {
     return true;
   }
-  if (
-    Math.abs(a.parameters.param1 - b.parameters.param1) > 1e-4 ||
-    Math.abs(a.parameters.param2 - b.parameters.param2) > 1e-4 ||
-    Math.abs(a.parameters.param3 - b.parameters.param3) > 1e-4 ||
-    Math.abs(a.parameters.qualityOffset - b.parameters.qualityOffset) > 1e-4 ||
-    a.parameters.baseColor !== b.parameters.baseColor ||
-    a.parameters.accentColor !== b.parameters.accentColor
-  ) {
+  if (!areDynamicParamsEqual(a.parameters, b.parameters)) {
+    return true;
+  }
+
+  const rcA = a.renderConfig ?? DEFAULT_RENDER_CONFIG;
+  const rcB = b.renderConfig ?? DEFAULT_RENDER_CONFIG;
+  if (!renderConfigEquals(rcA, rcB)) {
     return true;
   }
 
@@ -198,7 +253,7 @@ export function isWaypointDistinct(a: ViewWaypoint, b: ViewWaypoint): boolean {
   const posDist = Math.hypot(
     a.position[0] - b.position[0],
     a.position[1] - b.position[1],
-    a.position[2] - b.position[2]
+    a.position[2] - b.position[2],
   );
   if (posDist / Math.min(dA, dB) > 0.08) return true;
 
@@ -208,15 +263,15 @@ export function isWaypointDistinct(a: ViewWaypoint, b: ViewWaypoint): boolean {
       a.rotation[0] * b.rotation[0] +
         a.rotation[1] * b.rotation[1] +
         a.rotation[2] * b.rotation[2] +
-        a.rotation[3] * b.rotation[3]
-    )
+        a.rotation[3] * b.rotation[3],
+    ),
   );
   return 2 * Math.acos(dot) > 0.08;
 }
 
 export function pushWaypoint(
   stack: readonly ViewWaypoint[],
-  candidate: ViewWaypoint
+  candidate: ViewWaypoint,
 ): ViewWaypoint[] {
   if (stack.length > 0 && !isWaypointDistinct(candidate, stack[stack.length - 1])) {
     return stack as ViewWaypoint[];
@@ -239,7 +294,7 @@ export function cameraNeedsGlide(
     position: Vec3Tuple;
     focusDist: number;
     rotation: THREE.Quaternion | readonly [number, number, number, number];
-  }
+  },
 ): boolean {
   const curD = Math.max(MIN_FOCUS_DIST, curCam.focusDist);
   const nextD = Math.max(MIN_FOCUS_DIST, nextCam.focusDist);
@@ -248,7 +303,7 @@ export function cameraNeedsGlide(
   const posDist = Math.hypot(
     curCam.position[0] - nextCam.position[0],
     curCam.position[1] - nextCam.position[1],
-    curCam.position[2] - nextCam.position[2]
+    curCam.position[2] - nextCam.position[2],
   );
   if (posDist / Math.max(MIN_FOCUS_DIST, Math.min(curD, nextD)) > 1.5e-4) return true;
 
@@ -256,7 +311,7 @@ export function cameraNeedsGlide(
   const rB = normalizeRotationTuple(nextCam.rotation);
   const dot = Math.min(
     1,
-    Math.abs(rA[0] * rB[0] + rA[1] * rB[1] + rA[2] * rB[2] + rA[3] * rB[3])
+    Math.abs(rA[0] * rB[0] + rA[1] * rB[1] + rA[2] * rB[2] + rA[3] * rB[3]),
   );
   return 2 * Math.acos(dot) > 1.5e-4;
 }
@@ -280,8 +335,26 @@ function base64UrlToBytes(b64url: string): Uint8Array {
   return out;
 }
 
+interface V2RenderBlock extends RenderConfigDiff {
+  qOff?: number;
+  baseColor?: string;
+  accentColor?: string;
+}
+
+interface V2HashPayload {
+  v: 2;
+  f: FractalSlug;
+  p: Vec3Tuple;
+  d: number;
+  q?: [number, number, number, number];
+  params?: Record<string, number>;
+  s?: [0 | 1, 0 | 1 | 2 | 3, number];
+  r?: V2RenderBlock;
+}
+
 /**
- * Serializes float64 fractal camera, parameters, and slicer state into `#v=<base64url>`.
+ * Serializes float64 fractal camera, parameters, slicer, and sparse `RenderConfig` overrides
+ * into a versioned V2 `#v=<base64url>` share link, omitting default fields cleanly.
  */
 export function encodeViewHash(
   fractalType: number,
@@ -291,15 +364,16 @@ export function encodeViewHash(
     rotation: THREE.Quaternion | readonly [number, number, number, number];
     parameters: ViewParameters;
     slicer: ViewSlicer;
-  }
+    renderConfig?: RenderConfig;
+  },
 ): string {
-  const key = String(fractalType);
-  const safeType =
-    Number.isInteger(fractalType) && Object.prototype.hasOwnProperty.call(FRACTAL_CONFIGS, key)
-      ? fractalType
-      : 0;
-  const cfg = FRACTAL_CONFIGS[String(safeType)];
-  const focusDist = clampFinite(view.focusDist, MIN_FOCUS_DIST, MAX_FOCUS_DIST, 5.0 / cfg.zoom);
+  const def = getFractalDefinition(isValidFractalId(fractalType) ? fractalType : 0);
+  const focusDist = clampFinite(
+    view.focusDist,
+    MIN_FOCUS_DIST,
+    MAX_FOCUS_DIST,
+    5.0 / def.defaults.zoom,
+  );
   const rot = normalizeRotationTuple(view.rotation);
   const pos: Vec3Tuple = [
     clampFinite(view.position[0], -1e5, 1e5, 0),
@@ -307,34 +381,88 @@ export function encodeViewHash(
     clampFinite(view.position[2], -1e5, 1e5, 0),
   ];
 
-  const safeParams = clampFractalParams(safeType, view.parameters);
-  const rawAxis = view.slicer?.axis;
-  const safeSlicerAxis =
-    rawAxis === 0 || rawAxis === 1 || rawAxis === 2 || rawAxis === 3
-      ? (rawAxis === 0 ? 0 : rawAxis)
-      : cfg.slicer.axis;
-  const safeSlicerOffset = clampFinite(view.slicer?.offset, -2, 2, cfg.slicer.offset);
-  const payload = {
-    f: safeType,
+  const payload: V2HashPayload = {
+    v: 2,
+    f: def.slug,
     p: pos,
     d: focusDist,
-    q: rot,
-    m: [
-      safeParams.param1,
-      safeParams.param2,
-      safeParams.param3,
-      clampFinite(view.parameters.qualityOffset ?? 0, -8, 8, 0),
-    ],
-    c: [
-      HEX_COLOR_RE.test(view.parameters.baseColor ?? '')
-        ? view.parameters.baseColor
-        : cfg.parameters.baseColor,
-      HEX_COLOR_RE.test(view.parameters.accentColor ?? '')
-        ? view.parameters.accentColor
-        : cfg.parameters.accentColor,
-    ],
-    s: [view.slicer?.enabled ? 1 : 0, safeSlicerAxis, safeSlicerOffset],
   };
+
+  const defRot = new THREE.Quaternion()
+    .setFromEuler(
+      new THREE.Euler(
+        def.defaults.rotationTuple[0],
+        def.defaults.rotationTuple[1],
+        def.defaults.rotationTuple[2],
+      ),
+    )
+    .normalize();
+  const qDot = Math.abs(
+    rot[0] * defRot.x + rot[1] * defRot.y + rot[2] * defRot.z + rot[3] * defRot.w,
+  );
+  if (qDot < 1 - 1e-7) {
+    payload.q = rot;
+  }
+
+  const nonDefaultParams: Record<string, number> = {};
+  for (const spec of def.paramSpecs) {
+    const defVal = def.defaults.parameters[spec.key];
+    const clamped = clampFinite(view.parameters?.[spec.key], spec.min, spec.max, defVal);
+    if (clamped !== defVal) {
+      nonDefaultParams[spec.key] = clamped;
+    }
+  }
+  if (Object.keys(nonDefaultParams).length > 0) {
+    payload.params = nonDefaultParams;
+  }
+
+  const rawAxis = view.slicer?.axis;
+  const safeSlicerEnabled = Boolean(view.slicer?.enabled);
+  const safeSlicerAxis =
+    rawAxis === 0 || rawAxis === 1 || rawAxis === 2 || rawAxis === 3
+      ? ((rawAxis === 0 ? 0 : rawAxis) as 0 | 1 | 2 | 3)
+      : (def.defaults.slicer.axis as 0 | 1 | 2 | 3);
+  const safeSlicerOffset = clampFinite(
+    view.slicer?.offset,
+    -2,
+    2,
+    def.defaults.slicer.offset,
+  );
+  if (
+    safeSlicerEnabled !== def.defaults.slicer.enabled ||
+    safeSlicerAxis !== def.defaults.slicer.axis ||
+    safeSlicerOffset !== def.defaults.slicer.offset
+  ) {
+    payload.s = [safeSlicerEnabled ? 1 : 0, safeSlicerAxis, safeSlicerOffset];
+  }
+
+  const rBlock: V2RenderBlock = {};
+  const qOff = clampFinite(view.parameters?.qualityOffset ?? 0, -8, 8, 0);
+  if (qOff !== 0) {
+    rBlock.qOff = qOff;
+  }
+  const baseColor = HEX_COLOR_RE.test(view.parameters?.baseColor ?? '')
+    ? view.parameters!.baseColor!.toLowerCase()
+    : def.defaults.parameters.baseColor.toLowerCase();
+  if (baseColor !== def.defaults.parameters.baseColor.toLowerCase()) {
+    rBlock.baseColor = baseColor;
+  }
+  const accentColor = HEX_COLOR_RE.test(view.parameters?.accentColor ?? '')
+    ? view.parameters!.accentColor!.toLowerCase()
+    : def.defaults.parameters.accentColor.toLowerCase();
+  if (accentColor !== def.defaults.parameters.accentColor.toLowerCase()) {
+    rBlock.accentColor = accentColor;
+  }
+  if (view.renderConfig) {
+    const rcDiff = diffRenderConfig(view.renderConfig);
+    if (rcDiff.lighting) rBlock.lighting = rcDiff.lighting;
+    if (rcDiff.material) rBlock.material = rcDiff.material;
+    if (rcDiff.atmosphere) rBlock.atmosphere = rcDiff.atmosphere;
+    if (rcDiff.flags) rBlock.flags = rcDiff.flags;
+  }
+  if (Object.keys(rBlock).length > 0) {
+    payload.r = rBlock;
+  }
 
   const json = JSON.stringify(payload);
   const bytes = new TextEncoder().encode(json);
@@ -342,9 +470,9 @@ export function encodeViewHash(
 }
 
 /**
- * Parses `#v=...` view hashes against finite float64 bounds, normalized quaternions,
- * hex colors, and own fractal config keys, silently dropping malformed payloads (`null`)
- * and clamping or defaulting bad parameter fields.
+ * Strictly parses V2 (`v: 2`) `#v=...` view hashes against finite float64 bounds, normalized
+ * quaternions, hex colors, `RenderConfig` bounds, and registered fractal slugs/keys.
+ * Silently drops any unversioned/v1/legacy/malformed payloads (`null`).
  */
 export function decodeViewHash(rawHash: string): DecodedViewHash | null {
   if (typeof rawHash !== 'string' || rawHash.length === 0 || rawHash.length > MAX_VIEW_HASH_LENGTH) {
@@ -363,43 +491,54 @@ export function decodeViewHash(rawHash: string): DecodedViewHash | null {
     return null;
   }
 
-  if (
-    parsed === null ||
-    typeof parsed !== 'object' ||
-    Array.isArray(parsed) ||
-    Object.getPrototypeOf(parsed) !== Object.prototype
-  ) {
+  if (!isPlainObject(parsed)) {
     return null;
   }
 
-  const obj = parsed as Record<string, unknown>;
-  const hasOwn = (k: string) => Object.prototype.hasOwnProperty.call(obj, k);
+  if (!hasOwn(parsed, 'v') || parsed.v !== 2) {
+    return null;
+  }
 
-  if (!hasOwn('f') || typeof obj.f !== 'number' || !Number.isInteger(obj.f)) return null;
-  const normalizedF = obj.f === 0 ? 0 : obj.f;
-  const fKey = String(normalizedF);
-  if (!Object.prototype.hasOwnProperty.call(FRACTAL_CONFIGS, fKey)) return null;
-  const fractalType = normalizedF;
-  const cfg = FRACTAL_CONFIGS[fKey];
+  if (!hasOwn(parsed, 'f') || typeof parsed.f !== 'string') {
+    return null;
+  }
+  const rawF = parsed.f;
+  const def = hasOwn(FRACTAL_DEF_BY_SLUG, rawF)
+    ? FRACTAL_DEF_BY_SLUG[rawF as FractalSlug]
+    : hasOwn(FRACTAL_DEF_BY_KEY, rawF)
+      ? FRACTAL_DEF_BY_KEY[rawF]
+      : null;
+  if (!def) {
+    return null;
+  }
+  const fractalType = def.id;
 
-  if (!hasOwn('p') || !Array.isArray(obj.p) || obj.p.length !== 3) return null;
+  if (!hasOwn(parsed, 'p') || !Array.isArray(parsed.p) || parsed.p.length !== 3) return null;
   const position: Vec3Tuple = [0, 0, 0];
   for (let i = 0; i < 3; i++) {
-    const v = obj.p[i];
+    const v = parsed.p[i];
     if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > 1e5) {
       return null;
     }
     position[i] = v === 0 ? 0 : v;
   }
 
-  if (!hasOwn('d') || typeof obj.d !== 'number' || !Number.isFinite(obj.d) || obj.d <= 0) {
+  if (!hasOwn(parsed, 'd') || typeof parsed.d !== 'number' || !Number.isFinite(parsed.d) || parsed.d <= 0) {
     return null;
   }
-  const focusDist = Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, obj.d));
+  const focusDist = Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, parsed.d));
 
-  let rotQuat = new THREE.Quaternion().setFromEuler(cfg.rotation).normalize();
-  if (hasOwn('q') && Array.isArray(obj.q) && obj.q.length === 4) {
-    const qArr = obj.q;
+  let rotQuat = new THREE.Quaternion()
+    .setFromEuler(
+      new THREE.Euler(
+        def.defaults.rotationTuple[0],
+        def.defaults.rotationTuple[1],
+        def.defaults.rotationTuple[2],
+      ),
+    )
+    .normalize();
+  if (hasOwn(parsed, 'q') && Array.isArray(parsed.q) && parsed.q.length === 4) {
+    const qArr = parsed.q;
     if (
       qArr.every((v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e6)
     ) {
@@ -409,37 +548,68 @@ export function decodeViewHash(rawHash: string): DecodedViewHash | null {
           qArr[0] / len,
           qArr[1] / len,
           qArr[2] / len,
-          qArr[3] / len
+          qArr[3] / len,
         );
       }
     }
   }
 
-  const mArr = hasOwn('m') && Array.isArray(obj.m) ? obj.m : [];
-  const clampedParams = clampFractalParams(fractalType, {
-    param1: mArr[0],
-    param2: mArr[1],
-    param3: mArr[2],
-  });
-  const parameters: ViewParameters = {
-    qualityOffset: clampFinite(mArr[3], -8, 8, 0),
-    param1: clampedParams.param1,
-    param2: clampedParams.param2,
-    param3: clampedParams.param3,
-    baseColor: cfg.parameters.baseColor,
-    accentColor: cfg.parameters.accentColor,
+  const rawParams = hasOwn(parsed, 'params') && isPlainObject(parsed.params) ? parsed.params : {};
+  const resolvedParams = {
+    param1: def.defaults.parameters.param1,
+    param2: def.defaults.parameters.param2,
+    param3: def.defaults.parameters.param3,
   };
+  for (const spec of def.paramSpecs) {
+    const rawVal = hasOwn(rawParams, spec.key) ? rawParams[spec.key] : undefined;
+    resolvedParams[spec.key] = clampFinite(
+      rawVal,
+      spec.min,
+      spec.max,
+      def.defaults.parameters[spec.key],
+    );
+  }
 
-  if (hasOwn('c') && Array.isArray(obj.c)) {
-    if (typeof obj.c[0] === 'string' && HEX_COLOR_RE.test(obj.c[0])) {
-      parameters.baseColor = obj.c[0];
+  const rawR = hasOwn(parsed, 'r') && isPlainObject(parsed.r) ? parsed.r : null;
+  const qualityOffset = rawR && hasOwn(rawR, 'qOff') ? clampFinite(rawR.qOff, -8, 8, 0) : 0;
+  let baseColor = def.defaults.parameters.baseColor;
+  let accentColor = def.defaults.parameters.accentColor;
+  if (rawR) {
+    if (hasOwn(rawR, 'baseColor') && typeof rawR.baseColor === 'string' && HEX_COLOR_RE.test(rawR.baseColor)) {
+      baseColor = rawR.baseColor.toLowerCase();
     }
-    if (typeof obj.c[1] === 'string' && HEX_COLOR_RE.test(obj.c[1])) {
-      parameters.accentColor = obj.c[1];
+    if (hasOwn(rawR, 'accentColor') && typeof rawR.accentColor === 'string' && HEX_COLOR_RE.test(rawR.accentColor)) {
+      accentColor = rawR.accentColor.toLowerCase();
     }
   }
 
-  const sArr = hasOwn('s') && Array.isArray(obj.s) ? obj.s : [];
+  const parameters: ViewParameters = {
+    qualityOffset,
+    param1: resolvedParams.param1,
+    param2: resolvedParams.param2,
+    param3: resolvedParams.param3,
+    baseColor,
+    accentColor,
+  };
+
+  let renderConfig: RenderConfig | undefined;
+  if (
+    rawR &&
+    (hasOwn(rawR, 'lighting') ||
+      hasOwn(rawR, 'material') ||
+      hasOwn(rawR, 'atmosphere') ||
+      hasOwn(rawR, 'flags'))
+  ) {
+    renderConfig = clampRenderConfig({
+      lighting: hasOwn(rawR, 'lighting') && isPlainObject(rawR.lighting) ? rawR.lighting : undefined,
+      material: hasOwn(rawR, 'material') && isPlainObject(rawR.material) ? rawR.material : undefined,
+      atmosphere:
+        hasOwn(rawR, 'atmosphere') && isPlainObject(rawR.atmosphere) ? rawR.atmosphere : undefined,
+      flags: hasOwn(rawR, 'flags') && isPlainObject(rawR.flags) ? rawR.flags : undefined,
+    });
+  }
+
+  const sArr = hasOwn(parsed, 's') && Array.isArray(parsed.s) ? parsed.s : [];
   const rawAxis = sArr[1];
   const slicer: ViewSlicer = {
     enabled:
@@ -447,12 +617,12 @@ export function decodeViewHash(rawHash: string): DecodedViewHash | null {
         ? true
         : sArr[0] === 0 || sArr[0] === false
           ? false
-          : cfg.slicer.enabled,
+          : def.defaults.slicer.enabled,
     axis:
       rawAxis === 0 || rawAxis === 1 || rawAxis === 2 || rawAxis === 3
         ? (rawAxis === 0 ? 0 : rawAxis)
-        : cfg.slicer.axis,
-    offset: clampFinite(sArr[2], -2, 2, cfg.slicer.offset),
+        : def.defaults.slicer.axis,
+    offset: clampFinite(sArr[2], -2, 2, def.defaults.slicer.offset),
   };
 
   const baseCam = { position, focusDist, rotation: rotQuat };
@@ -465,6 +635,8 @@ export function decodeViewHash(rawHash: string): DecodedViewHash | null {
 
   return {
     fractalType,
+    fractalSlug: def.slug,
+    ...(renderConfig ? { renderConfig } : {}),
     view: {
       position: synced.position,
       focusDist: synced.focusDist,
@@ -473,6 +645,7 @@ export function decodeViewHash(rawHash: string): DecodedViewHash | null {
       rotation: legacy.rotation,
       parameters,
       slicer,
+      ...(renderConfig ? { renderConfig } : {}),
     },
   };
 }

@@ -5,8 +5,9 @@
 
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
+import { MAX_FOCUS_DIST, MIN_FOCUS_DIST } from '../camera/state';
 import { FRACTAL_CONFIGS } from '../constants/fractals';
-import { MIN_FOCUS_DIST, MAX_FOCUS_DIST } from './cpuFractalDE';
+import { DEFAULT_RENDER_CONFIG, clampRenderConfig } from '../renderConfig/types';
 import {
   MAX_WAYPOINTS,
   cameraNeedsGlide,
@@ -18,7 +19,12 @@ import {
   pushWaypoint,
 } from './viewHistory';
 
-describe('viewHistory', () => {
+const makeHash = (raw: string) => {
+  const b64 = btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return `#v=${b64}`;
+};
+
+describe('viewHistory (V2 schema)', () => {
   it('formats Powers-of-Ten magnification labels without cosmic scale analogies across 1e-4x to 1e13x', () => {
     const deepOut = formatScaleReadout(MAX_FOCUS_DIST);
     expect(deepOut.zoomLabel).toBe('1.0 × 10⁻⁴×');
@@ -53,7 +59,7 @@ describe('viewHistory', () => {
     expect(nucleus.progress).toBeCloseTo(1.0, 6);
   });
 
-  it('deduplicates tiny micro-jitters, caps at MAX_WAYPOINTS, and detects glide need', () => {
+  it('deduplicates tiny micro-jitters, detects renderConfig/dynamic param diffs, caps at MAX_WAYPOINTS, and detects glide need', () => {
     const cfg = FRACTAL_CONFIGS['0'];
     const baseRot = new THREE.Quaternion();
     const wp1 = createWaypoint(0, {
@@ -76,6 +82,21 @@ describe('viewHistory', () => {
     expect(cameraNeedsGlide(wp1, wp1)).toBe(false);
     expect(cameraNeedsGlide(wp1, jitter)).toBe(true);
 
+    // RenderConfig diff makes waypoints distinct
+    const wpWithRc = createWaypoint(0, {
+      position: [0, 0, -4.166666666666667],
+      focusDist: 4.166666666666667,
+      rotation: baseRot,
+      parameters: { qualityOffset: 0, ...cfg.parameters },
+      slicer: { ...cfg.slicer },
+      renderConfig: clampRenderConfig({
+        material: { exposure: 2.2 },
+        flags: { aoEnabled: false },
+      }),
+    });
+    expect(isWaypointDistinct(wp1, wpWithRc)).toBe(true);
+    expect(isWaypointDistinct(wpWithRc, wpWithRc)).toBe(false);
+
     let stack = pushWaypoint([], wp1);
     stack = pushWaypoint(stack, jitter);
     expect(stack.length).toBe(1);
@@ -92,81 +113,149 @@ describe('viewHistory', () => {
           rotation: baseRot,
           parameters: { qualityOffset: 0, ...cfg.parameters },
           slicer: { ...cfg.slicer },
-        })
+        }),
       );
     }
     expect(stack.length).toBe(MAX_WAYPOINTS);
     expect(stack[stack.length - 1].focusDist).toBe(d);
   });
 
-  it('round-trips float64 deep-zoom state up to 1e13x cleanly without precision loss', () => {
+  it('round-trips V2 float64 deep-zoom state and sparse RenderConfig overrides up to 1e13x cleanly', () => {
     const cfg = FRACTAL_CONFIGS['4'];
     const deepPos: [number, number, number] = [
       0.5123456789012345,
       -0.2987654321098765,
       -3.9623925440362546,
     ];
+    const customRc = clampRenderConfig({
+      lighting: { keyIntensity: 1.4, rimStrength: 0.45 },
+      material: { exposure: 1.9, paletteMode: 2 },
+      atmosphere: { fogDensity: 0.6, fogColor: '#102030' },
+      flags: { fogEnabled: false, slicerInvert: true },
+    });
     const hash = encodeViewHash(4, {
       position: deepPos,
       focusDist: MIN_FOCUS_DIST,
       rotation: [0.1, 0.2, 0.3, 0.9],
       parameters: { qualityOffset: 0, ...cfg.parameters, baseColor: '#12ab34' },
       slicer: { enabled: true, axis: 1, offset: -0.45 },
+      renderConfig: customRc,
     });
     expect(hash.startsWith('#v=')).toBe(true);
-    expect(hash.length).toBeLessThan(512);
+    expect(hash.length).toBeLessThan(700);
 
     const decoded = decodeViewHash(hash);
     expect(decoded).not.toBeNull();
     expect(decoded!.fractalType).toBe(4);
+    expect(decoded!.fractalSlug).toBe('mandelbox');
     expect(decoded!.view.position).toEqual(deepPos);
     expect(decoded!.view.focusDist).toBe(MIN_FOCUS_DIST);
     expect(decoded!.view.zoom).toBeCloseTo(1e13, -1);
     expect(decoded!.view.parameters.baseColor).toBe('#12ab34');
     expect(decoded!.view.slicer).toEqual({ enabled: true, axis: 1, offset: -0.45 });
+    expect(decoded!.renderConfig).toEqual(customRc);
+    expect(decoded!.view.renderConfig).toEqual(customRc);
+
+    // Default RenderConfig is omitted cleanly from the V2 payload
+    const defaultRcHash = encodeViewHash(0, {
+      position: [0, 0, -4.166666666666667],
+      focusDist: 4.166666666666667,
+      rotation: [0, 0, 0, 1],
+      parameters: { qualityOffset: 0, ...FRACTAL_CONFIGS['0'].parameters },
+      slicer: { ...FRACTAL_CONFIGS['0'].slicer },
+      renderConfig: DEFAULT_RENDER_CONFIG,
+    });
+    const rawPayload = JSON.parse(
+      atob(defaultRcHash.slice(3).replace(/-/g, '+').replace(/_/g, '/')),
+    );
+    expect(rawPayload.v).toBe(2);
+    expect(rawPayload.f).toBe('mandelbulb');
+    expect(rawPayload.q).toBeUndefined();
+    expect(rawPayload.params).toBeUndefined();
+    expect(rawPayload.s).toBeUndefined();
+    expect(rawPayload.r).toBeUndefined();
+    expect(decodeViewHash(defaultRcHash)?.renderConfig).toBeUndefined();
   });
 
-  it('rejects or safely sanitizes malformed, prototype-polluted, or extreme hashes', () => {
-    const makeHash = (raw: string) => {
-      const b64 = btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-      return `#v=${b64}`;
-    };
-
+  it('silently drops unversioned, v1, legacy numeric-f, and malformed/prototype-polluted hashes', () => {
     expect(decodeViewHash('')).toBeNull();
     expect(decodeViewHash('#other=1')).toBeNull();
     expect(decodeViewHash('#v=%%%')).toBeNull();
     expect(decodeViewHash(`#v=${'a'.repeat(2100)}`)).toBeNull();
 
-    // Prototype key attack ("constructor") & out-of-range fractal index
-    expect(decodeViewHash(makeHash('{"f":"constructor","p":[0,0,-4],"d":4}'))).toBeNull();
-    expect(decodeViewHash(makeHash('{"f":99,"p":[0,0,-4],"d":4}'))).toBeNull();
+    // Unversioned / V1 / wrong-version payloads -> silently return null
+    expect(decodeViewHash(makeHash('{"f":0,"p":[0,0,-4],"d":4}'))).toBeNull();
+    expect(decodeViewHash(makeHash('{"v":1,"f":"mandelbulb","p":[0,0,-4],"d":4}'))).toBeNull();
+    expect(decodeViewHash(makeHash('{"v":"2","f":"mandelbulb","p":[0,0,-4],"d":4}'))).toBeNull();
+    expect(decodeViewHash(makeHash('{"v":3,"f":"mandelbulb","p":[0,0,-4],"d":4}'))).toBeNull();
+    expect(decodeViewHash(makeHash('{"v":2,"f":0,"p":[0,0,-4],"d":4}'))).toBeNull();
+
+    // Prototype key attacks ("constructor", "__proto__") & unknown slug
+    expect(decodeViewHash(makeHash('{"v":2,"f":"constructor","p":[0,0,-4],"d":4}'))).toBeNull();
+    expect(decodeViewHash(makeHash('{"v":2,"f":"__proto__","p":[0,0,-4],"d":4}'))).toBeNull();
+    expect(decodeViewHash(makeHash('{"v":2,"f":"unknown-fractal","p":[0,0,-4],"d":4}'))).toBeNull();
 
     // Array / primitive / NaN / Infinity / 1e300 overflow
     expect(decodeViewHash(makeHash('[1,2,3]'))).toBeNull();
-    expect(decodeViewHash(makeHash('{"f":0,"p":[0,0,null],"d":4}'))).toBeNull();
-    expect(decodeViewHash(makeHash('{"f":0,"p":[1e300,0,0],"d":4}'))).toBeNull();
-    expect(decodeViewHash(makeHash('{"f":0,"p":[0,0,-4],"d":-5}'))).toBeNull();
+    expect(decodeViewHash(makeHash('42'))).toBeNull();
+    expect(decodeViewHash(makeHash('{"v":2,"f":"mandelbulb","p":[0,0],"d":4}'))).toBeNull();
+    expect(decodeViewHash(makeHash('{"v":2,"f":"mandelbulb","p":[0,0,null],"d":4}'))).toBeNull();
+    expect(decodeViewHash(makeHash('{"v":2,"f":"mandelbulb","p":[1e300,0,0],"d":4}'))).toBeNull();
+    expect(decodeViewHash(makeHash('{"v":2,"f":"mandelbulb","p":[0,0,-4],"d":-5}'))).toBeNull();
+  });
 
-    // Bad hex colors, zero quaternion, bad params, out-of-bounds slicer offset -> silently clamped or defaulted
+  it('safely clamps out-of-bounds V2 optional fields and rejects prototype pollution inside params/r', () => {
     const partialBad = decodeViewHash(
-      makeHash('{"f":0,"p":[0,0,-4],"d":1e-20,"q":[0,0,0,0],"m":["bad",null,99,0],"c":["red",123],"s":[1,9,99]}')
+      makeHash(
+        '{"v":2,"f":"mandelbulb","p":[0,0,-4],"d":1e-20,"q":[0,0,0,0],"params":{"param1":"bad","param2":null,"param3":99},"r":{"qOff":999,"baseColor":"red","accentColor":123,"material":{"exposure":99}},"s":[1,9,99]}',
+      ),
     );
     expect(partialBad).not.toBeNull();
+    expect(partialBad!.fractalSlug).toBe('mandelbulb');
     expect(partialBad!.view.focusDist).toBe(MIN_FOCUS_DIST);
     expect(partialBad!.view.rotation.length()).toBeCloseTo(1.0, 12);
     expect(partialBad!.view.parameters.param1).toBe(FRACTAL_CONFIGS['0'].parameters.param1);
     expect(partialBad!.view.parameters.param2).toBe(FRACTAL_CONFIGS['0'].parameters.param2);
     expect(partialBad!.view.parameters.param3).toBe(1.0);
+    expect(partialBad!.view.parameters.qualityOffset).toBe(8);
     expect(partialBad!.view.parameters.baseColor).toBe(FRACTAL_CONFIGS['0'].parameters.baseColor);
+    expect(partialBad!.view.parameters.accentColor).toBe(FRACTAL_CONFIGS['0'].parameters.accentColor);
     expect(partialBad!.view.slicer.axis).toBe(FRACTAL_CONFIGS['0'].slicer.axis);
     expect(partialBad!.view.slicer.offset).toBe(2);
+    expect(partialBad!.renderConfig?.material.exposure).toBe(4);
 
-    // Clamp MAX_FOCUS_DIST on huge d
-    const farView = decodeViewHash(makeHash('{"f":0,"p":[0,0,-100],"d":9999999}'));
-    expect(farView!.view.focusDist).toBe(MAX_FOCUS_DIST);
+    // Clamp MAX_FOCUS_DIST on huge d and normalize -0 values
+    const farView = decodeViewHash(
+      makeHash(
+        JSON.stringify({
+          v: 2,
+          f: '0',
+          p: [-0, 0, -100],
+          d: 9999999,
+          params: { param1: 999, param2: -99, param3: 99 },
+          s: [1, -0, -9],
+        }),
+      ),
+    )!;
+    expect(farView).not.toBeNull();
+    expect(farView.fractalType).toBe(0);
+    expect(Object.is(farView.view.position[0], -0)).toBe(false);
+    expect(farView.view.focusDist).toBe(MAX_FOCUS_DIST);
+    expect(farView.view.parameters.param1).toBe(24);
+    expect(farView.view.parameters.param2).toBe(-3.14);
+    expect(farView.view.parameters.param3).toBe(1);
+    expect(farView.view.slicer.offset).toBe(-2);
+    expect(Object.is(farView.view.slicer.axis, -0)).toBe(false);
+
+    // Prototype pollution payloads in params / r do not leak onto Object.prototype or decoded objects
+    const polluted = decodeViewHash(
+      makeHash('{"v":2,"f":"julia","p":[0,0,-2],"d":2,"params":{"__proto__":{"polluted":true}},"r":{"__proto__":{"polluted":true}}}'),
+    );
+    expect(polluted).not.toBeNull();
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 
-  it('handles non-finite scale readouts, missing qualityOffset, duplicate waypoints, and rotation glides', () => {
+  it('handles non-finite scale readouts, missing qualityOffset, duplicate waypoints, rotation glides, and View Peel', () => {
     const fallback = formatScaleReadout(Number.NaN);
     expect(fallback.zoomLabel).toBe('1.0×');
     expect(formatScaleReadout(-3).zoomLabel).toBe('1.0×');
@@ -200,33 +289,7 @@ describe('viewHistory', () => {
     const stack = pushWaypoint([], wpA);
     expect(pushWaypoint(stack, wpA)).toBe(stack);
 
-    const b64 = (s: string) =>
-      btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-    expect(decodeViewHash(`#v=${b64('{"f":0,"p":[0,0],"d":4}')}`)).toBeNull();
-    expect(decodeViewHash(`#v=${b64('42')}`)).toBeNull();
-    expect(decodeViewHash(`#v=${b64('{"f":0,"p":[0,0,-4],"d":4,"q":["bad",0,0,1]}')}`)).not.toBeNull();
-
-    // Clamps out-of-range parameters per fractal bounds and normalizes -0 values
-    const clampedHash = `#v=${b64(
-      JSON.stringify({
-        f: -0,
-        p: [0, 0, -4],
-        d: 4,
-        q: [0, 0, 0, 1],
-        m: [999, -99, 99, 0],
-        s: [1, -0, -9],
-      }),
-    )}`;
-    const clampedDecoded = decodeViewHash(clampedHash)!;
-    expect(clampedDecoded).not.toBeNull();
-    expect(Object.is(clampedDecoded.fractalType, -0)).toBe(false);
-    expect(clampedDecoded.view.parameters.param1).toBe(24);
-    expect(clampedDecoded.view.parameters.param2).toBe(-3.14);
-    expect(clampedDecoded.view.parameters.param3).toBe(1);
-    expect(clampedDecoded.view.slicer.offset).toBe(-2);
-    expect(Object.is(clampedDecoded.view.slicer.axis, -0)).toBe(false);
-
-    // Round-trips camera-aligned View Peel (`axis: 3`) in `#v=` share links
+    // Round-trips camera-aligned View Peel (`axis: 3`) in `#v=` V2 share links
     const peelHash = encodeViewHash(0, {
       position: [0, 0, -4.16],
       focusDist: 4.16,
