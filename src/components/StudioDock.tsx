@@ -9,6 +9,7 @@ import { STOP_HUD_PROPS } from '../utils/theme';
 import { FractalSelectorTrigger, FractalWorldGallery, type WorldPaletteMap } from './FractalSelector';
 import { Icon } from './Icons';
 import { ParameterPanel, ParameterToggle } from './ParameterControls';
+import { RefiningStatusChip, type RefiningStatusChipHandle } from './RefiningStatusChip';
 import { SlicerPanel, SlicerToggle } from './SlicerControls';
 
 interface StudioDockProps {
@@ -29,6 +30,9 @@ interface StudioDockProps {
   hideChromeOnDrag: boolean;
   navNotice: string | null;
   showWhisper: boolean;
+  refiningChipRef?: React.RefObject<RefiningStatusChipHandle | null>;
+  showRefiningChip?: boolean;
+  initialRefiningProgress?: number | null;
   isTouchDevice: boolean;
   worldPickerOpen: boolean;
   worldListboxId: string;
@@ -86,6 +90,9 @@ export const StudioDock: React.FC<StudioDockProps> = ({
   hideChromeOnDrag,
   navNotice,
   showWhisper,
+  refiningChipRef,
+  showRefiningChip = false,
+  initialRefiningProgress = null,
   isTouchDevice,
   worldPickerOpen,
   worldListboxId,
@@ -157,6 +164,12 @@ export const StudioDock: React.FC<StudioDockProps> = ({
         </button>
       </div>
     )}
+
+    <RefiningStatusChip
+      ref={refiningChipRef}
+      visible={showRefiningChip}
+      initialProgress={initialRefiningProgress}
+    />
 
     {worldPickerOpen && (
       <div className="w-full sm:w-auto sm:self-start">

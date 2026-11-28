@@ -4,13 +4,17 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RefiningStatusChipHandle } from '../components/RefiningStatusChip';
 import type { FrameTimeSliceMeta, usePerformanceAdaptation } from './usePerformanceAdaptation';
+
+export const REFINING_SHOW_DELAY_MS = 250;
 
 type OverrideKnobsFn = ReturnType<typeof usePerformanceAdaptation>['overrideKnobs'];
 type PerformanceKnobs = Parameters<OverrideKnobsFn>[0];
 
 interface UseFrameTimingOptions {
   isDragging: boolean;
+  refiningChipRef?: React.RefObject<RefiningStatusChipHandle | null>;
 }
 
 interface FrameTimingRuntimeDeps {
@@ -26,7 +30,7 @@ interface FrameTimingRuntimeDeps {
  * Coordinates interactive/transitioning state, FPS telemetry, settled-quality locking,
  * and tile accumulation invalidation without circular dependency on `usePerformanceAdaptation`.
  */
-export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
+export function useFrameTiming({ isDragging, refiningChipRef }: UseFrameTimingOptions) {
   const [isInteracting, setIsInteracting] = useState<boolean>(false);
   const isInteractingRef = useRef<boolean>(false);
   isInteractingRef.current = isInteracting;
@@ -39,6 +43,16 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
   const [isSettledQualityLocked, setIsSettledQualityLocked] = useState<boolean>(false);
   const isSettledQualityLockedRef = useRef<boolean>(isSettledQualityLocked);
   isSettledQualityLockedRef.current = isSettledQualityLocked;
+
+  const [isRefiningVisible, setIsRefiningVisible] = useState<boolean>(false);
+  const isRefiningVisibleRef = useRef<boolean>(false);
+  const refiningProgressRef = useRef<number | null>(null);
+  const refiningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isRefiningEligibleRef = useRef<boolean>(false);
+  const hasRenderedFrameRef = useRef<boolean>(false);
+  const isCameraMovingRef = useRef<boolean>(false);
+  const chipRefHolder = useRef(refiningChipRef);
+  chipRefHolder.current = refiningChipRef;
 
   const settleTimeRef = useRef<number>(0);
   const renderCountRef = useRef<number>(0);
@@ -53,6 +67,65 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
   const prevFractalTypeRef = useRef<number | null>(null);
 
   const activeInteracting = isInteracting || isDragging || isTransitioning;
+  const activeInteractingRef = useRef<boolean>(activeInteracting);
+  activeInteractingRef.current = activeInteracting;
+
+  const clearRefiningIndicator = useCallback((resetProgress = true) => {
+    if (refiningTimerRef.current !== null) {
+      clearTimeout(refiningTimerRef.current);
+      refiningTimerRef.current = null;
+    }
+    if (resetProgress) {
+      refiningProgressRef.current = null;
+      chipRefHolder.current?.current?.setProgress(null);
+    }
+    if (isRefiningVisibleRef.current) {
+      isRefiningVisibleRef.current = false;
+      setIsRefiningVisible(false);
+    }
+  }, []);
+
+  const armRefiningIndicator = useCallback(() => {
+    if (
+      !isRefiningEligibleRef.current ||
+      !hasRenderedFrameRef.current ||
+      activeInteractingRef.current ||
+      isSettledQualityLockedRef.current ||
+      isCameraMovingRef.current
+    ) {
+      return;
+    }
+    if (isRefiningVisibleRef.current || refiningTimerRef.current !== null) {
+      return;
+    }
+    refiningTimerRef.current = setTimeout(() => {
+      refiningTimerRef.current = null;
+      if (
+        !isMountedRef.current ||
+        !isRefiningEligibleRef.current ||
+        !hasRenderedFrameRef.current ||
+        activeInteractingRef.current ||
+        isSettledQualityLockedRef.current ||
+        isCameraMovingRef.current
+      ) {
+        return;
+      }
+      isRefiningVisibleRef.current = true;
+      setIsRefiningVisible(true);
+    }, REFINING_SHOW_DELAY_MS);
+  }, []);
+
+  const syncRefiningEligibility = useCallback(
+    (eligible: boolean) => {
+      isRefiningEligibleRef.current = eligible;
+      if (!eligible) {
+        clearRefiningIndicator(true);
+      } else {
+        armRefiningIndicator();
+      }
+    },
+    [armRefiningIndicator, clearRefiningIndicator],
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -62,6 +135,10 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
         clearTimeout(transitionTimerRef.current);
         transitionTimerRef.current = null;
       }
+      if (refiningTimerRef.current !== null) {
+        clearTimeout(refiningTimerRef.current);
+        refiningTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -70,17 +147,30 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
       setIsSettledQualityLocked(false);
       settleTimeRef.current = 0;
       tileCountRef.current = 1;
+      clearRefiningIndicator(true);
     }
-  }, [activeInteracting]);
+  }, [activeInteracting, clearRefiningIndicator]);
 
-  const syncRuntimeDeps = useCallback((deps: FrameTimingRuntimeDeps) => {
-    runtimeDepsRef.current = deps;
-    if (prevFractalTypeRef.current !== null && prevFractalTypeRef.current !== deps.fractalType) {
-      setIsSettledQualityLocked(false);
-      tileCountRef.current = 1;
+  useEffect(() => {
+    if (isSettledQualityLocked) {
+      clearRefiningIndicator(true);
     }
-    prevFractalTypeRef.current = deps.fractalType;
-  }, []);
+  }, [isSettledQualityLocked, clearRefiningIndicator]);
+
+  const syncRuntimeDeps = useCallback(
+    (deps: FrameTimingRuntimeDeps) => {
+      runtimeDepsRef.current = deps;
+      if (prevFractalTypeRef.current !== null && prevFractalTypeRef.current !== deps.fractalType) {
+        isSettledQualityLockedRef.current = false;
+        setIsSettledQualityLocked(false);
+        tileCountRef.current = 1;
+        clearRefiningIndicator(true);
+        armRefiningIndicator();
+      }
+      prevFractalTypeRef.current = deps.fractalType;
+    },
+    [armRefiningIndicator, clearRefiningIndicator],
+  );
 
   const resetTilesAndRef = useCallback(() => {
     tileCountRef.current = 1;
@@ -92,7 +182,9 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
     settleTimeRef.current = 0;
     isTransitioningRef.current = true;
     setIsTransitioning(true);
+    isSettledQualityLockedRef.current = false;
     setIsSettledQualityLocked(false);
+    clearRefiningIndicator(true);
     if (transitionTimerRef.current !== null) {
       clearTimeout(transitionTimerRef.current);
     }
@@ -103,32 +195,44 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
         setIsTransitioning(false);
       }
     }, 2500);
-  }, []);
+  }, [clearRefiningIndicator]);
 
   const handleAccumulationInvalidated = useCallback(() => {
     settleTimeRef.current = 0;
+    isSettledQualityLockedRef.current = false;
     setIsSettledQualityLocked(false);
     resetTilesAndRef();
-  }, [resetTilesAndRef]);
+    clearRefiningIndicator(true);
+    armRefiningIndicator();
+  }, [armRefiningIndicator, clearRefiningIndicator, resetTilesAndRef]);
 
-  const handleUpdateDebugKnobs = useCallback((knobs: PerformanceKnobs) => {
-    runtimeDepsRef.current?.overrideKnobs(knobs);
-    if (
-      knobs.settledIterations !== undefined ||
-      knobs.settledEpsilon !== undefined ||
-      knobs.settledSteps !== undefined
-    ) {
-      settleTimeRef.current = 0;
-      setIsSettledQualityLocked(false);
-    }
-  }, []);
+  const handleUpdateDebugKnobs = useCallback(
+    (knobs: PerformanceKnobs) => {
+      runtimeDepsRef.current?.overrideKnobs(knobs);
+      if (
+        knobs.settledIterations !== undefined ||
+        knobs.settledEpsilon !== undefined ||
+        knobs.settledSteps !== undefined
+      ) {
+        settleTimeRef.current = 0;
+        isSettledQualityLockedRef.current = false;
+        setIsSettledQualityLocked(false);
+        clearRefiningIndicator(true);
+        armRefiningIndicator();
+      }
+    },
+    [armRefiningIndicator, clearRefiningIndicator],
+  );
 
   const handleResetDebugKnobs = useCallback(() => {
     runtimeDepsRef.current?.resetKnobs?.();
     resetTilesAndRef();
     settleTimeRef.current = 0;
+    isSettledQualityLockedRef.current = false;
     setIsSettledQualityLocked(false);
-  }, [resetTilesAndRef]);
+    clearRefiningIndicator(true);
+    armRefiningIndicator();
+  }, [armRefiningIndicator, clearRefiningIndicator, resetTilesAndRef]);
 
   const handleFrameTime = useCallback(
     (delta: number, isMoving: boolean, meta?: FrameTimeSliceMeta) => {
@@ -175,8 +279,10 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
 
       const isActuallyMoving = now - deps.lastActualMoveTimeRef.current < 100 || isMoving;
       const enrichedMeta = meta ? ({ ...meta, isMoving } as FrameTimeSliceMeta) : undefined;
+      hasRenderedFrameRef.current = true;
 
       if (meta?.mode === 'settled-slice') {
+        isCameraMovingRef.current = false;
         if (meta.tileCount !== undefined) {
           tileCountRef.current = meta.tileCount;
         }
@@ -187,15 +293,33 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
           meta.completedAccumulation &&
           settleTimeRef.current >= 1.0
         ) {
+          isSettledQualityLockedRef.current = true;
           setIsSettledQualityLocked(true);
+          clearRefiningIndicator(true);
+        } else if (!effectiveInteracting && !isMoving) {
+          const rawPct = Math.max(1, Math.min(99, Math.round(settleTimeRef.current * 100)));
+          const nextPct =
+            refiningProgressRef.current !== null
+              ? Math.max(refiningProgressRef.current, rawPct)
+              : rawPct;
+          refiningProgressRef.current = nextPct;
+          chipRefHolder.current?.current?.setProgress(nextPct);
+          armRefiningIndicator();
         }
         return;
       }
 
+      isCameraMovingRef.current = Boolean(isMoving);
       if (effectiveInteracting || isMoving) {
         settleTimeRef.current = 0;
-      } else if (meta === undefined) {
-        settleTimeRef.current = Math.min(1.0, settleTimeRef.current + delta * 2.5);
+        clearRefiningIndicator(true);
+      } else {
+        if (meta === undefined) {
+          settleTimeRef.current = Math.min(1.0, settleTimeRef.current + delta * 2.5);
+        }
+        if (!isSettledQualityLocked) {
+          armRefiningIndicator();
+        }
       }
 
       const updated = deps.onFrameTime(delta, now, enrichedMeta);
@@ -207,11 +331,20 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
           settleTimeRef.current >= 1.0 &&
           !isActuallyMoving
         ) {
+          isSettledQualityLockedRef.current = true;
           setIsSettledQualityLocked(true);
+          clearRefiningIndicator(true);
         }
       }
     },
-    [isInteracting, isDragging, isTransitioning, isSettledQualityLocked],
+    [
+      isInteracting,
+      isDragging,
+      isTransitioning,
+      isSettledQualityLocked,
+      armRefiningIndicator,
+      clearRefiningIndicator,
+    ],
   );
 
   return {
@@ -226,6 +359,9 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
     isSettledQualityLockedRef,
     setIsSettledQualityLocked,
     activeInteracting,
+    isRefiningVisible,
+    refiningProgressRef,
+    syncRefiningEligibility,
     settleTimeRef,
     renderCountRef,
     fpsRef,

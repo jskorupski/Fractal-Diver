@@ -35,7 +35,7 @@ flowchart LR
 | `src/fractals/cpu/`, `src/camera/`, `src/math/` | Pure TypeScript `float64` distance evaluators, 3-limb precision splitting, ray probing, 4-regime auto-orbit, clearance cushioning, and Fly/Strafe navigation (`src/utils/cpuFractalDE.ts`). |
 | `src/interaction/` | Framework-free drag/pinch/wheel kinematics (`kinematics.ts`) and state machines (`gestureMachine.ts`). |
 | `src/engine/` | Decoupled WebGPU lifecycle (`fractalRenderSession.ts`, `pipelineManager.ts`, `accumScheduler.ts`, `cameraSmoother.ts`, `viewportSizer.ts`, `performanceController.ts`). |
-| `src/components/` & `src/hooks/` | Thin React composition (`App.tsx`) and Focused Copperplate Folio UI components (`UtilityBar`, `CameraRail`, `StudioDock`, `ParameterControls`, `SlicerControls`, `DebugPanel`, `HelpDialog`). |
+| `src/components/` & `src/hooks/` | Thin React composition (`App.tsx`) and Focused Copperplate Folio UI components (`UtilityBar`, `CameraRail`, `StudioDock`, `RefiningStatusChip`, `ParameterControls`, `SlicerControls`, `DebugPanel`, `HelpDialog`). |
 | `src/utils/viewHistory.ts` | 24-entry deduplicated Undo/Redo waypoint history plus strict V2 (`#v=`) URL serialization and sanitization. |
 | `scripts/` | Headless Chromium Metal WebGPU automation (`ui-probe.ts`, `perf-probe.ts`) and SVG/ICO/OG card generator (`generate-icons.ts`). |
 
@@ -67,6 +67,6 @@ Because Fractal Diver derives UI controls, shader dispatching, and CPU physics f
 
 ## 5. Testing, Offline PWA & Verification
 
-- **Unit & Parity Tests (`npm test`)**: Vitest runs 40 suites covering catalog invariants, CPU `float64` physics, camera/interaction kinematics, React UI/persistence, SEO/PWA headers/bundle budgets, and an in-memory WGSL-to-JS CPU transpiler (`src/shaders/fractalEngine.test.ts`) that executes all four compacted production shaders up to $10^{12}\times$ magnification.
+- **Unit & Parity Tests (`npm test`)**: Vitest runs 41 suites covering catalog invariants, CPU `float64` physics, camera/interaction kinematics, React UI/persistence, SEO/PWA headers/bundle budgets, and an in-memory WGSL-to-JS CPU transpiler (`src/shaders/fractalEngine.test.ts`) that executes all four compacted production shaders up to $10^{12}\times$ magnification.
 - **Hardware WebGPU Probes (`npm run probe:ui`, `npm run probe:catalog`, `npm run probe:perf`)**: Launches headless Chrome with Metal WebGPU against a fresh production `dist/` build to audit layout geometry, blackouts, WebGPU console validation warnings, offline Service Worker V2 `#v=` restoration, 0-idle GPU/RAF locking, and live interactive FPS.
 - **Offline PWA (`public/sw.js`, `src/utils/pwa.ts`)**: Stamps a SHA-256 build cache key at build time (`vite.config.ts`), precaches app shell assets safely, bypasses local dev ports (`:3000`, `:3443`), and preserves camera state across idle-wake updates via `sessionStorage`.

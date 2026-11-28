@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { useCallback, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import FractalCanvas from './components/FractalCanvas';
 import { AnchorReticle, type AnchorReticleHandle } from './components/AnchorReticle';
 import { CameraRail } from './components/CameraRail';
 import DebugPanel from './components/DebugPanel';
 import { HelpDialog } from './components/HelpDialog';
 import { InteractionInstructions } from './components/InteractionInstructions';
+import type { RefiningStatusChipHandle } from './components/RefiningStatusChip';
 import { StudioDock } from './components/StudioDock';
 import { UtilityBar } from './components/UtilityBar';
 import { WallpaperOverlay } from './components/WallpaperOverlay';
@@ -46,6 +47,7 @@ export default function App() {
   const [{ bootView, bootedFromSession }] = useState(() => readBootView());
   const containerRef = useRef<HTMLElement>(null);
   const reticleRef = useRef<AnchorReticleHandle | null>(null);
+  const refiningChipRef = useRef<RefiningStatusChipHandle | null>(null);
   const [tierInfo, setTierInfo] = useState<GpuTierConfig | null>(null);
   const [activeDf64, setActiveDf64] = useState<boolean>(false);
   const [df64Kernel, setDf64Kernel] = useState<Df64KernelMode>('split');
@@ -55,7 +57,7 @@ export default function App() {
     onDragEndRef,
   });
 
-  const timing = useFrameTiming({ isDragging });
+  const timing = useFrameTiming({ isDragging, refiningChipRef });
   const overlays = useHudOverlays({ isInteracting: timing.isInteracting });
 
   const handleFractalChangedOverlays = useCallback(() => {
@@ -265,8 +267,22 @@ export default function App() {
 
   const hasOpenDockPanel = overlays.worldPickerOpen || overlays.paramsEnabled || overlays.slicerExpanded;
   const isTestMode = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === 'test';
+  const canRefine = tierInfo !== null && !wallpaper.isWebGpuUnavailable && viewport.isVisible;
+  useEffect(() => {
+    timing.syncRefiningEligibility(canRefine);
+  }, [canRefine, timing.syncRefiningEligibility]);
+
+  const showRefiningChip =
+    timing.isRefiningVisible &&
+    !overlays.uiHidden &&
+    !hideChromeOnDrag &&
+    !overlays.navNotice &&
+    !overlays.worldPickerOpen &&
+    !wallpaper.isCapturing &&
+    !overlays.helpOpen;
   const showWhisper =
     !isTestMode &&
+    !showRefiningChip &&
     !overlays.whisperDismissed &&
     !hasOpenDockPanel &&
     !overlays.debugExpanded &&
@@ -415,6 +431,9 @@ export default function App() {
         hideChromeOnDrag={hideChromeOnDrag}
         navNotice={overlays.navNotice}
         showWhisper={showWhisper}
+        refiningChipRef={refiningChipRef}
+        showRefiningChip={showRefiningChip}
+        initialRefiningProgress={timing.refiningProgressRef.current}
         isTouchDevice={viewport.isTouchDevice}
         worldPickerOpen={overlays.worldPickerOpen}
         worldListboxId={overlays.worldListboxId}

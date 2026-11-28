@@ -439,4 +439,207 @@ describe('App Studio HUD & Navigation', () => {
     expect(decoded?.renderConfig?.flags.aoEnabled).toBe(false);
     expect(decoded?.renderConfig?.flags.slicerInvert).toBe(true);
   });
+
+  it('shows Folio RefiningStatusChip after 250ms grace delay for slow settles, tracks monotonic progress, and hides immediately on lock or drag', async () => {
+    vi.useFakeTimers();
+    try {
+      const mockedCanvas = FractalCanvas as unknown as ReturnType<typeof vi.fn>;
+      render(<App />);
+
+      const getLatestCanvasProps = () =>
+        mockedCanvas.mock.calls[mockedCanvas.mock.calls.length - 1][0];
+
+      // Mark WebGPU tier ready & emit initial non-moving interactive frame
+      await act(async () => {
+        getLatestCanvasProps().onTierDetected({
+          id: 'mobile-high',
+          label: 'Mobile High',
+          interactiveTargetMs: 33.3,
+          sliceBudgetMs: 24,
+          maxTileCount: 32,
+          defaultSettledSamples: 10,
+          allowInteractiveF32Fallback: true,
+        });
+      });
+
+      // Fast settle (< 250 ms): must never flash the chip
+      await act(async () => {
+        const p = getLatestCanvasProps();
+        p.onFrameTime(0.016, false, { mode: 'interactive', isMoving: false });
+        vi.advanceTimersByTime(120);
+        p.settleTimeRef.current = 1.0;
+        p.onFrameTime(0.02, false, {
+          mode: 'settled-slice',
+          completedAccumulation: true,
+          tileIndex: 0,
+          tileCount: 1,
+          sampleIndex: 0,
+          targetSamples: 1,
+        });
+      });
+      expect(screen.queryByTestId('refining-status-chip')).toBeNull();
+
+      // Invalidate via Slicer toggle click to start a fresh slow settle
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('slicer-toggle'));
+      });
+      await act(async () => {
+        const p = getLatestCanvasProps();
+        p.settleTimeRef.current = 0;
+        p.onFrameTime(0.016, false, { mode: 'interactive', isMoving: false });
+      });
+
+      expect(screen.queryByTestId('refining-status-chip')).toBeNull();
+
+      // After 250ms grace delay during slow Slice 0, chip mounts in indeterminate state
+      await act(async () => {
+        vi.advanceTimersByTime(250);
+      });
+      const chip = screen.getByTestId('refining-status-chip');
+      const progressEl = screen.getByRole('progressbar', {
+        name: /refining high-resolution fractal/i,
+      }) as HTMLProgressElement;
+      const pctEl = chip.querySelector('.fd-refining-pct') as HTMLElement;
+      expect(progressEl.hasAttribute('value')).toBe(false);
+      expect(pctEl.classList.contains('hidden')).toBe(true);
+
+      // Emit monotonic settled slices (25% -> 62% -> 50% ignored -> stays 62%)
+      await act(async () => {
+        const p = getLatestCanvasProps();
+        p.settleTimeRef.current = 0.25;
+        p.onFrameTime(0.022, false, {
+          mode: 'settled-slice',
+          completedAccumulation: false,
+          tileIndex: 1,
+          tileCount: 8,
+          sampleIndex: 0,
+          targetSamples: 4,
+        });
+      });
+      expect(progressEl.value).toBe(25);
+      expect(pctEl.textContent).toBe('25%');
+
+      await act(async () => {
+        const p = getLatestCanvasProps();
+        p.settleTimeRef.current = 0.62;
+        p.onFrameTime(0.022, false, {
+          mode: 'settled-slice',
+          completedAccumulation: false,
+          tileIndex: 3,
+          tileCount: 8,
+          sampleIndex: 2,
+          targetSamples: 4,
+        });
+      });
+      expect(progressEl.value).toBe(62);
+      expect(pctEl.textContent).toBe('62%');
+
+      await act(async () => {
+        const p = getLatestCanvasProps();
+        p.settleTimeRef.current = 0.5;
+        p.onFrameTime(0.022, false, {
+          mode: 'settled-slice',
+          completedAccumulation: false,
+          tileIndex: 4,
+          tileCount: 8,
+          sampleIndex: 2,
+          targetSamples: 4,
+        });
+      });
+      expect(progressEl.value).toBe(62);
+      expect(pctEl.textContent).toBe('62%');
+
+      // Completion immediately unmounts the chip
+      await act(async () => {
+        const p = getLatestCanvasProps();
+        p.settleTimeRef.current = 1.0;
+        p.onFrameTime(0.022, false, {
+          mode: 'settled-slice',
+          completedAccumulation: true,
+          tileIndex: 7,
+          tileCount: 8,
+          sampleIndex: 3,
+          targetSamples: 4,
+        });
+      });
+      expect(screen.queryByTestId('refining-status-chip')).toBeNull();
+
+      // Re-arm via onAccumulationInvalidated and confirm immediate unmount when user initiates canvas drag
+      await act(async () => {
+        getLatestCanvasProps().onAccumulationInvalidated();
+      });
+      await act(async () => {
+        const p = getLatestCanvasProps();
+        p.settleTimeRef.current = 0.1;
+        p.onFrameTime(0.022, false, {
+          mode: 'settled-slice',
+          completedAccumulation: false,
+          tileIndex: 0,
+          tileCount: 8,
+          sampleIndex: 0,
+          targetSamples: 4,
+        });
+        vi.advanceTimersByTime(250);
+      });
+      expect(screen.getByTestId('refining-status-chip')).toBeInTheDocument();
+
+      await act(async () => {
+        fireEvent.mouseDown(screen.getByTestId('fractal-canvas'), {
+          button: 0,
+          clientX: 400,
+          clientY: 300,
+        });
+      });
+      expect(screen.queryByTestId('refining-status-chip')).toBeNull();
+
+      await act(async () => {
+        fireEvent.mouseUp(screen.getByTestId('fractal-canvas'));
+      });
+
+      // Smoothing tail (isMoving: true) suppresses chip even past 250ms; idle frame arms it
+      await act(async () => {
+        getLatestCanvasProps().onAccumulationInvalidated();
+      });
+      await act(async () => {
+        const p = getLatestCanvasProps();
+        p.onFrameTime(0.016, true, { mode: 'interactive', isMoving: true });
+        vi.advanceTimersByTime(300);
+      });
+      expect(screen.queryByTestId('refining-status-chip')).toBeNull();
+
+      await act(async () => {
+        const p = getLatestCanvasProps();
+        p.onFrameTime(0.016, false, { mode: 'interactive', isMoving: false });
+        vi.advanceTimersByTime(250);
+      });
+      expect(screen.getByTestId('refining-status-chip')).toBeInTheDocument();
+
+      // World gallery overlay temporarily hides chip, then restores it cleanly on close
+      await act(async () => {
+        fireEvent.click(screen.getByRole('combobox'));
+      });
+      expect(screen.queryByTestId('refining-status-chip')).toBeNull();
+
+      await act(async () => {
+        fireEvent.keyDown(document.querySelector('[role="listbox"]')!, { key: 'Escape' });
+      });
+      expect(screen.getByTestId('refining-status-chip')).toBeInTheDocument();
+
+      // Hidden tab immediately clears eligibility and unmounts chip
+      await act(async () => {
+        Object.defineProperty(document, 'visibilityState', {
+          value: 'hidden',
+          configurable: true,
+        });
+        fireEvent(document, new Event('visibilitychange'));
+      });
+      expect(screen.queryByTestId('refining-status-chip')).toBeNull();
+    } finally {
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'visible',
+        configurable: true,
+      });
+      vi.useRealTimers();
+    }
+  });
 });

@@ -241,6 +241,85 @@
   .fd-dock-pill { flex-direction: column; gap: 2px; min-width: 2.75rem; min-height: 2.75rem; padding: 0 5px; font-size: 9px; }
   .fd-slider-box { position: relative; height: 2.25rem; display: flex; align-items: center; }
 
+  .fd-refining-chip {
+    position: relative;
+    overflow: clip;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 11px 7px;
+    pointer-events: none;
+    contain: layout style paint;
+  }
+  .fd-refining-label {
+    font-family: var(--font-sans);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--fd-ink);
+    line-height: 1;
+  }
+  .fd-refining-sep { opacity: 0.45; font-size: 10px; line-height: 1; }
+  .fd-refining-pct {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--fd-accent);
+    line-height: 1;
+  }
+  @keyframes fd-reticle-spin { to { rotate: 1turn; } }
+  @media (prefers-reduced-motion: no-preference) {
+    .fd-refining-reticle {
+      will-change: transform;
+      animation: fd-reticle-spin 2.2s linear infinite;
+    }
+  }
+  .fd-refining-progress {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    inline-size: 100%;
+    block-size: 2px;
+    appearance: none;
+    border: 0 solid;
+    overflow: clip;
+    container-type: inline-size;
+    background: rgba(var(--fd-accent-rgb), 0.16);
+    --progress-bar-indeterminate-size: 32%;
+    --progress-bar-indeterminate-animation-duration: 1.4s;
+    --progress-bar-fill: linear-gradient(90deg, rgba(var(--fd-accent-rgb), 0.55) 0%, var(--fd-accent) 85%, #fff5e0 100%);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .fd-refining-progress { --progress-bar-indeterminate-animation-duration: 10s; }
+  }
+  .fd-refining-progress:indeterminate {
+    --progress-bar-animation: fd-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear;
+  }
+  .fd-refining-progress:indeterminate:dir(rtl) {
+    --progress-bar-animation: fd-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+  }
+  .fd-refining-progress::-webkit-progress-bar { background: transparent; }
+  .fd-refining-progress::-webkit-progress-value {
+    background: var(--progress-bar-fill);
+    transition: inline-size 120ms ease-out;
+    animation: var(--progress-bar-animation, revert-rule);
+  }
+  .fd-refining-progress::-moz-progress-bar {
+    background: var(--progress-bar-fill);
+    transition: inline-size 120ms ease-out;
+    animation: var(--progress-bar-animation, revert-rule);
+  }
+  @keyframes fd-progress-indeterminate {
+    from, to {
+      inline-size: var(--progress-bar-indeterminate-size);
+      margin-right: auto;
+    }
+    from { translate: -100%; }
+    to { translate: 100cqi; }
+  }
+
   .fd-icon-btn { color: rgba(246, 241, 232, 0.88); }
   .fd-icon-btn:active:not(:disabled) { background: rgba(var(--fd-accent-rgb), 0.18); }
 
@@ -590,6 +669,11 @@ dialog::backdrop {
     border: 1px solid ButtonBorder;
     box-shadow: none;
   }
-  .fd-accent-text, .fd-accent-pill { color: Highlight; border-color: Highlight; }
+  .fd-accent-text, .fd-accent-pill, .fd-refining-pct { color: Highlight; border-color: Highlight; }
+  .fd-refining-progress {
+    forced-color-adjust: none;
+    background: Canvas;
+    --progress-bar-fill: Highlight;
+  }
   .fd-focus:focus-visible, .fd-focus-out:focus-visible { outline: 2px solid Highlight; }
 }
