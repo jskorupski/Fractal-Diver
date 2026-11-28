@@ -1,0 +1,488 @@
+/**
+ * @license
+ * SPDX-License-Identifier: MIT
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import type { AnchorReticleHandle } from '../components/AnchorReticle';
+import {
+  type Vec3Tuple,
+  applyCameraUpdate,
+  computeFitEscapeTarget,
+  computeFlyStep,
+  computeOverviewTarget,
+  computeRollStep,
+  computeStrafeStep,
+  computeSurfaceTarget,
+  computeZoomInTarget,
+  getCameraBasis,
+  getHomeFocusDist,
+  getMaxFocusDist,
+  getPrecisionMinFocusDist,
+  isFiniteFractal,
+} from '../utils/cpuFractalDE';
+import type { FractalViewState } from '../utils/debugBridge';
+import { clearStaleViewHash } from './useViewPersistence';
+import { getCpuNavIterations } from './useFractalViews';
+
+interface UseCameraNavigationOptions {
+  fractalType: number;
+  currentView: FractalViewState;
+  fractalTypeRef: React.MutableRefObject<number>;
+  fractalViewsRef: React.MutableRefObject<Record<number, FractalViewState>>;
+  interactiveIterationsRef: React.MutableRefObject<number>;
+  isInsideFractalRef: React.MutableRefObject<boolean>;
+  setIsInsideFractal: (inside: boolean) => void;
+  isInteractingRef: React.MutableRefObject<boolean>;
+  setIsInteracting: (interacting: boolean) => void;
+  setInteractionType: (type: number) => void;
+  viewportSizeRef: React.MutableRefObject<{ width: number; height: number }>;
+  reticleRef: React.RefObject<AnchorReticleHandle | null>;
+  isUiFaded: boolean;
+  getActiveFocalLength: () => number;
+  syncInsideForView: (
+    type: number,
+    cam: {
+      position: Vec3Tuple;
+      focusDist: number;
+      rotation: THREE.Quaternion | readonly [number, number, number, number];
+    },
+    params: FractalViewState['parameters'],
+    sl: FractalViewState['slicer'],
+    baseIters?: number,
+  ) => void;
+  patchFractalView: (targetType: number, updater: (cur: FractalViewState) => FractalViewState) => void;
+  pushViewToHistory: (targetType: number, snapView?: FractalViewState) => void;
+  startCameraTransition: () => void;
+  setCameraJumpId: React.Dispatch<React.SetStateAction<number>>;
+  setKeyboardDragResetNonce: React.Dispatch<React.SetStateAction<number>>;
+  showNavNotice: (msg: string) => void;
+}
+
+/**
+ * Encapsulates Inspect/Fly mode switching, continuous Fly-hold RAF thrusters,
+ * Dive/Surface/Fit camera jumps, WASD/Arrow fly & strafe, Q/E barrel roll,
+ * and rail affordance state (`canSurface`, `canOverview`, `isAtPrecisionLimit`).
+ */
+export function useCameraNavigation({
+  fractalType,
+  currentView,
+  fractalTypeRef,
+  fractalViewsRef,
+  interactiveIterationsRef,
+  isInsideFractalRef,
+  setIsInsideFractal,
+  isInteractingRef,
+  setIsInteracting,
+  setInteractionType,
+  viewportSizeRef,
+  reticleRef,
+  isUiFaded,
+  getActiveFocalLength,
+  syncInsideForView,
+  patchFractalView,
+  pushViewToHistory,
+  startCameraTransition,
+  setCameraJumpId,
+  setKeyboardDragResetNonce,
+  showNavNotice,
+}: UseCameraNavigationOptions) {
+  const [navMode, setNavMode] = useState<'inspect' | 'fly'>('inspect');
+  const navModeRef = useRef<'inspect' | 'fly'>(navMode);
+  navModeRef.current = navMode;
+
+  const [flyHoldDir, setFlyHoldDir] = useState<0 | 1 | -1>(0);
+  const isFlyHolding = flyHoldDir !== 0;
+
+  const flyHoldRef = useRef<{
+    active: boolean;
+    holding: boolean;
+    dir: 1 | -1;
+    rafId: number | null;
+    downTs: number;
+    lastTs: number;
+    cleanupListeners: (() => void) | null;
+  }>({ active: false, holding: false, dir: 1, rafId: null, downTs: 0, lastTs: 0, cleanupListeners: null });
+  const flyPointerHandledRef = useRef<0 | 1 | -1>(0);
+  const lastFlyWaypointTimeRef = useRef<number>(0);
+  const lastRollWaypointTimeRef = useRef<number>(0);
+  const canOverviewRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+  const interactionMoveTimeRef = useRef<React.MutableRefObject<number> | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const bindLastActualMoveTimeRef = useCallback((ref: React.MutableRefObject<number>) => {
+    interactionMoveTimeRef.current = ref;
+  }, []);
+
+  const handleReticleCue = useCallback(
+    (x: number, y: number, kind: 'dive' | 'phase' | 'surface') => {
+      reticleRef.current?.show(x, y, kind);
+    },
+    [reticleRef],
+  );
+
+  const commitNavCam = useCallback(
+    (
+      curType: number,
+      curView: FractalViewState,
+      targetCam: { position: Vec3Tuple; focusDist: number; rotation: THREE.Quaternion },
+      baseIters: number,
+      reticleKind: 'dive' | 'phase' | 'surface',
+      screenX?: number,
+      screenY?: number,
+      nextSlicer?: FractalViewState['slicer'],
+    ) => {
+      clearStaleViewHash();
+      pushViewToHistory(curType, curView);
+      startCameraTransition();
+      setCameraJumpId((n) => n + 1);
+      syncInsideForView(curType, targetCam, curView.parameters, nextSlicer ?? curView.slicer, baseIters);
+      const rx =
+        typeof screenX === 'number' && Number.isFinite(screenX)
+          ? screenX
+          : (viewportSizeRef.current?.width ?? window.innerWidth ?? 800) * 0.5;
+      const ry =
+        typeof screenY === 'number' && Number.isFinite(screenY)
+          ? screenY
+          : (viewportSizeRef.current?.height ?? window.innerHeight ?? 600) * 0.5;
+      reticleRef.current?.show(rx, ry, reticleKind);
+      patchFractalView(curType, (current) => ({
+        ...current,
+        ...applyCameraUpdate(current, targetCam),
+        ...(nextSlicer ? { slicer: { ...nextSlicer } } : {}),
+      }));
+    },
+    [patchFractalView, pushViewToHistory, reticleRef, setCameraJumpId, startCameraTransition, syncInsideForView, viewportSizeRef],
+  );
+
+  const handleZoomInOneLevel = useCallback(() => {
+    const curType = fractalTypeRef.current;
+    const curView = fractalViewsRef.current[curType];
+    if (!curView) return;
+    const baseIters = getCpuNavIterations(curType, interactiveIterationsRef.current);
+    const targetCam = computeZoomInTarget(
+      curType,
+      curView,
+      curView.parameters,
+      baseIters,
+      curView.slicer,
+      getActiveFocalLength(),
+    );
+    if (!targetCam) {
+      if (curView.focusDist > getPrecisionMinFocusDist(curType, curView.position) * 1.05) {
+        showNavNotice('Aim at fractal to zoom in');
+      }
+      return;
+    }
+    commitNavCam(curType, curView, targetCam, baseIters, 'dive');
+  }, [commitNavCam, fractalTypeRef, fractalViewsRef, getActiveFocalLength, interactiveIterationsRef, showNavNotice]);
+
+  const handleSurfaceOneLevel = useCallback(
+    (screenX?: number, screenY?: number) => {
+      const curType = fractalTypeRef.current;
+      const curView = fractalViewsRef.current[curType];
+      if (!curView) return;
+      const baseIters = getCpuNavIterations(curType, interactiveIterationsRef.current);
+      const targetCam = computeSurfaceTarget(
+        curType,
+        curView,
+        curView.parameters,
+        baseIters,
+        curView.slicer,
+        getActiveFocalLength(),
+      );
+      if (!targetCam) return;
+      commitNavCam(curType, curView, targetCam, baseIters, 'surface', screenX, screenY);
+    },
+    [commitNavCam, fractalTypeRef, fractalViewsRef, getActiveFocalLength, interactiveIterationsRef],
+  );
+
+  const handleSurfaceOneLevelClick = useCallback(() => {
+    handleSurfaceOneLevel();
+  }, [handleSurfaceOneLevel]);
+
+  const handleSurfaceToOverview = useCallback(() => {
+    const curType = fractalTypeRef.current;
+    const curView = fractalViewsRef.current[curType];
+    if (!curView) return;
+    const baseIters = getCpuNavIterations(curType, interactiveIterationsRef.current);
+    const res = computeFitEscapeTarget(
+      curType,
+      curView,
+      curView.parameters,
+      baseIters,
+      curView.slicer,
+      getActiveFocalLength(),
+    );
+    if (!res) return;
+    commitNavCam(curType, curView, res.cam, baseIters, 'surface');
+  }, [commitNavCam, fractalTypeRef, fractalViewsRef, getActiveFocalLength, interactiveIterationsRef]);
+
+  const handleMoveStep = useCallback(
+    (mode: 'fly' | 'strafe', directionSign: 1 | -1, isRepeat: boolean, stepOverride?: number) => {
+      const curType = fractalTypeRef.current;
+      const curView = fractalViewsRef.current[curType];
+      if (!curView) return;
+      const baseIters = getCpuNavIterations(curType, interactiveIterationsRef.current);
+      const fn = mode === 'fly' ? computeFlyStep : computeStrafeStep;
+      const stepFrac = stepOverride ?? (mode === 'fly' ? 0.18 : 0.16);
+      const result = fn(
+        curType,
+        curView,
+        directionSign,
+        stepFrac,
+        curView.parameters,
+        baseIters,
+        curView.slicer,
+        {
+          skipInsideResolve: isRepeat || curView.slicer.enabled,
+          curInsideHint: isInsideFractalRef.current,
+          focalLength: getActiveFocalLength(),
+        },
+      );
+      if (!result) return;
+      clearStaleViewHash();
+      const now = performance.now();
+      if (!isRepeat && now - lastFlyWaypointTimeRef.current > 800) {
+        pushViewToHistory(curType, curView);
+        lastFlyWaypointTimeRef.current = now;
+      }
+      if (!flyHoldRef.current.holding) {
+        startCameraTransition();
+      }
+      if (interactionMoveTimeRef.current) {
+        interactionMoveTimeRef.current.current = now;
+      }
+      if (isInteractingRef.current && !flyHoldRef.current.active) {
+        setKeyboardDragResetNonce((n) => n + 1);
+      }
+      if (result.isInside !== isInsideFractalRef.current) {
+        isInsideFractalRef.current = result.isInside;
+        setIsInsideFractal(result.isInside);
+      }
+      patchFractalView(curType, (current) => ({
+        ...current,
+        ...applyCameraUpdate(current, {
+          position: result.cam.position,
+          focusDist: result.cam.focusDist,
+          rotation: current.rotation,
+        }),
+      }));
+    },
+    [
+      fractalTypeRef,
+      fractalViewsRef,
+      getActiveFocalLength,
+      interactiveIterationsRef,
+      isInsideFractalRef,
+      isInteractingRef,
+      patchFractalView,
+      pushViewToHistory,
+      setIsInsideFractal,
+      setKeyboardDragResetNonce,
+      startCameraTransition,
+    ],
+  );
+
+  const stopFlyHold = useCallback(
+    (refreshOnStop = true) => {
+      const state = flyHoldRef.current;
+      if (!state.active) return;
+      state.active = false;
+      if (state.rafId !== null) {
+        cancelAnimationFrame(state.rafId);
+        state.rafId = null;
+      }
+      state.cleanupListeners?.();
+      state.cleanupListeners = null;
+      if (state.holding) {
+        state.holding = false;
+        setFlyHoldDir(0);
+        setIsInteracting(false);
+        setInteractionType(0);
+        if (refreshOnStop && isMountedRef.current) {
+          startCameraTransition();
+          const curType = fractalTypeRef.current;
+          const curView = fractalViewsRef.current[curType];
+          if (curView && !curView.slicer.enabled) {
+            syncInsideForView(
+              curType,
+              curView,
+              curView.parameters,
+              curView.slicer,
+              interactiveIterationsRef.current,
+            );
+          }
+        }
+      }
+    },
+    [
+      fractalTypeRef,
+      fractalViewsRef,
+      interactiveIterationsRef,
+      setInteractionType,
+      setIsInteracting,
+      startCameraTransition,
+      syncInsideForView,
+    ],
+  );
+
+  useEffect(() => () => stopFlyHold(false), [stopFlyHold]);
+  useEffect(() => {
+    stopFlyHold(false);
+  }, [fractalType, stopFlyHold]);
+
+  const toggleNavMode = useCallback(() => {
+    stopFlyHold();
+    startCameraTransition();
+    setNavMode((prev) => {
+      const next = prev === 'fly' ? 'inspect' : 'fly';
+      if (next === 'fly') {
+        showNavNotice(
+          typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
+            ? 'Fly mode · Drag to look · Hold ▲ / ▼'
+            : 'Fly mode · Drag to look · WASD or ▲ / ▼',
+        );
+      }
+      return next;
+    });
+  }, [showNavNotice, startCameraTransition, stopFlyHold]);
+
+  const handleFlyPointerDown = useCallback(
+    (dir: 1 | -1) => (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      stopFlyHold();
+      flyPointerHandledRef.current = dir;
+      handleMoveStep('fly', dir, false, 0.18);
+
+      const now = performance.now();
+      const state = flyHoldRef.current;
+      state.active = true;
+      state.holding = false;
+      state.dir = dir;
+      state.downTs = now;
+      state.lastTs = now;
+
+      const onRelease = () => stopFlyHold();
+      window.addEventListener('pointerup', onRelease);
+      window.addEventListener('pointercancel', onRelease);
+      window.addEventListener('blur', onRelease);
+      state.cleanupListeners = () => {
+        window.removeEventListener('pointerup', onRelease);
+        window.removeEventListener('pointercancel', onRelease);
+        window.removeEventListener('blur', onRelease);
+      };
+
+      const tick = (ts: number) => {
+        if (!state.active) return;
+        const dt = Math.min(0.05, Math.max(0.004, (ts - state.lastTs) / 1000));
+        state.lastTs = ts;
+        if (!state.holding && ts - state.downTs >= 160) {
+          state.holding = true;
+          setFlyHoldDir(state.dir);
+          setIsInteracting(true);
+          setInteractionType(2);
+        }
+        if (state.holding) {
+          handleMoveStep('fly', state.dir, true, dt * 0.55);
+        }
+        state.rafId = requestAnimationFrame(tick);
+      };
+      state.rafId = requestAnimationFrame(tick);
+    },
+    [handleMoveStep, setInteractionType, setIsInteracting, stopFlyHold],
+  );
+
+  const handleFlyClick = useCallback(
+    (dir: 1 | -1) => () => {
+      if (flyPointerHandledRef.current === dir) {
+        flyPointerHandledRef.current = 0;
+        return;
+      }
+      handleMoveStep('fly', dir, false, 0.18);
+    },
+    [handleMoveStep],
+  );
+
+  const handleRollStep = useCallback(
+    (directionSign: 1 | -1, isRepeat: boolean) => {
+      const curType = fractalTypeRef.current;
+      const curView = fractalViewsRef.current[curType];
+      if (!curView) return;
+      clearStaleViewHash();
+      const now = performance.now();
+      if (!isRepeat && now - lastRollWaypointTimeRef.current > 800) {
+        pushViewToHistory(curType, curView);
+        lastRollWaypointTimeRef.current = now;
+      }
+      startCameraTransition();
+      if (interactionMoveTimeRef.current) {
+        interactionMoveTimeRef.current.current = now;
+      }
+      if (isInteractingRef.current) {
+        setKeyboardDragResetNonce((n) => n + 1);
+      }
+      patchFractalView(curType, (current) => ({
+        ...current,
+        ...applyCameraUpdate(current, {
+          position: current.position,
+          focusDist: current.focusDist,
+          rotation: computeRollStep(current, directionSign, 0.12).rotation,
+        }),
+      }));
+    },
+    [fractalTypeRef, fractalViewsRef, isInteractingRef, patchFractalView, pushViewToHistory, setKeyboardDragResetNonce, startCameraTransition],
+  );
+
+  const { position, focusDist, rotation, slicer } = currentView;
+  const finiteWorld = isFiniteFractal(fractalType);
+  const canSurface = focusDist < getMaxFocusDist(fractalType) * (1 - 1e-6);
+  const isAtPrecisionLimit = focusDist <= getPrecisionMinFocusDist(fractalType, position) * 1.05;
+  const apolHomeD = getHomeFocusDist(fractalType);
+  const canOverview = isUiFaded
+    ? canOverviewRef.current
+    : finiteWorld
+      ? Boolean(computeOverviewTarget(fractalType, { position, focusDist, rotation }, slicer))
+      : Math.abs(focusDist - apolHomeD) > 0.02 * apolHomeD ||
+        (slicer.enabled &&
+          slicer.axis !== 3 &&
+          (() => {
+            const fwd = getCameraBasis(rotation).forward;
+            const ax = slicer.axis === 0 || slicer.axis === 1 ? slicer.axis : 2;
+            return (ax === 0 ? fwd.x : ax === 1 ? fwd.y : fwd.z) <= 0.25;
+          })());
+  if (!isUiFaded) {
+    canOverviewRef.current = canOverview;
+  }
+
+  return {
+    navMode,
+    setNavMode,
+    navModeRef,
+    flyHoldDir,
+    isFlyHolding,
+    bindLastActualMoveTimeRef,
+    handleReticleCue,
+    handleZoomInOneLevel,
+    handleSurfaceOneLevel,
+    handleSurfaceOneLevelClick,
+    handleSurfaceToOverview,
+    handleMoveStep,
+    stopFlyHold,
+    toggleNavMode,
+    handleFlyPointerDown,
+    handleFlyClick,
+    handleRollStep,
+    canSurface,
+    canOverview,
+    isAtPrecisionLimit,
+  };
+}

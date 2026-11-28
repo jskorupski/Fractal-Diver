@@ -11,10 +11,15 @@ import type { Page } from '@playwright/test';
 import {
   REPO_ROOT,
   VIEWPORT_PRESETS,
-  isThirdPartyAnalyticsUrl,
-  isWebGpuValidationWarning,
+  attachRuntimeErrorCollector,
+  drainRuntimeErrorCount,
+  getDebugState,
+  measurePngPixelStats,
+  resetDebugView,
+  setDebugPanels,
   type RuntimeErrorCollector,
   type ViewportPreset,
+  waitForFractalAppReady,
   waitForFractalSettled,
   withHarnessSession,
 } from './lib/agent-harness.js';
@@ -290,46 +295,10 @@ async function openPerfPage(
   await context.addInitScript(PERF_INIT_SCRIPT);
 
   const page = await context.newPage();
-  const errors: RuntimeErrorCollector = {
-    pageErrors: [],
-    consoleErrors: [],
-    failedRequests: [],
-  };
-  page.on('pageerror', (err) => errors.pageErrors.push(err.message));
-  page.on('console', (msg) => {
-    const type = msg.type();
-    if (type !== 'error' && type !== 'warning') return;
-    const text = msg.text();
-    const locUrl = msg.location()?.url ?? '';
-    if (
-      isThirdPartyAnalyticsUrl(locUrl) ||
-      isThirdPartyAnalyticsUrl(text) ||
-      text.includes('ERR_NAME_NOT_RESOLVED')
-    ) {
-      return;
-    }
-    if (type === 'error') {
-      errors.consoleErrors.push(text);
-    } else if (isWebGpuValidationWarning(text)) {
-      errors.consoleErrors.push(`[webgpu-warn] ${text}`);
-    }
-  });
-  page.on('requestfailed', (req) => {
-    const reqUrl = req.url();
-    if (!isThirdPartyAnalyticsUrl(reqUrl)) {
-      errors.failedRequests.push(`${req.method()} ${reqUrl}`);
-    }
-  });
+  const errors = attachRuntimeErrorCollector(page);
 
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await page.waitForFunction(
-    () => {
-      const w = window as unknown as { __FRACTAL_DIVER_DEBUG__?: { getState?: () => unknown } };
-      return Boolean(w.__FRACTAL_DIVER_DEBUG__ && document.querySelector('canvas'));
-    },
-    undefined,
-    { timeout: 15000 },
-  );
+  await waitForFractalAppReady(page, 15000);
 
   return {
     close: async () => {
@@ -448,12 +417,7 @@ async function runFlyHoldBenchmark(
   preset: ViewportPreset,
   fractalType: number,
 ): Promise<FlyHoldPerfResult> {
-  await page.evaluate((targetType) => {
-    const dbg = (window as unknown as {
-      __FRACTAL_DIVER_DEBUG__: { resetView: (t?: number) => void };
-    }).__FRACTAL_DIVER_DEBUG__;
-    dbg.resetView(targetType);
-  }, fractalType);
+  await resetDebugView(page, fractalType);
   await waitForFractalSettled(page);
 
   const flyModeBtn = page.getByTestId('fly-mode-btn');
@@ -561,11 +525,7 @@ async function runFlyHoldBenchmark(
   }
   await waitForFractalSettled(page);
 
-  const runtimeErrors =
-    errors.pageErrors.length + errors.consoleErrors.length + errors.failedRequests.length;
-  errors.pageErrors.length = 0;
-  errors.consoleErrors.length = 0;
-  errors.failedRequests.length = 0;
+  const runtimeErrors = drainRuntimeErrorCount(errors);
 
   return {
     key: `${preset.name}:fly-hold-fractal-${fractalType}`,
@@ -580,28 +540,13 @@ async function runDf64SmokeCheck(
   page: Page,
   errors: RuntimeErrorCollector,
 ): Promise<Df64SmokeResult> {
-  await page.evaluate(() => {
-    const dbg = (window as unknown as {
-      __FRACTAL_DIVER_DEBUG__: {
-        resetView: (t?: number) => void;
-        setPanels: (p: { debugExpanded?: boolean }) => void;
-      };
-    }).__FRACTAL_DIVER_DEBUG__;
-    dbg.resetView(0);
-    dbg.setPanels({ debugExpanded: true });
-  });
+  await resetDebugView(page, 0);
+  await setDebugPanels(page, { debugExpanded: true });
   await waitForFractalSettled(page);
 
   // Zoom straight onto Mandelbulb front surface past the 2400x DF64 precision threshold
   for (let i = 0; i < 65; i++) {
-    const z = await page.evaluate(
-      () =>
-        (
-          window as unknown as {
-            __FRACTAL_DIVER_DEBUG__: { getState: () => { view?: { zoom?: number } } };
-          }
-        ).__FRACTAL_DIVER_DEBUG__.getState().view?.zoom ?? 1,
-    );
+    const z = (await getDebugState(page)).view?.zoom ?? 1;
     if (z >= 2800) break;
     await page.evaluate(() => {
       const main = document.querySelector('[data-testid="app-container"]');
@@ -639,45 +584,11 @@ async function runDf64SmokeCheck(
   });
 
   const pngBuf = await page.screenshot({ type: 'png' });
-  const pixelStats = await page.evaluate(async (dataUrl) => {
-    const img = new Image();
-    img.src = dataUrl;
-    await img.decode();
-    const c = document.createElement('canvas');
-    const w = 240;
-    const h = 150;
-    c.width = w;
-    c.height = h;
-    const ctx = c.getContext('2d');
-    if (!ctx) return { meanLuma: 0, nonBlackPct: 0 };
-    ctx.drawImage(img, img.width * 0.2, img.height * 0.2, img.width * 0.6, img.height * 0.6, 0, 0, w, h);
-    const data = ctx.getImageData(0, 0, w, h).data;
-    let sumLuma = 0;
-    let nonBlack = 0;
-    const total = w * h;
-    for (let i = 0; i < data.length; i += 4) {
-      const luma = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
-      sumLuma += luma;
-      if (luma > 8) nonBlack += 1;
-    }
-    return {
-      meanLuma: Number((sumLuma / total).toFixed(1)),
-      nonBlackPct: Number(((nonBlack / total) * 100).toFixed(1)),
-    };
-  }, `data:image/png;base64,${pngBuf.toString('base64')}`);
+  const pixelStats = await measurePngPixelStats(page, pngBuf, { sampleWidth: 240, sampleHeight: 150 });
 
-  await page.evaluate(() => {
-    const dbg = (window as unknown as {
-      __FRACTAL_DIVER_DEBUG__: { setPanels: (p: { debugExpanded?: boolean }) => void };
-    }).__FRACTAL_DIVER_DEBUG__;
-    dbg.setPanels({ debugExpanded: false });
-  });
+  await setDebugPanels(page, { debugExpanded: false });
 
-  const runtimeErrors =
-    errors.pageErrors.length + errors.consoleErrors.length + errors.failedRequests.length;
-  errors.pageErrors.length = 0;
-  errors.consoleErrors.length = 0;
-  errors.failedRequests.length = 0;
+  const runtimeErrors = drainRuntimeErrorCount(errors);
 
   const passed =
     runtimeErrors === 0 &&
@@ -706,12 +617,7 @@ async function runScenarioBenchmark(
 ): Promise<ScenarioPerfResult> {
   const startMs = Date.now();
   if (!isFirstOnPage) {
-    await page.evaluate((targetType) => {
-      const dbg = (window as unknown as {
-        __FRACTAL_DIVER_DEBUG__: { resetView: (t?: number) => void };
-      }).__FRACTAL_DIVER_DEBUG__;
-      dbg.resetView(targetType);
-    }, fractalType);
+    await resetDebugView(page, fractalType);
   }
 
   const settledState = await waitForFractalSettled(page);
@@ -847,11 +753,7 @@ async function runScenarioBenchmark(
   );
 
   const reSettled = await waitForFractalSettled(page);
-  const runtimeErrors =
-    errors.pageErrors.length + errors.consoleErrors.length + errors.failedRequests.length;
-  errors.pageErrors.length = 0;
-  errors.consoleErrors.length = 0;
-  errors.failedRequests.length = 0;
+  const runtimeErrors = drainRuntimeErrorCount(errors);
 
   return {
     key: `${preset.name}:fractal-${fractalType}`,
@@ -879,12 +781,7 @@ async function runTransitionBenchmark(
   page: Page,
   preset: ViewportPreset,
 ): Promise<TransitionPerfResult> {
-  await page.evaluate(() => {
-    const dbg = (window as unknown as {
-      __FRACTAL_DIVER_DEBUG__: { resetView: (t?: number) => void };
-    }).__FRACTAL_DIVER_DEBUG__;
-    dbg.resetView(0);
-  });
+  await resetDebugView(page, 0);
   await waitForFractalSettled(page);
 
   await page.getByRole('combobox').click();

@@ -5,9 +5,10 @@ import zlib from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   checkDistFreshness,
+  expandSceneSpec,
   isWebGpuValidationWarning,
   parseViewportSpec,
-} from '../scripts/lib/agent-harness';
+} from '../scripts/lib/scene-spec';
 import {
   DEFAULT_REMOTE_PREVIEW_MAX_BYTES,
   REMOTE_PROXY_HARD_LIMIT_BYTES,
@@ -15,7 +16,6 @@ import {
   ensureRemoteSafePreviewTargets,
   hasNativeSips,
 } from '../scripts/lib/preview-image-limit';
-import { expandSceneSpec } from '../scripts/ui-probe';
 import { FRACTAL_NAMES } from './constants/fractals';
 
 const tempDirs: string[] = [];

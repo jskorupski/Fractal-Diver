@@ -222,5 +222,40 @@ describe('ParameterControls', () => {
       expect((colorInputs[0] as HTMLInputElement).value).toBe('#6699ff');
       expect((colorInputs[1] as HTMLInputElement).value).toBe('#3366cc');
     });
+
+    it('switches between Form, Light, and Atmosphere tabs and updates RenderConfig cleanly', () => {
+      const onUpdateRenderConfig = vi.fn();
+      render(
+        <ParameterPanel
+          fractalType={0}
+          parameters={FRACTAL_CONFIGS['0']!.parameters}
+          enabled={true}
+          onUpdate={vi.fn()}
+          onUpdateRenderConfig={onUpdateRenderConfig}
+          isDragging={false}
+          draggingParam={null}
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByRole('tab', { name: 'Form' })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByLabelText('Power')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Light' }));
+      expect(screen.getByRole('tab', { name: 'Light' })).toHaveAttribute('aria-selected', 'true');
+      fireEvent.change(screen.getByLabelText('Key Intensity'), { target: { value: '1.25' } });
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ lighting: { keyIntensity: 1.25 } });
+      fireEvent.change(screen.getByLabelText('Exposure'), { target: { value: '1.8' } });
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ material: { exposure: 1.8 } });
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Atmosphere' }));
+      fireEvent.click(screen.getByRole('switch', { name: /enable ambient occlusion/i }));
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ flags: { aoEnabled: false } });
+      fireEvent.change(screen.getByLabelText('Fog Density'), { target: { value: '0.5' } });
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ atmosphere: { fogDensity: 0.5 } });
+      fireEvent.change(screen.getByLabelText('Sky Color'), { target: { value: '#112233' } });
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ atmosphere: { skyColor: '#112233' } });
+    });
   });
 });

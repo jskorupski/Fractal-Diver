@@ -1,19 +1,31 @@
-import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import {
   chromium,
   type Browser,
   type BrowserContext,
   type Page,
 } from '@playwright/test';
+import {
+  REPO_ROOT,
+  VIEWPORT_PRESETS,
+  checkDistFreshness,
+  isThirdPartyAnalyticsUrl,
+  isWebGpuValidationWarning,
+  parseViewportSpec,
+  type ViewportPreset,
+} from './scene-spec.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-export const REPO_ROOT = path.resolve(__dirname, '../..');
+export {
+  REPO_ROOT,
+  VIEWPORT_PRESETS,
+  checkDistFreshness,
+  isThirdPartyAnalyticsUrl,
+  isWebGpuValidationWarning,
+  parseViewportSpec,
+  type ViewportPreset,
+};
 
 export const WEBGPU_CHROME_ARGS = [
   '--use-angle=metal',
@@ -24,57 +36,64 @@ export const WEBGPU_CHROME_ARGS = [
   '--disable-renderer-backgrounding',
 ];
 
-export interface ViewportPreset {
-  name: string;
-  width: number;
-  height: number;
-  deviceScaleFactor: number;
-  isMobile: boolean;
-  hasTouch: boolean;
+export const HUD_HIDE_STYLE_ID = 'probe-hide-hud-style';
+export const HUD_HIDE_CSS =
+  'main[data-testid="app-container"] > :not(:has(canvas)) { opacity: 0 !important; pointer-events: none !important; }';
+
+export interface DebugBridgeState {
+  fractalType: number;
+  isSettledQualityLocked: boolean;
+  settleTime: number;
+  renderCount: number;
+  fps: number;
+  dpr: number;
+  viewportSize: { width: number; height: number };
+  panels: {
+    paramsEnabled: boolean;
+    slicerExpanded: boolean;
+    debugExpanded: boolean;
+  };
+  view: {
+    position: [number, number, number];
+    focusDist: number;
+    zoom: number;
+    offset: [number, number, number];
+    rotation: [number, number, number, number];
+    parameters: {
+      qualityOffset: number;
+      param1: number;
+      param2: number;
+      param3: number;
+      baseColor?: string;
+      accentColor?: string;
+    };
+    slicer: {
+      enabled: boolean;
+      offset: number;
+      axis: number;
+    };
+  } | null;
 }
 
-export const VIEWPORT_PRESETS: Record<string, ViewportPreset> = {
-  mobile: {
-    name: 'mobile',
-    width: 390,
-    height: 844,
-    deviceScaleFactor: 2,
-    isMobile: true,
-    hasTouch: true,
-  },
-  'mobile-landscape': {
-    name: 'mobile-landscape',
-    width: 844,
-    height: 390,
-    deviceScaleFactor: 2,
-    isMobile: true,
-    hasTouch: true,
-  },
-  tablet: {
-    name: 'tablet',
-    width: 820,
-    height: 1180,
-    deviceScaleFactor: 2,
-    isMobile: true,
-    hasTouch: true,
-  },
-  desktop: {
-    name: 'desktop',
-    width: 1440,
-    height: 900,
-    deviceScaleFactor: 1,
-    isMobile: false,
-    hasTouch: false,
-  },
-  wide: {
-    name: 'wide',
-    width: 1920,
-    height: 1080,
-    deviceScaleFactor: 1,
-    isMobile: false,
-    hasTouch: false,
-  },
-};
+export interface DebugBridgeHandle {
+  getState: () => DebugBridgeState;
+  setFractalType: (type: number) => void;
+  setView: (updates: Record<string, unknown>) => void;
+  setPanels: (panels: {
+    paramsEnabled?: boolean;
+    slicerExpanded?: boolean;
+    debugExpanded?: boolean;
+  }) => void;
+  resetView: (type?: number) => void;
+}
+
+export interface PngPixelStats {
+  nonBlackRatio: number;
+  nonBlackPct: number;
+  meanLuma: number;
+  lumaStdDev: number;
+  blackout: boolean;
+}
 
 export interface RuntimeErrorCollector {
   pageErrors: string[];
@@ -103,93 +122,6 @@ export interface PreviewServerHandle {
   port: number;
   host: string;
   close: () => Promise<void>;
-}
-
-/**
- * Parse a comma-separated `--viewports` CLI spec (`quick`, `all`, preset names, or `WxH`).
- */
-export function parseViewportSpec(spec = 'quick'): ViewportPreset[] {
-  const normalized = spec.trim().toLowerCase();
-  if (!normalized || normalized === 'quick') {
-    return [VIEWPORT_PRESETS.mobile, VIEWPORT_PRESETS.desktop];
-  }
-  if (normalized === 'all') {
-    return [
-      VIEWPORT_PRESETS.mobile,
-      VIEWPORT_PRESETS['mobile-landscape'],
-      VIEWPORT_PRESETS.tablet,
-      VIEWPORT_PRESETS.desktop,
-      VIEWPORT_PRESETS.wide,
-    ];
-  }
-
-  const resolved: ViewportPreset[] = [];
-  for (const token of normalized.split(',').map((s) => s.trim()).filter(Boolean)) {
-    const preset = VIEWPORT_PRESETS[token];
-    if (preset) {
-      resolved.push(preset);
-      continue;
-    }
-    const dimMatch = /^(\d{3,4})x(\d{3,4})$/.exec(token);
-    if (dimMatch) {
-      const width = Number(dimMatch[1]);
-      const height = Number(dimMatch[2]);
-      const isMobile = width < 768;
-      resolved.push({
-        name: `${width}x${height}`,
-        width,
-        height,
-        deviceScaleFactor: isMobile ? 2 : 1,
-        isMobile,
-        hasTouch: isMobile,
-      });
-      continue;
-    }
-    throw new Error(
-      `Unknown viewport preset "${token}". Expected quick, all, ${Object.keys(VIEWPORT_PRESETS).join(', ')}, or WxH.`,
-    );
-  }
-  return resolved;
-}
-
-function getLatestMtimeMs(targetPath: string): number {
-  if (!fs.existsSync(targetPath)) return 0;
-  const stat = fs.statSync(targetPath);
-  if (stat.isFile()) return stat.mtimeMs;
-  let latest = stat.mtimeMs;
-  for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
-    const full = path.join(targetPath, entry.name);
-    const childMtime = getLatestMtimeMs(full);
-    if (childMtime > latest) latest = childMtime;
-  }
-  return latest;
-}
-
-/**
- * Ensure `dist/index.html` exists and is newer than source inputs before serving production preview.
- */
-export function checkDistFreshness(repoRoot = REPO_ROOT): { fresh: boolean; reason?: string } {
-  const distIndex = path.join(repoRoot, 'dist', 'index.html');
-  if (!fs.existsSync(distIndex)) {
-    return { fresh: false, reason: 'dist/index.html is missing. Run `npm run build` first.' };
-  }
-  const distMtime = fs.statSync(distIndex).mtimeMs;
-  const watchTargets = [
-    path.join(repoRoot, 'src'),
-    path.join(repoRoot, 'public'),
-    path.join(repoRoot, 'index.html'),
-    path.join(repoRoot, 'package.json'),
-    path.join(repoRoot, 'vite.config.ts'),
-  ];
-  for (const target of watchTargets) {
-    if (getLatestMtimeMs(target) > distMtime + 500) {
-      return {
-        fresh: false,
-        reason: `dist/ is older than ${path.relative(repoRoot, target)}. Run \`npm run build\` before probing.`,
-      };
-    }
-  }
-  return { fresh: true };
 }
 
 async function isPortFree(port: number, host: string): Promise<boolean> {
@@ -332,24 +264,202 @@ export async function createConfiguredContext(
   return context;
 }
 
-export function isThirdPartyAnalyticsUrl(targetUrl: string): boolean {
-  return (
-    targetUrl.includes('googletagmanager.com') ||
-    targetUrl.includes('google-analytics.com') ||
-    targetUrl.includes('analytics.google.com') ||
-    targetUrl.includes('cloudflareinsights.com') ||
-    targetUrl.includes('doubleclick.net') ||
-    targetUrl.includes('www.google.com/g/collect')
+/**
+ * Attach pageerror, WebGPU-aware console error, and failed-request listeners to a Page.
+ */
+export function attachRuntimeErrorCollector(page: Page): RuntimeErrorCollector {
+  const errors: RuntimeErrorCollector = {
+    pageErrors: [],
+    consoleErrors: [],
+    failedRequests: [],
+  };
+
+  page.on('pageerror', (err) => {
+    errors.pageErrors.push(err.message);
+  });
+  page.on('console', (msg) => {
+    const type = msg.type();
+    if (type !== 'error' && type !== 'warning') return;
+    const text = msg.text();
+    const locUrl = msg.location()?.url ?? '';
+    // Ignore third-party Google Analytics tag errors when running offline
+    if (
+      isThirdPartyAnalyticsUrl(locUrl) ||
+      isThirdPartyAnalyticsUrl(text) ||
+      text.includes('ERR_NAME_NOT_RESOLVED')
+    ) {
+      return;
+    }
+    if (type === 'error') {
+      errors.consoleErrors.push(text);
+    } else if (isWebGpuValidationWarning(text)) {
+      errors.consoleErrors.push(`[webgpu-warn] ${text}`);
+    }
+  });
+  page.on('requestfailed', (req) => {
+    const reqUrl = req.url();
+    if (isThirdPartyAnalyticsUrl(reqUrl)) {
+      return;
+    }
+    errors.failedRequests.push(`${req.method()} ${reqUrl}: ${req.failure()?.errorText ?? 'failed'}`);
+  });
+
+  return errors;
+}
+
+export function drainRuntimeErrorCount(errors: RuntimeErrorCollector): number {
+  const count =
+    errors.pageErrors.length + errors.consoleErrors.length + errors.failedRequests.length;
+  errors.pageErrors.length = 0;
+  errors.consoleErrors.length = 0;
+  errors.failedRequests.length = 0;
+  return count;
+}
+
+/**
+ * Wait until `__FRACTAL_DIVER_DEBUG__` and a non-zero `<canvas>` are mounted.
+ */
+export async function waitForFractalAppReady(page: Page, timeoutMs = 15000): Promise<void> {
+  await page.waitForFunction(
+    () => {
+      const w = window as unknown as { __FRACTAL_DIVER_DEBUG__?: DebugBridgeHandle };
+      const canvas = document.querySelector('canvas');
+      if (!w.__FRACTAL_DIVER_DEBUG__ || !canvas) return false;
+      const rect = canvas.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    },
+    undefined,
+    { timeout: timeoutMs },
   );
 }
 
 /**
- * Detect Chrome WebGPU / WGSL validation warnings (which Chromium logs as `console.warn`,
- * not `console.error`, including shader parse failures and invalid pipeline/bindgroup usage).
+ * Inject or remove the shared stylesheet hiding non-canvas HUD elements for clean captures.
  */
-export function isWebGpuValidationWarning(message: string): boolean {
-  return /\b(?:WGSL|GPUValidationError|Invalid ShaderModule|Invalid RenderPipeline|Invalid BindGroup|WebGPU)\b|Error while parsing WGSL/i.test(
-    message,
+export async function setHudHidden(page: Page, hidden: boolean): Promise<void> {
+  await page.evaluate(
+    ({ shouldHide, styleId, css }) => {
+      const existing = document.getElementById(styleId);
+      if (!shouldHide) {
+        existing?.remove();
+        return;
+      }
+      if (!existing) {
+        const style = document.createElement('style');
+        style.id = styleId;
+        style.textContent = css;
+        document.head.appendChild(style);
+      }
+    },
+    { shouldHide: hidden, styleId: HUD_HIDE_STYLE_ID, css: HUD_HIDE_CSS },
+  );
+}
+
+export async function getDebugState(page: Page): Promise<DebugBridgeState> {
+  return await page.evaluate(() => {
+    const dbg = (window as unknown as { __FRACTAL_DIVER_DEBUG__?: DebugBridgeHandle })
+      .__FRACTAL_DIVER_DEBUG__;
+    if (!dbg) throw new Error('Missing __FRACTAL_DIVER_DEBUG__ bridge on window');
+    return dbg.getState();
+  });
+}
+
+export async function resetDebugView(page: Page, fractalType?: number): Promise<void> {
+  await page.evaluate((targetType) => {
+    const dbg = (window as unknown as { __FRACTAL_DIVER_DEBUG__?: DebugBridgeHandle })
+      .__FRACTAL_DIVER_DEBUG__;
+    if (!dbg) throw new Error('Missing __FRACTAL_DIVER_DEBUG__ bridge on window');
+    dbg.resetView(targetType);
+  }, fractalType);
+}
+
+export async function setDebugView(page: Page, updates: Record<string, unknown>): Promise<void> {
+  await page.evaluate((viewUpdates) => {
+    const dbg = (window as unknown as { __FRACTAL_DIVER_DEBUG__?: DebugBridgeHandle })
+      .__FRACTAL_DIVER_DEBUG__;
+    if (!dbg) throw new Error('Missing __FRACTAL_DIVER_DEBUG__ bridge on window');
+    dbg.setView(viewUpdates);
+  }, updates);
+}
+
+export async function setDebugPanels(
+  page: Page,
+  panels: { paramsEnabled?: boolean; slicerExpanded?: boolean; debugExpanded?: boolean },
+): Promise<void> {
+  await page.evaluate((panelUpdates) => {
+    const dbg = (window as unknown as { __FRACTAL_DIVER_DEBUG__?: DebugBridgeHandle })
+      .__FRACTAL_DIVER_DEBUG__;
+    if (!dbg) throw new Error('Missing __FRACTAL_DIVER_DEBUG__ bridge on window');
+    dbg.setPanels(panelUpdates);
+  }, panels);
+}
+
+/**
+ * Sample center 60% crop of a PNG screenshot buffer to detect blackouts and compute luminance stats.
+ */
+export async function measurePngPixelStats(
+  page: Page,
+  pngBuffer: Buffer,
+  options: { sampleWidth?: number; sampleHeight?: number } = {},
+): Promise<PngPixelStats> {
+  const dataUrl = `data:image/png;base64,${pngBuffer.toString('base64')}`;
+  const sampleWidth = options.sampleWidth ?? 160;
+  const sampleHeight = options.sampleHeight ?? 100;
+
+  return await page.evaluate(
+    async ({ src, w, h }) => {
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Failed to load captured PNG for pixel check'));
+        img.src = src;
+      });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('2D context unavailable');
+      ctx.drawImage(
+        img,
+        img.width * 0.2,
+        img.height * 0.2,
+        img.width * 0.6,
+        img.height * 0.6,
+        0,
+        0,
+        w,
+        h,
+      );
+
+      const data = ctx.getImageData(0, 0, w, h).data;
+      const total = w * h;
+      let lit = 0;
+      let lumaSum = 0;
+      let lumaSqSum = 0;
+
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        if (r + g + b > 18) lit += 1;
+        const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        lumaSum += luma;
+        lumaSqSum += luma * luma;
+      }
+
+      const mean = total > 0 ? lumaSum / total : 0;
+      const variance = total > 0 ? Math.max(0, lumaSqSum / total - mean * mean) : 0;
+      const nonBlackRatio = total > 0 ? Number((lit / total).toFixed(4)) : 0;
+      return {
+        nonBlackRatio,
+        nonBlackPct: Number((nonBlackRatio * 100).toFixed(1)),
+        meanLuma: Number(mean.toFixed(1)),
+        lumaStdDev: Number(Math.sqrt(variance).toFixed(2)),
+        blackout: nonBlackRatio < 0.02,
+      };
+    },
+    { src: dataUrl, w: sampleWidth, h: sampleHeight },
   );
 }
 
@@ -373,54 +483,10 @@ export async function createViewportContext(
   });
 
   const page = await context.newPage();
-  const errors: RuntimeErrorCollector = {
-    pageErrors: [],
-    consoleErrors: [],
-    failedRequests: [],
-  };
-
-  page.on('pageerror', (err) => {
-    errors.pageErrors.push(err.message);
-  });
-  page.on('console', (msg) => {
-    const type = msg.type();
-    if (type !== 'error' && type !== 'warning') return;
-    const text = msg.text();
-    const locUrl = msg.location()?.url ?? '';
-    // Ignore third-party Google Analytics tag errors when running offline
-    if (
-      isThirdPartyAnalyticsUrl(locUrl) ||
-      isThirdPartyAnalyticsUrl(text) ||
-      text.includes('Failed to load resource: net::ERR_NAME_NOT_RESOLVED')
-    ) {
-      return;
-    }
-    if (type === 'error') {
-      errors.consoleErrors.push(text);
-    } else if (isWebGpuValidationWarning(text)) {
-      errors.consoleErrors.push(`[webgpu-warn] ${text}`);
-    }
-  });
-  page.on('requestfailed', (req) => {
-    const reqUrl = req.url();
-    if (isThirdPartyAnalyticsUrl(reqUrl)) {
-      return;
-    }
-    errors.failedRequests.push(`${req.method()} ${reqUrl}: ${req.failure()?.errorText ?? 'failed'}`);
-  });
+  const errors = attachRuntimeErrorCollector(page);
 
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await page.waitForFunction(
-    () => {
-      const w = window as unknown as { __FRACTAL_DIVER_DEBUG__?: { getState?: () => unknown } };
-      const canvas = document.querySelector('canvas');
-      if (!w.__FRACTAL_DIVER_DEBUG__ || !canvas) return false;
-      const rect = canvas.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    },
-    undefined,
-    { timeout: 15000 },
-  );
+  await waitForFractalAppReady(page, 15000);
 
   return { context, page, errors };
 }
@@ -431,21 +497,15 @@ export async function createViewportContext(
 export async function waitForFractalSettled(
   page: Page,
   options: { timeoutMs?: number; minWaitAfterLockMs?: number } = {},
-): Promise<Record<string, unknown>> {
+): Promise<DebugBridgeState> {
   const timeoutMs = options.timeoutMs ?? 15000;
   const minWaitAfterLockMs = options.minWaitAfterLockMs ?? 250;
 
   await page.waitForFunction(
     () => {
-      const w = window as unknown as {
-        __FRACTAL_DIVER_DEBUG__?: {
-          getState: () => {
-            isSettledQualityLocked: boolean;
-            settleTime: number;
-          };
-        };
-      };
-      const state = w.__FRACTAL_DIVER_DEBUG__?.getState();
+      const dbg = (window as unknown as { __FRACTAL_DIVER_DEBUG__?: DebugBridgeHandle })
+        .__FRACTAL_DIVER_DEBUG__;
+      const state = dbg?.getState();
       return Boolean(state && state.isSettledQualityLocked && state.settleTime >= 0.99);
     },
     undefined,
@@ -464,12 +524,7 @@ export async function waitForFractalSettled(
       }),
   );
 
-  return await page.evaluate(() => {
-    const w = window as unknown as {
-      __FRACTAL_DIVER_DEBUG__: { getState: () => Record<string, unknown> };
-    };
-    return w.__FRACTAL_DIVER_DEBUG__.getState();
-  });
+  return await getDebugState(page);
 }
 
 /**
@@ -637,25 +692,24 @@ export async function verifyPwaOfflineReadiness(
     // Switch context completely offline, reload cold, and verify settled WebGPU rendering
     await context.setOffline(true);
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 });
-    await page.waitForFunction(
-      () => {
-        const w = window as unknown as { __FRACTAL_DIVER_DEBUG__?: { getState?: () => unknown } };
-        const canvas = document.querySelector('canvas');
-        return Boolean(w.__FRACTAL_DIVER_DEBUG__ && canvas);
-      },
-      undefined,
-      { timeout: 15000 },
-    );
+    await waitForFractalAppReady(page, 15000);
     await waitForFractalSettled(page);
 
-    // Navigate offline to a shared #v= URL carrying non-default params, custom colors, & flipped slicer
+    // Navigate offline to a shared V2 #v= URL carrying non-default params, custom colors, & flipped slicer
     const nonDefaultPayload = {
-      f: 4,
+      v: 2,
+      f: 'mandelbox',
       p: [0.1, -0.05, -0.5],
       d: 0.5,
-      q: [0, 0, 0, 1],
-      m: [1.85, 0.25, 1.2, 0],
-      c: ['#11ccaa', '#ff4488'],
+      params: {
+        param1: 1.85,
+        param2: 0.25,
+        param3: 1.2,
+      },
+      r: {
+        baseColor: '#11ccaa',
+        accentColor: '#ff4488',
+      },
       s: [1, 1, -0.35],
     };
     const encodedHash = `#v=${Buffer.from(JSON.stringify(nonDefaultPayload), 'utf8').toString('base64url')}`;
@@ -666,10 +720,9 @@ export async function verifyPwaOfflineReadiness(
     });
     await page.waitForFunction(
       () => {
-        const w = window as unknown as {
-          __FRACTAL_DIVER_DEBUG__?: { getState?: () => { fractalType?: number } };
-        };
-        return w.__FRACTAL_DIVER_DEBUG__?.getState?.()?.fractalType === 4;
+        const dbg = (window as unknown as { __FRACTAL_DIVER_DEBUG__?: DebugBridgeHandle })
+          .__FRACTAL_DIVER_DEBUG__;
+        return dbg?.getState?.()?.fractalType === 4;
       },
       undefined,
       { timeout: 15000 },
@@ -677,24 +730,9 @@ export async function verifyPwaOfflineReadiness(
     await waitForFractalSettled(page);
 
     const restoredCheck = await page.evaluate(async () => {
-      const w = window as unknown as {
-        __FRACTAL_DIVER_DEBUG__?: {
-          getState?: () => {
-            fractalType: number;
-            view: {
-              parameters: {
-                param1: number;
-                param2: number;
-                param3: number;
-                baseColor?: string;
-                accentColor?: string;
-              };
-              slicer: { enabled: boolean; axis: number; offset: number };
-            } | null;
-          };
-        };
-      };
-      const state = w.__FRACTAL_DIVER_DEBUG__?.getState?.() ?? null;
+      const dbg = (window as unknown as { __FRACTAL_DIVER_DEBUG__?: DebugBridgeHandle })
+        .__FRACTAL_DIVER_DEBUG__;
+      const state = dbg?.getState?.() ?? null;
       const cacheEntryUrls: string[] = [];
       if (typeof caches !== 'undefined') {
         for (const name of await caches.keys()) {

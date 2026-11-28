@@ -162,5 +162,30 @@ describe('SlicerControls', () => {
 
       expect(screen.getByTestId('slicer-panel').className).toContain('bg-transparent');
     });
+
+    it('renders and toggles optional slicerInvert switch', () => {
+      const onToggleInvert = vi.fn();
+      render(
+        <SlicerPanel
+          open={true}
+          enabled={true}
+          offset={0}
+          axis={2}
+          slicerInvert={false}
+          onToggleEnabled={vi.fn()}
+          onToggleInvert={onToggleInvert}
+          onUpdate={vi.fn()}
+          isDragging={false}
+          draggingParam={null}
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
+        />,
+      );
+
+      const invertSwitch = screen.getByTestId('slicer-invert-switch');
+      expect(invertSwitch).toHaveAttribute('aria-checked', 'false');
+      fireEvent.click(invertSwitch);
+      expect(onToggleInvert).toHaveBeenCalledTimes(1);
+    });
   });
 });

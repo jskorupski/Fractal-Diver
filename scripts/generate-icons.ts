@@ -6,6 +6,9 @@ import {
   createConfiguredContext,
   createViewportContext,
   launchAgentBrowser,
+  setDebugPanels,
+  setDebugView,
+  setHudHidden,
   startPreviewServer,
   waitForFractalSettled,
   type PreviewServerHandle,
@@ -215,33 +218,21 @@ async function captureMandelboxMaster(browser: Browser, url: string): Promise<Bu
     url,
   );
   try {
-    await page.evaluate(() => {
-      const dbg = (window as unknown as {
-        __FRACTAL_DIVER_DEBUG__: {
-          setPanels: (p: { paramsEnabled?: boolean; slicerExpanded?: boolean; debugExpanded?: boolean }) => void;
-          setView: (u: Record<string, unknown>) => void;
-        };
-      }).__FRACTAL_DIVER_DEBUG__;
-      dbg.setPanels({ paramsEnabled: false, slicerExpanded: false, debugExpanded: false });
-      dbg.setView({
-        fractalType: 4,
-        zoom: 0.27,
-        offset: [-3.0, 0.08, 2.3],
-        rotationEuler: [0.38, 0.66, -0.09],
-        parameters: {
-          param1: 1.92,
-          param2: 0.22,
-          param3: 1.0,
-          baseColor: '#cba17c',
-          accentColor: '#b37229',
-        },
-      });
-      const style = document.createElement('style');
-      style.id = 'og-hide-hud';
-      style.textContent =
-        'main[data-testid="app-container"] > :not(:has(canvas)) { opacity: 0 !important; pointer-events: none !important; }';
-      document.head.appendChild(style);
+    await setDebugPanels(page, { paramsEnabled: false, slicerExpanded: false, debugExpanded: false });
+    await setDebugView(page, {
+      fractalType: 4,
+      zoom: 0.27,
+      offset: [-3.0, 0.08, 2.3],
+      rotationEuler: [0.38, 0.66, -0.09],
+      parameters: {
+        param1: 1.92,
+        param2: 0.22,
+        param3: 1.0,
+        baseColor: '#cba17c',
+        accentColor: '#b37229',
+      },
     });
+    await setHudHidden(page, true);
 
     await waitForFractalSettled(page, { timeoutMs: 20000, minWaitAfterLockMs: 350 });
     if (errors.pageErrors.length > 0 || errors.consoleErrors.length > 0) {
