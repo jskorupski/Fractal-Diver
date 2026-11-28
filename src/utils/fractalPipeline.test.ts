@@ -1,0 +1,179 @@
+/**
+ * @license
+ * SPDX-License-Identifier: MIT
+ */
+
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import {
+  buildAccumSignature,
+  createFractalUniforms,
+  halton,
+  writeFractalUniforms,
+  type AccumSignatureInput,
+  type FractalUniformInit,
+} from './fractalPipeline';
+import { DEFAULT_RENDER_CONFIG, type RenderConfig } from '../renderConfig/types';
+
+function makeInit(overrides: Partial<FractalUniformInit> = {}): FractalUniformInit {
+  return {
+    width: 1280,
+    height: 720,
+    fractalType: 0,
+    hi: [0, 0, -4.1666665],
+    lo: [0, 0, -1.6e-7],
+    sub: [0, 0, 0],
+    worldScale: 0.8333333,
+    log2Zoom: Math.log2(1.2),
+    rotation: new THREE.Quaternion(0, 0, 0, 1),
+    precisionMode: 0,
+    interacting: 0,
+    interactionType: 0,
+    adaptiveIterations: 10,
+    adaptiveSettledIterations: 16,
+    settleTime: 1.0,
+    interactiveSteps: 120,
+    settledSteps: 800,
+    interactiveEpsilon: 0.0005,
+    settledEpsilon: 0.0001,
+    slicerEnabled: false,
+    slicerOffset: 0,
+    slicerAxis: 2,
+    param0: 1.5,
+    param1: 8.0,
+    param2: 0,
+    param3: 0,
+    baseColor: '#cba17c',
+    accentColor: '#b37229',
+    ...overrides,
+  };
+}
+
+function makeSigInput(overrides: Partial<AccumSignatureInput> = {}): AccumSignatureInput {
+  return {
+    fractalType: 0,
+    position: [0, 0, -4.166666666666667],
+    focusDist: 4.166666666666667,
+    rotation: new THREE.Quaternion(0, 0, 0, 1),
+    precisionMode: 0,
+    adaptiveSettledIterations: 16,
+    settledSteps: 800,
+    settledEpsilon: 0.0001,
+    slicerEnabled: false,
+    slicerOffset: 0,
+    slicerAxis: 2,
+    focalLength: 1.5,
+    param1: 8.0,
+    param2: 0,
+    param3: 0,
+    baseColor: '#cba17c',
+    accentColor: '#b37229',
+    physW: 1280,
+    physH: 720,
+    renderConfig: DEFAULT_RENDER_CONFIG,
+    ...overrides,
+  };
+}
+
+describe('fractalPipeline', () => {
+  it('writes default and customized RenderConfig uniforms with bitmask flags and normalized keyDir', () => {
+    const uniforms = createFractalUniforms(makeInit());
+
+    expect(uniforms.uniformLightMain.value.w).toBeCloseTo(DEFAULT_RENDER_CONFIG.lighting.keyIntensity, 6);
+    expect(uniforms.uniformLightFill.value.x).toBeCloseTo(DEFAULT_RENDER_CONFIG.lighting.fillIntensity, 6);
+    expect(uniforms.uniformLightFill.value.y).toBeCloseTo(DEFAULT_RENDER_CONFIG.lighting.ambient, 6);
+    expect(uniforms.uniformLightFill.value.z).toBeCloseTo(DEFAULT_RENDER_CONFIG.lighting.specPower, 6);
+    expect(uniforms.uniformLightFill.value.w).toBeCloseTo(DEFAULT_RENDER_CONFIG.lighting.specStrength, 6);
+    expect(uniforms.uniformColorOpts.value.x).toBeCloseTo(1.35, 6);
+    expect(uniforms.uniformAtmosphere.value.x).toBeCloseTo(0.25, 6);
+    expect(uniforms.uniformAtmosphere.value.w).toBeCloseTo(1.0, 6);
+    // Bit 0 (AO) | Bit 1 (Fog) = 3, Bit 2 (slicerInvert) = 0
+    expect(uniforms.uniformRenderFlags.value).toBe(3);
+
+    const customCfg: RenderConfig = {
+      lighting: {
+        keyDir: [0, 3, 4], // non-unit vector -> must normalize to (0, 0.6, 0.8)
+        keyIntensity: 1.4,
+        fillIntensity: 0.5,
+        ambient: 0.2,
+        specPower: 64,
+        specStrength: 0.45,
+        rimStrength: 0.3,
+      },
+      material: {
+        exposure: 1.8,
+        trapBias: 0.25,
+        variationMix: 0.18,
+        paletteMode: 1,
+      },
+      atmosphere: {
+        fogDensity: 0.6,
+        fogStart: 8.0,
+        fogScaleExp: 0.75,
+        aoStrength: 1.5,
+        fogColor: '#112233',
+        skyColor: '#050607',
+      },
+      flags: {
+        aoEnabled: false,
+        fogEnabled: true,
+        slicerInvert: true,
+      },
+    };
+
+    writeFractalUniforms(uniforms, makeInit({ renderConfig: customCfg }));
+    expect(uniforms.uniformLightMain.value.x).toBeCloseTo(0, 6);
+    expect(uniforms.uniformLightMain.value.y).toBeCloseTo(0.6, 6);
+    expect(uniforms.uniformLightMain.value.z).toBeCloseTo(0.8, 6);
+    expect(uniforms.uniformLightMain.value.w).toBeCloseTo(1.4, 6);
+    expect(uniforms.uniformColorOpts.value.x).toBeCloseTo(1.8, 6);
+    expect(uniforms.uniformColorOpts.value.y).toBeCloseTo(0.3, 6);
+    expect(uniforms.uniformColorOpts.value.z).toBeCloseTo(0.18, 6);
+    expect(uniforms.uniformColorOpts.value.w).toBeCloseTo(0.25, 6);
+    expect(uniforms.uniformAtmosphere.value.x).toBeCloseTo(0.6, 6);
+    expect(uniforms.uniformAtmosphere.value.w).toBeCloseTo(1.5, 6);
+    expect(uniforms.uniformFogColor.value.getHexString()).toBe('112233');
+    expect(uniforms.uniformSkyColor.value.getHexString()).toBe('050607');
+    // Bit 1 (Fog=2) | Bit 2 (slicerInvert=4) = 6
+    expect(uniforms.uniformRenderFlags.value).toBe(6);
+  });
+
+  it('invalidates buildAccumSignature on any RenderConfig change while remaining stable for defaults', () => {
+    const baseSig = buildAccumSignature(makeSigInput());
+    expect(buildAccumSignature(makeSigInput({ renderConfig: undefined }))).toBe(baseSig);
+
+    const changedLighting: RenderConfig = {
+      ...DEFAULT_RENDER_CONFIG,
+      lighting: { ...DEFAULT_RENDER_CONFIG.lighting, keyIntensity: 1.25 },
+    };
+    const changedFog: RenderConfig = {
+      ...DEFAULT_RENDER_CONFIG,
+      atmosphere: { ...DEFAULT_RENDER_CONFIG.atmosphere, fogColor: '#102030' },
+    };
+    const changedFlags: RenderConfig = {
+      ...DEFAULT_RENDER_CONFIG,
+      flags: { ...DEFAULT_RENDER_CONFIG.flags, slicerInvert: true },
+    };
+
+    const sLight = buildAccumSignature(makeSigInput({ renderConfig: changedLighting }));
+    const sFog = buildAccumSignature(makeSigInput({ renderConfig: changedFog }));
+    const sFlag = buildAccumSignature(makeSigInput({ renderConfig: changedFlags }));
+
+    expect(new Set([baseSig, sLight, sFog, sFlag]).size).toBe(4);
+  });
+
+  it('computes deterministic Halton low-discrepancy terms inside [0, 1)', () => {
+    expect(halton(0, 2)).toBe(0);
+    expect(halton(1, 2)).toBeCloseTo(0.5, 8);
+    expect(halton(2, 2)).toBeCloseTo(0.25, 8);
+    expect(halton(1, 3)).toBeCloseTo(1 / 3, 8);
+    for (let i = 0; i < 32; i++) {
+      const hx = halton(i, 2);
+      const hy = halton(i, 3);
+      expect(hx).toBeGreaterThanOrEqual(0);
+      expect(hx).toBeLessThan(1);
+      expect(hy).toBeGreaterThanOrEqual(0);
+      expect(hy).toBeLessThan(1);
+    }
+  });
+});

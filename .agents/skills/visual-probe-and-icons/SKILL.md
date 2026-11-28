@@ -21,14 +21,15 @@ Use this skill when inspecting live UI geometry across mobile/desktop viewports,
 
 ## 2. Programmatic Debug Bridge (`window.__FRACTAL_DIVER_DEBUG__`)
 
-Registered in `src/App.tsx` on mount and removed on unmount. Avoid clicking fragile coordinate positions when setting exact fractal views — drive state cleanly through:
+Registered cleanly by [`src/hooks/useDebugBridge.ts`](../../../src/hooks/useDebugBridge.ts) + [`src/utils/debugBridge.ts`](../../../src/utils/debugBridge.ts) on mount and removed on unmount. Avoid clicking fragile coordinate positions when setting exact fractal views — drive state cleanly through:
 
-- `getState()`: Returns `{ fractalType, isSettledQualityLocked, settleTime, renderCount, fps, dpr, viewportSize, panels, view }`, where `view` includes both canonical `{ position, focusDist }` and synchronized legacy `{ zoom, offset, rotation }`.
-- `setFractalType(type: number)`: Switches active fractal (`0`–`5`) and resets `settleTime` + quality lock.
-- `setView(updates)`: Atomically updates `fractalType`, canonical `position` (`[x, y, z]`) / `focusDist`, legacy `zoom` / `offset` (`[x, y, z]`) / `rotation` / `rotationEuler` (`[x, y, z]`), `parameters`, and `slicer` via `applyCameraUpdate`.
+- `getState()`: Returns `{ fractalType, isSettledQualityLocked, settleTime, renderCount, fps, dpr, viewportSize, panels, renderConfig, view }`, where `view` includes both canonical `{ position, focusDist }` and synchronized legacy `{ zoom, offset, rotation }`.
+- `setFractalType(type: number)`: Switches active fractal (`0`–`N-1`) and resets `settleTime` + quality lock.
+- `setView(updates)`: Atomically updates `fractalType`, canonical `position` (`[x, y, z]`) / `focusDist`, legacy `zoom` / `offset` (`[x, y, z]`) / `rotation` / `rotationEuler` (`[x, y, z]`), `parameters`, `slicer`, and optional `renderConfig` via `applyCameraUpdate`.
   - **Coordinate Reminder**: `focusDist = 5.0 / zoom` (`MIN_FOCUS_DIST = 5e-13` at `1e13x` .. `MAX_FOCUS_DIST = 50000` at `1e-4x`); `offset = position + forward * focusDist`. Larger `zoom` zooms **in**; `offset` shifts in fractal space.
+- `getRenderConfig()` / `setRenderConfig(patch)`: Reads or merges clamped partial `RenderConfig` (`lighting`, `material`, `atmosphere`, `flags`) into the active view.
 - `setPanels({ paramsEnabled, slicerExpanded, debugExpanded })`: Opens or closes HUD panels programmatically.
-- `resetView(type?: number)`: Restores default `FRACTAL_CONFIGS` view for the given or current fractal.
+- `resetView(type?: number)`: Restores default `FRACTAL_DEFINITIONS` view + `DEFAULT_RENDER_CONFIG` for the given or current fractal.
 
 ---
 
@@ -53,12 +54,12 @@ npm run probe:ui -- --scene catalog,parameters,slicer,debug,select-open --viewpo
 npm run probe:perf -- --out <appDataDir>/brain/<conversation-id>/scratch/perf-report.json
 ```
 
-The harness (`scripts/lib/agent-harness.ts`) and `scripts/ui-probe.ts` automatically:
+The harness ([`scripts/lib/agent-harness.ts`](../../../scripts/lib/agent-harness.ts)), pure scene builder ([`scripts/lib/scene-spec.ts`](../../../scripts/lib/scene-spec.ts)), and `scripts/ui-probe.ts` automatically:
 1. Inject the `globalThis.__name` string shim via `context.addInitScript(...)` so `page.evaluate()` never throws `ReferenceError: __name is not defined`.
 2. Wait until `isSettledQualityLocked === true && settleTime >= 0.99` plus 3 animation frames so WebGPU exponential camera damping and settled refinement finish before capturing.
 3. Audit horizontal overflow (`scrollWidth <= innerWidth`), `<main>`/`<header>`/`<h1>` landmarks, `<canvas>` coverage, control/listbox viewport containment, panel collisions, and zero app console/page/request errors — **including Chrome WebGPU/WGSL `console.warn` validation failures** (`isWebGpuValidationWarning`, since Chromium logs WGSL parse errors & invalid shader/pipeline warnings at `warning` level rather than `error`, ignoring offline GA4 tag requests).
 4. Measure center-region `nonBlackRatio` and `lumaStdDev` per screenshot (`blackout` fails strict mode when `< 2%` lit pixels) and write `<prefix>probe-contact-sheet.png` whenever `>= 2` screenshots are captured so you can visually inspect every view with a single `read_file` call.
-5. Verify end-to-end PWA Service Worker precaching, `context.setOffline(true)` cold-reload WebGPU settle, and offline `#v=` shared URL restoration (`verifyPwaOfflineReadiness` — skip with `--skip-pwa-check`).
+5. Verify end-to-end PWA Service Worker precaching, `context.setOffline(true)` cold-reload WebGPU settle, and offline V2 (`v: 2`) `#v=` shared URL restoration (`verifyPwaOfflineReadiness` — skip with `--skip-pwa-check`).
 
 ---
 
@@ -85,6 +86,6 @@ After regenerating assets, rebuild `dist/` (`npm run build`) and verify with `np
 
 ## 5. Session Pitfalls & Camera/Color Math
 
-- **Raymarcher 3-Limb & Scale Framing**: `deltaFrac = rayDirection * (totalDist * uniformWorldScale)` with `uniformWorldScale = focusDist / 5.0 = 1.0 / zoom` and `uniformLog2Zoom = log2(zoom)`; Mode 0 evaluates `pt = uniformOriginHi + (uniformOriginLo + deltaFrac)` while Mode 1 evaluates 3-limb `ptDf = makePointDf(uniformOriginHi, uniformOriginLo, uniformOriginSub, deltaFrac, uniformZeroGuard)` (`src/shaders/fractalEngine.ts`). Larger `zoom` (smaller `focusDist`) zooms **in**; `offset = position + forward * focusDist`.
+- **Raymarcher 3-Limb & Scale Framing**: `deltaFrac = rayDirection * (totalDist * uniformWorldScale)` with `uniformWorldScale = focusDist / 5.0 = 1.0 / zoom` and `uniformLog2Zoom = log2(zoom)`; Mode 0 evaluates `pt = uniformOriginHi + (uniformOriginLo + deltaFrac)` while Mode 1 evaluates 3-limb `ptDf = makePointDf(uniformOriginHi, uniformOriginLo, uniformOriginSub, deltaFrac, uniformZeroGuard)` (`src/shaders/`). Larger `zoom` (smaller `focusDist`) zooms **in**; `offset = position + forward * focusDist`.
 - **Orbit-Trap Color Polarity**: `hitOrbitTrap` near `0.0` (deep cavities and folds) maps to `baseColor`, while `1.0` (outer architectural surfaces) maps to `accentColor`.
 - **Playwright Context & Local Binary Hygiene**: Always allocate browser contexts with `createConfiguredContext(...)` (`scripts/lib/agent-harness.ts`) so `globalThis.__name` is defined before `page.evaluate()`, run local scripts via `./node_modules/.bin/*` or `npm run ...` (never `npx` online lookups), and run `npm run build` (`BypassSandbox: false`) before standalone Chromium scripts (`BypassSandbox: true`).

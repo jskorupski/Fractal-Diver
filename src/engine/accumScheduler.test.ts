@@ -1,0 +1,202 @@
+/**
+ * @license
+ * SPDX-License-Identifier: MIT
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
+
+vi.mock('three/webgpu', () => ({
+  RenderTarget: class MockRenderTarget {
+    width: number;
+    height: number;
+    texture: { isTexture: boolean; id: number };
+    scissor = { set: vi.fn() };
+    setSize = vi.fn((w: number, h: number) => {
+      this.width = w;
+      this.height = h;
+    });
+    dispose = vi.fn();
+    constructor(w: number, h: number) {
+      this.width = w;
+      this.height = h;
+      this.texture = { isTexture: true, id: Math.random() };
+    }
+  },
+  MeshBasicNodeMaterial: class MockMaterial {},
+}));
+
+import { AccumScheduler, type SettledSliceRenderContext } from './accumScheduler';
+import { createFractalUniforms, createPlaceholderTex } from '../utils/fractalPipeline';
+import { getGpuTierConfig } from '../utils/gpuTier';
+
+function makeCtx(
+  scheduler: AccumScheduler,
+  overrides: Partial<SettledSliceRenderContext> = {},
+): SettledSliceRenderContext {
+  const uniforms = createFractalUniforms({
+    width: 1280,
+    height: 720,
+    fractalType: 0,
+    hi: [0, 0, -4],
+    lo: [0, 0, 0],
+    sub: [0, 0, 0],
+    worldScale: 1,
+    log2Zoom: 0,
+    rotation: new THREE.Quaternion(),
+    precisionMode: 0,
+    interacting: 0,
+    interactionType: 0,
+    adaptiveIterations: 10,
+    adaptiveSettledIterations: 16,
+    settleTime: 0,
+    interactiveSteps: 120,
+    settledSteps: 800,
+    interactiveEpsilon: 0.0005,
+    settledEpsilon: 0.0001,
+    slicerEnabled: false,
+    slicerOffset: 0,
+    slicerAxis: 2,
+    param0: 1.5,
+    param1: 8,
+    param2: 0,
+    param3: 0,
+  });
+
+  const renderer = {
+    autoClear: true,
+    toneMapping: THREE.ACESFilmicToneMapping,
+    outputColorSpace: THREE.SRGBColorSpace,
+    setRenderTarget: vi.fn(),
+    setScissorTest: vi.fn(),
+    render: vi.fn(),
+    initRenderTarget: vi.fn(),
+    backend: { device: { queue: {} } },
+  } as any;
+
+  return {
+    renderer,
+    scene: new THREE.Scene(),
+    camera: new THREE.OrthographicCamera(-1, 1, 1, -1, -5, 5),
+    mesh: { material: null } as unknown as THREE.Mesh,
+    activeInteractiveMat: {} as any,
+    activeAccumMat: {} as any,
+    blitMat: {} as any,
+    uniforms,
+    historyTexNode: { value: null } as any,
+    blitTexNode: { value: null } as any,
+    accumSig: 'sig-v1',
+    fractalType: 0,
+    effectivePrecisionMode: 0,
+    zoomVal: 1.2,
+    physW: 1280,
+    physH: 720,
+    settledTileCountProp: 1,
+    targetSettledSamplesProp: 4,
+    tier: getGpuTierConfig('desktop-high'),
+    rawDelta: 0.016,
+    sessionToken: 1,
+    getCurrentSessionToken: () => 1,
+    isReady: () => true,
+    isScreenDirty: () => false,
+    isVisible: () => true,
+    isInteracting: () => false,
+    isDprSettled: () => true,
+    isSettledQualityLocked: () => false,
+    flushPendingCanvasResize: vi.fn(),
+    onPresentedFrame: vi.fn(),
+    setSettleTime: vi.fn(),
+    onFrameTime: vi.fn(),
+    onScheduleFrame: vi.fn(),
+    onResetFrameClock: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe('AccumScheduler', () => {
+  it('enforces declarative df64TileFloor from FRACTAL_DEFINITIONS (Julia 16/32 vs default 8/16)', () => {
+    const scheduler = new AccumScheduler();
+    const historyTexNode = { value: null } as any;
+    const blitTexNode = { value: null } as any;
+    const renderer = { initRenderTarget: vi.fn() } as any;
+    scheduler.initTargets(renderer, 1280, 720, {} as any, historyTexNode, blitTexNode);
+
+    // Mandelbulb (id 0) at 5000x df64 on desktop-high -> default floor K = 8
+    scheduler.renderSettledSlice(
+      makeCtx(scheduler, {
+        fractalType: 0,
+        effectivePrecisionMode: 1,
+        zoomVal: 5000,
+        settledTileCountProp: 1,
+        historyTexNode,
+        blitTexNode,
+      }),
+    );
+    expect(scheduler.activeTileCount).toBe(8);
+
+    // Julia (id 2) at 5000x df64 on desktop-high -> highZoom floor K = 16 (threshold 0)
+    scheduler.renderSettledSlice(
+      makeCtx(scheduler, {
+        accumSig: 'sig-julia',
+        fractalType: 2,
+        effectivePrecisionMode: 1,
+        zoomVal: 5000,
+        settledTileCountProp: 1,
+        historyTexNode,
+        blitTexNode,
+      }),
+    );
+    expect(scheduler.activeTileCount).toBe(16);
+
+    // Julia (id 2) at 5000x df64 on mobile-high -> highZoom floor K = 32
+    scheduler.renderSettledSlice(
+      makeCtx(scheduler, {
+        accumSig: 'sig-julia-mobile',
+        fractalType: 2,
+        effectivePrecisionMode: 1,
+        zoomVal: 5000,
+        tier: getGpuTierConfig('mobile-high'),
+        settledTileCountProp: 1,
+        historyTexNode,
+        blitTexNode,
+      }),
+    );
+    expect(scheduler.activeTileCount).toBe(32);
+  });
+
+  it('upgrades tileIndex across exact-multiple mid-sample K splits and resets on signature change', () => {
+    const scheduler = new AccumScheduler();
+    const historyTexNode = { value: null } as any;
+    const blitTexNode = { value: null } as any;
+    const renderer = { initRenderTarget: vi.fn() } as any;
+    scheduler.initTargets(renderer, 1280, 720, {} as any, historyTexNode, blitTexNode);
+
+    // Render tile 0 of K=2 (moves tileIndex from 0 -> 1)
+    scheduler.renderSettledSlice(
+      makeCtx(scheduler, { settledTileCountProp: 2, historyTexNode, blitTexNode }),
+    );
+    expect(scheduler.activeTileCount).toBe(2);
+    expect(scheduler.tileIndex).toBe(1);
+    expect(scheduler.sampleIndex).toBe(0);
+
+    // Mid-sample K doubles 2 -> 4: tileIndex remaps 1 -> 2, renders tile 2 -> advances to 3
+    scheduler.renderSettledSlice(
+      makeCtx(scheduler, { settledTileCountProp: 4, historyTexNode, blitTexNode }),
+    );
+    expect(scheduler.activeTileCount).toBe(4);
+    expect(scheduler.tileIndex).toBe(3);
+
+    // Changing accumSig invalidates immediately back to sample 0
+    const placeholderTex = createPlaceholderTex();
+    scheduler.renderSettledSlice(
+      makeCtx(scheduler, { accumSig: 'sig-v2', settledTileCountProp: 1, historyTexNode, blitTexNode }),
+    );
+    expect(scheduler.sampleIndex).toBe(1); // single-tile completed sample 0 cleanly
+    expect(scheduler.accumValid).toBe(true);
+
+    scheduler.disposeTargets(historyTexNode, blitTexNode, placeholderTex);
+    expect(scheduler.accumRT).toBeNull();
+    expect(historyTexNode.value).toBe(placeholderTex);
+    expect(blitTexNode.value).toBe(placeholderTex);
+  });
+});

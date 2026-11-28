@@ -30,12 +30,12 @@ flowchart TD
 
 | ID | Fractal | WGSL Functions (`F32` / `Df64`) | `param1` (`y`) | `param2` (`z`) | `param3` (`w`) | Default Zoom | Slicer Default | Int Steps (`min`–`default`) | `maxInteractiveEpsilon` | Settled Iters (`default`–`max`) |
 | :-: | :--- | :--- | :--- | :--- | :--- | :-: | :-: | :-: | :-: | :--- |
-| `0` | **Mandelbulb** | `getMandelbulbF32` / `Df64` | Power (`8.0`, `[1.5, 24.0]`) | 3D Tilt (`0.0`, `[-3.14, 3.14]`) | Julia Morph (`0.0`, `[-1.0, 1.0]`) | `1.2` | Off | `64–120` | `0.0015` | `10–22` |
-| `1` | **Menger Sponge** | `getMengerSpongeF32` / `Tf` | Scale (`3.48`, `[3.0, 8.0]`) | Carve (`1.0`, `[0.0, 1.45]`) | Phase Shift (`0.0`, `[-0.5, 0.5]`) | `1.0` | Off | `64–120` | `0.0015` | `14–32` |
-| `2` | **Julia Set** | `getJuliaF32` / `Df64` | C Depth (`0.1`, `[-0.45, 0.45]`) | C Real (`-0.8`, `[-0.9, 0.55]`) | C Imag (`0.156`, `[-0.5, 0.5]`) | `1.2` | On (Z=0) | `72–96` | `0.00055` | `64–128` |
-| `3` | **Sierpinski** | `getSierpinskiF32` / `Df64` | Scale (`1.75`, `[1.25, 2.15]`) | Spiral Twist (`0.0`, `[-3.14, 3.14]`) | Apex Stretch (`1.0`, `[0.5, 1.35]`) | `1.0` | Off | `56–80` | `0.0012` | `20–48` |
-| `4` | **Mandelbox** | `getMandelboxF32` / `Df64` | Scale (`2.0`, `[1.65, 3.8]`) | Min Radius (`0.135`, `[0.01, 1.1]`) | Fixed Radius (`1.0`, `[0.5, 1.65]`) | `0.15` | Off | `72–100` | `0.0015` | `36–80` |
-| `5` | **Apollonian** | `getApollonianF32` / `Df64` | Scale (`1.0`, `[0.75, 1.85]`) | Lattice Twist (`0.0`, `[-1.0, 1.0]`) | Cell Shift (`0.0`, `[-1.0, 1.0]`) | `1.5` | On (Z=0) | `72–96` | `0.0012` | `14–48` |
+| `0` | **Mandelbulb** | `getMandelbulbF32` / `Df64` | Power (`8.0`, `[1.5, 24.0]`) | 3D Tilt (`0.0`, `[-3.14, 3.14]`) | Julia Morph (`0.0`, `[-1.0, 1.0]`) | `1.2` | Off | `64–120` | `0.0009` | `10–22` |
+| `1` | **Menger Sponge** | `getMengerSpongeF32` / `Tf` | Scale (`3.48`, `[3.0, 8.0]`) | Carve (`1.0`, `[0.0, 1.45]`) | Phase Shift (`0.0`, `[-0.5, 0.5]`) | `1.0` | Off | `64–120` | `0.0009` | `14–32` |
+| `2` | **Julia Set** | `getJuliaF32` / `Df64` | C Depth (`0.1`, `[-0.45, 0.45]`) | C Real (`-0.8`, `[-0.9, 0.55]`) | C Imag (`0.156`, `[-0.5, 0.5]`) | `1.2` | On (Z=0) | `72–96` | `0.00045` | `120–168` |
+| `3` | **Sierpinski** | `getSierpinskiF32` / `Df64` | Scale (`1.75`, `[1.25, 2.15]`) | Spiral Twist (`0.0`, `[-3.14, 3.14]`) | Apex Stretch (`1.0`, `[0.5, 1.35]`) | `1.0` | Off | `56–80` | `0.00085` | `20–48` |
+| `4` | **Mandelbox** | `getMandelboxF32` / `Df64` | Scale (`2.0`, `[1.65, 3.8]`) | Min Radius (`0.135`, `[0.01, 1.1]`) | Fixed Radius (`1.0`, `[0.5, 1.65]`) | `0.15` | Off | `72–100` | `0.00095` | `36–80` |
+| `5` | **Apollonian** | `getApollonianF32` / `Df64` | Scale (`1.0`, `[0.75, 1.85]`) | Lattice Twist (`0.0`, `[-1.0, 1.0]`) | Cell Shift (`0.0`, `[-1.0, 1.0]`) | `1.5` | On (Z=0) | `72–96` | `0.00085` | `14–48` |
 
 Every parameter transformation is mirrored bit-for-bit across WGSL `f32`, WGSL `df64`/`72-bit tf`, and CPU `float64` (with `Math.fround` uniform quantization). See [docs/SHADER_MATH.md §4](./SHADER_MATH.md#4-continuous-pixel-cone-lod-derivative-rescaling--per-fractal-rules) for each fractal's exact formulas, bailouts, and clamps.
 
@@ -71,7 +71,7 @@ Every parameter transformation is mirrored bit-for-bit across WGSL `f32`, WGSL `
 
 ## 5. Verification Architecture
 
-- **Unit & Integration Tests (`npm test` / `npx vitest run --coverage`)**: Vitest 4 under `happy-dom` across 24 test suites (`gpuTier`, `dpr`, `theme`, `cpuFractalDE`, `viewHistory`, `useFractalInteraction`, `usePerformanceAdaptation`, `FractalCanvas`, all HUD components, `screenshot`, `seo`, `pwa`, `sw`, `harness`, and `App`).
+- **Unit & Integration Tests (`npm test` / `npx vitest run --coverage`)**: Vitest 4 under `happy-dom` across `40` focused suites (`catalog`, `parity`, `renderConfig`, `precision`, `kinematics`, `gestureMachine`, `performanceController`, `cameraSmoother`, `viewportSizer`, `accumScheduler`, `fractalPipeline`, `gpuTier`, `dpr`, `theme`, `cpuFractalDE`, `viewHistory`, `debugBridge`, `useFractalInteraction`, `usePerformanceAdaptation`, `useShareView`, `useViewPersistence`, `FractalCanvas`, all HUD components, `screenshot`, `seo`, `pwa`, `sw`, `harness`, and `App` core/HUD/persistence).
 - **Zero-Drift CPU & Compacted WGSL Verification (`src/shaders/fractalEngine.test.ts`)**: Transpiles live `(renderFractal as any).functionNode.code` in `f32Mode` (`compileWGSLModule`), verifies `df64`/`72-bit tf` precision & 3-way `f32`/`df64`/`float64` parity from `0.15×` to `10^12×`, enforces backtick-only WGSL literals, and executes all 4 `wgslCompactPlugin()` production shaders (`renderFractal`, `renderFractalF32`, `renderFractalDf64`, `renderFractalDf64Fma`).
 - **Headless Chrome Metal WebGPU Probes (`scripts/`)**:
   - `npm run probe:ui` & `npm run probe:catalog` (`scripts/ui-probe.ts`, `scripts/lib/agent-harness.ts`): Drives `window.__FRACTAL_DIVER_DEBUG__` across desktop/mobile presets, classifies WebGPU/WGSL `console.warn` messages as fatal (`isWebGpuValidationWarning`), audits blackout pixels, layout geometry, contact sheets, and offline `#v=` PWA reloads.
