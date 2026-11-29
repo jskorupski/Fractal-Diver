@@ -60,6 +60,7 @@ export interface SettledSliceRenderContext {
   onFrameTime: (delta: number, sliceMeta: FrameTimeSliceMeta) => void;
   onScheduleFrame: () => void;
   onResetFrameClock: () => void;
+  onSettledIdle: () => void;
 }
 
 /**
@@ -372,20 +373,26 @@ export class AccumScheduler {
           if (ctx.getCurrentSessionToken() !== ctx.sessionToken) return;
           this.settledSliceInFlight = false;
           this.pendingSettledWake = false;
-          if (!ctx.isReady()) return;
+          if (!ctx.isReady()) {
+            ctx.onSettledIdle();
+            return;
+          }
           if (this.accumEpoch !== submittedEpoch || ctx.isScreenDirty()) {
             if (ctx.isVisible() && !ctx.isSettledQualityLocked()) {
               ctx.onScheduleFrame();
             } else {
+              ctx.onSettledIdle();
               ctx.onResetFrameClock();
             }
             return;
           }
           if (!ctx.isVisible()) {
+            ctx.onSettledIdle();
             ctx.onResetFrameClock();
             return;
           }
           if (ctx.isInteracting() || !ctx.isDprSettled()) {
+            ctx.onSettledIdle();
             ctx.onScheduleFrame();
             return;
           }
@@ -396,8 +403,11 @@ export class AccumScheduler {
           ctx.onFrameTime(gpuDelta, sliceMeta);
           if (!completedAccumulation && ctx.isVisible() && !ctx.isSettledQualityLocked()) {
             ctx.onScheduleFrame();
-          } else if (completedAccumulation) {
-            ctx.onResetFrameClock();
+          } else {
+            ctx.onSettledIdle();
+            if (completedAccumulation) {
+              ctx.onResetFrameClock();
+            }
           }
         },
         () => {
@@ -412,8 +422,11 @@ export class AccumScheduler {
             !ctx.isSettledQualityLocked()
           ) {
             ctx.onScheduleFrame();
-          } else if (!hadPendingWake || ctx.isSettledQualityLocked()) {
-            ctx.onResetFrameClock();
+          } else {
+            ctx.onSettledIdle();
+            if (!hadPendingWake || ctx.isSettledQualityLocked()) {
+              ctx.onResetFrameClock();
+            }
           }
         },
       );
@@ -421,8 +434,11 @@ export class AccumScheduler {
       ctx.onFrameTime(Math.min(ctx.rawDelta, 1.0), sliceMeta);
       if (!completedAccumulation && ctx.isVisible() && !ctx.isSettledQualityLocked()) {
         ctx.onScheduleFrame();
-      } else if (completedAccumulation) {
-        ctx.onResetFrameClock();
+      } else {
+        ctx.onSettledIdle();
+        if (completedAccumulation) {
+          ctx.onResetFrameClock();
+        }
       }
     }
   }

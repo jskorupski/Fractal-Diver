@@ -109,6 +109,7 @@ function makeCtx(
     onFrameTime: vi.fn(),
     onScheduleFrame: vi.fn(),
     onResetFrameClock: vi.fn(),
+    onSettledIdle: vi.fn(),
     ...overrides,
   };
 }
@@ -198,5 +199,68 @@ describe('AccumScheduler', () => {
     expect(scheduler.accumRT).toBeNull();
     expect(historyTexNode.value).toBe(placeholderTex);
     expect(blitTexNode.value).toBe(placeholderTex);
+  });
+
+  it('signals onSettledIdle on completion and rejected GPU work-done without pending wake, never mid-accumulation', async () => {
+    const scheduler = new AccumScheduler();
+    const historyTexNode = { value: null } as any;
+    const blitTexNode = { value: null } as any;
+    const initRenderer = { initRenderTarget: vi.fn() } as any;
+    scheduler.initTargets(initRenderer, 1280, 720, {} as any, historyTexNode, blitTexNode);
+
+    // Intermediate slice (sample 0 of 2): schedules next slice, does NOT signal idle
+    const ctx1 = makeCtx(scheduler, {
+      settledTileCountProp: 1,
+      targetSettledSamplesProp: 2,
+      historyTexNode,
+      blitTexNode,
+    });
+    scheduler.renderSettledSlice(ctx1);
+    expect(ctx1.onSettledIdle).not.toHaveBeenCalled();
+    expect(ctx1.onScheduleFrame).toHaveBeenCalledTimes(1);
+
+    // Final slice (sample 1 of 2): signals idle and resets frame clock
+    const ctx2 = makeCtx(scheduler, {
+      settledTileCountProp: 1,
+      targetSettledSamplesProp: 2,
+      historyTexNode,
+      blitTexNode,
+    });
+    scheduler.renderSettledSlice(ctx2);
+    expect(ctx2.onSettledIdle).toHaveBeenCalledTimes(1);
+    expect(ctx2.onResetFrameClock).toHaveBeenCalledTimes(1);
+    expect(ctx2.onScheduleFrame).not.toHaveBeenCalled();
+
+    // Async rejected queue.onSubmittedWorkDone without pending wake -> signals idle cleanly
+    const rejectedRenderer = {
+      autoClear: true,
+      toneMapping: THREE.ACESFilmicToneMapping,
+      outputColorSpace: THREE.SRGBColorSpace,
+      setRenderTarget: vi.fn(),
+      setScissorTest: vi.fn(),
+      render: vi.fn(),
+      initRenderTarget: vi.fn(),
+      backend: {
+        device: {
+          queue: {
+            onSubmittedWorkDone: vi.fn(() => Promise.reject(new Error('GPU reset'))),
+          },
+        },
+      },
+    } as any;
+    const ctx3 = makeCtx(scheduler, {
+      renderer: rejectedRenderer,
+      accumSig: 'sig-reject',
+      settledTileCountProp: 1,
+      targetSettledSamplesProp: 2,
+      historyTexNode,
+      blitTexNode,
+    });
+    scheduler.renderSettledSlice(ctx3);
+    expect(ctx3.onSettledIdle).not.toHaveBeenCalled();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ctx3.onSettledIdle).toHaveBeenCalledTimes(1);
+    expect(ctx3.onResetFrameClock).toHaveBeenCalledTimes(1);
   });
 });

@@ -3,72 +3,19 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { forwardRef, memo, useCallback, useImperativeHandle, useLayoutEffect, useRef } from 'react';
-
-export interface RefiningStatusChipHandle {
-  setProgress: (pct: number | null) => void;
-}
+import React, { memo } from 'react';
 
 interface RefiningStatusChipProps {
   visible: boolean;
-  initialProgress: number | null;
 }
 
 /**
  * Compact Copperplate Folio status pill displayed during slow settled-quality GPU accumulation.
- * Uses imperative DOM updates (`ref`) and CSS compositor animations so slice progress triggers
- * zero React re-renders and zero main-thread RAF overhead.
+ * Driven by ground-truth `onSettledRenderActiveChange` with compositor-only CSS animations
+ * (zero React slice re-renders, zero main-thread RAF work).
  */
-export const RefiningStatusChip = memo(
-  forwardRef<RefiningStatusChipHandle, RefiningStatusChipProps>(function RefiningStatusChip(
-    { visible, initialProgress },
-    ref,
-  ) {
-    const progressRef = useRef<HTMLProgressElement | null>(null);
-    const sepRef = useRef<HTMLSpanElement | null>(null);
-    const pctRef = useRef<HTMLSpanElement | null>(null);
-
-    const applyProgress = useCallback((pct: number | null) => {
-      const progressEl = progressRef.current;
-      const sepEl = sepRef.current;
-      const pctEl = pctRef.current;
-      if (pct === null || !Number.isFinite(pct)) {
-        if (progressEl) {
-          progressEl.removeAttribute('value');
-        }
-        sepEl?.classList.add('hidden');
-        if (pctEl) {
-          pctEl.classList.add('hidden');
-          pctEl.textContent = '';
-        }
-        return;
-      }
-
-      const clamped = Math.max(1, Math.min(99, Math.round(pct)));
-      if (progressEl) {
-        progressEl.value = clamped;
-      }
-      sepEl?.classList.remove('hidden');
-      if (pctEl) {
-        pctEl.classList.remove('hidden');
-        pctEl.textContent = `${clamped}%`;
-      }
-    }, []);
-
-    useImperativeHandle(
-      ref,
-      () => ({
-        setProgress: applyProgress,
-      }),
-      [applyProgress],
-    );
-
-    useLayoutEffect(() => {
-      if (visible) {
-        applyProgress(initialProgress);
-      }
-    }, [visible, initialProgress, applyProgress]);
-
+export const RefiningStatusChip: React.FC<RefiningStatusChipProps> = memo(
+  ({ visible }) => {
     if (!visible) return null;
 
     return (
@@ -110,17 +57,11 @@ export const RefiningStatusChip = memo(
         <span role="status" className="fd-refining-label">
           Refining
         </span>
-        <span ref={sepRef} aria-hidden="true" className="fd-refining-sep hidden">
-          ·
-        </span>
-        <span ref={pctRef} aria-hidden="true" className="fd-refining-pct hidden" />
         <progress
-          ref={progressRef}
-          max={100}
           aria-label="Refining high-resolution fractal"
           className="fd-refining-progress"
         />
       </div>
     );
-  }),
+  },
 );

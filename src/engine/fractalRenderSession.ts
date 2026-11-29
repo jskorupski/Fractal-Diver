@@ -91,6 +91,7 @@ export interface FractalRenderSessionCallbacks {
   onPrecisionModeChange?: (isDf64: boolean) => void;
   onDf64KernelChange?: (kernel: Df64KernelMode) => void;
   onAccumulationInvalidated?: () => void;
+  onSettledRenderActiveChange?: (active: boolean) => void;
   onFrameTime?: (delta: number, isMoving: boolean, meta?: FrameTimeSliceMeta) => void;
 }
 
@@ -130,6 +131,7 @@ export class FractalRenderSession {
   private warmAltFn: (() => void) | null = null;
   private interactiveGpuProbeInFlight = false;
   private lastInteractiveGpuDeltaSec = 0;
+  private settledRenderActive = false;
 
   constructor(
     initialProps: FractalRenderSessionProps,
@@ -217,6 +219,12 @@ export class FractalRenderSession {
       : (nextProps.interactiveResolutionScale ?? 1);
   }
 
+  private setSettledRenderActive(active: boolean): void {
+    if (this.settledRenderActive === active) return;
+    this.settledRenderActive = active;
+    this.callbacks.onSettledRenderActiveChange?.(active);
+  }
+
   onFractalTypeChanged(): void {
     this.accumScheduler.invalidate();
     this.screenDirty = true;
@@ -224,8 +232,12 @@ export class FractalRenderSession {
 
   onRenderPropsChanged(isVisible: boolean): void {
     if (isVisible) {
+      if (this.props.isInteracting || this.props.isSettledQualityLocked) {
+        this.setSettledRenderActive(false);
+      }
       this.scheduleFrame();
     } else {
+      this.setSettledRenderActive(false);
       this.lastFrameTime = null;
       this.interactiveGpuProbeInFlight = false;
       this.lastInteractiveGpuDeltaSec = 0;
@@ -234,6 +246,9 @@ export class FractalRenderSession {
   }
 
   onSettledLockChanged(isSettledQualityLocked: boolean | undefined, isVisible: boolean): void {
+    if (isSettledQualityLocked || !isVisible) {
+      this.setSettledRenderActive(false);
+    }
     if (!isSettledQualityLocked && isVisible && this.isReady) {
       this.scheduleFrame();
     }
@@ -242,6 +257,7 @@ export class FractalRenderSession {
   syncInteractionDpr(): void {
     if (!this.isReady) return;
     if (this.props.isInteracting) {
+      this.setSettledRenderActive(false);
       this.viewportSizer.clearDprSettleTimer();
       this.viewportSizer.isDprSettled = false;
       this.syncSizeAndDpr();
@@ -388,6 +404,7 @@ export class FractalRenderSession {
     const p = this.props;
 
     if (!this.isReady || !renderer || !scene || !camera || !mesh || !p.isVisible) {
+      this.setSettledRenderActive(false);
       this.lastFrameTime = null;
       return;
     }
@@ -521,6 +538,9 @@ export class FractalRenderSession {
 
     // 1. Direct interactive / smoothing / pre-DPR-settle / locked-repaint / screenDirty / waiting-for-pipeline pass
     if (wantsDirectBranch || mustWaitForPrecision) {
+      this.setSettledRenderActive(
+        mustWaitForPrecision && !isActivelyMoving && !p.isSettledQualityLocked,
+      );
       this.accumScheduler.wasSettledPass = false;
       const uniforms = this.pipelineManager.uniforms;
 
@@ -689,6 +709,7 @@ export class FractalRenderSession {
       physH,
     });
 
+    this.setSettledRenderActive(true);
     this.accumScheduler.renderSettledSlice({
       renderer,
       scene,
@@ -731,6 +752,9 @@ export class FractalRenderSession {
       onScheduleFrame: this.scheduleFrame,
       onResetFrameClock: () => {
         this.lastFrameTime = null;
+      },
+      onSettledIdle: () => {
+        this.setSettledRenderActive(false);
       },
     });
   }
@@ -826,6 +850,7 @@ export class FractalRenderSession {
               this.isReady = false;
               this.accumScheduler.settledSliceInFlight = false;
               this.accumScheduler.pendingSettledWake = false;
+              this.setSettledRenderActive(false);
               this.interactiveGpuProbeInFlight = false;
               this.lastInteractiveGpuDeltaSec = 0;
               this.props.settleTimeRef.current = 0;
@@ -999,6 +1024,7 @@ export class FractalRenderSession {
       this.isReady = false;
       this.viewportSizer.resetForNewSession();
       this.accumScheduler.resetForNewSession();
+      this.setSettledRenderActive(false);
       this.lastFrameTime = null;
       this.interactiveGpuProbeInFlight = false;
       this.lastInteractiveGpuDeltaSec = 0;
@@ -1031,6 +1057,7 @@ export class FractalRenderSession {
    * has disposed `accumRT` and `WebGPURenderer`.
    */
   dispose(): void {
+    this.setSettledRenderActive(false);
     this.viewportSizer.clearDprSettleTimer();
     this.cancelScheduledFrame();
     this.pipelineManager.dispose();

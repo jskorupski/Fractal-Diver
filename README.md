@@ -84,7 +84,7 @@ Fractal Diver requires **WebGPU** hardware acceleration:
 Fractal Diver is built with **WebGPU**, **Three.js Shading Language (TSL / WGSL)**, **React 19**, and **TypeScript**:
 
 - **Multi-Precision GPU Raymarching**: Smoothly transitions from fast single-precision raymarching at overview scales to emulated double- and triple-precision arithmetic for deep exploration up to ten trillion times magnification.
-- **Adaptive Performance & Zero-Idle Refinement**: Dynamically scales interactive render resolution and raymarching detail for smooth responsiveness on phones and desktops, progressively refines settled frames cleanly across tiles with a subtle refinement progress indicator on slower passes, and halts background GPU work (**0% idle usage**) once converged.
+- **Adaptive Performance & Zero-Idle Refinement**: Dynamically scales interactive render resolution and raymarching detail for smooth responsiveness on phones and desktops, progressively refines settled frames cleanly across tiles with a subtle refinement indicator on slower passes, and halts background GPU work (**0% idle usage**) once converged.
 - **Responsive Navigation Physics**: Mirrors all six fractal formulas in full 64-bit precision on the CPU for instant surface picking, geometry-aware orbiting, and smooth collision-cushioned flight without waiting on GPU readbacks.
 
 To explore how the fractal distance estimators, precision arithmetic, GPU tiering, and camera physics work under the hood, start with our technical guides: **[Fractal Math & Rendering](docs/FRACTAL_MATH_AND_RENDERING.md)** and **[GPU Performance & Camera Physics](docs/GPU_PERFORMANCE_AND_CAMERA.md)**.

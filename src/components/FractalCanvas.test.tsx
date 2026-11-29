@@ -2959,4 +2959,140 @@ describe('FractalCanvas Component', () => {
       nowSpy.mockRestore();
     }
   });
+
+  it('emits onSettledRenderActiveChange(true) across multi-sample settled accumulation and resets to false on completion or hidden tab', async () => {
+    const { WebGPURenderer, RenderTarget } = await import('three/webgpu');
+    let resolveWorkDone!: () => void;
+    const onSubmittedWorkDone = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveWorkDone = resolve;
+        }),
+    );
+    const rendererMock = createMockRenderer({
+      backend: {
+        device: {
+          lost: new Promise(() => {}),
+          queue: { onSubmittedWorkDone },
+        },
+      },
+    });
+    (WebGPURenderer as any).mockImplementation(function () {
+      return rendererMock;
+    });
+    (RenderTarget as any).mockImplementation(function (w = 1, h = 1, options: Record<string, any> = {}) {
+      return {
+        width: w,
+        height: h,
+        options,
+        texture: { isRenderTargetTexture: true, width: w, height: h },
+        scissor: { set: vi.fn() },
+        setSize: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const rafCallbacks: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.push({ id, cb });
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      const idx = rafCallbacks.findIndex((item) => item.id === id);
+      if (idx !== -1) rafCallbacks.splice(idx, 1);
+    });
+
+    try {
+      const settleTimeRef = { current: 0 };
+      const onSettledRenderActiveChange = vi.fn();
+      const { rerender, unmount } = render(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          settledTileCount={1}
+          targetSettledSamples={2}
+          settleTimeRef={settleTimeRef}
+          onSettledRenderActiveChange={onSettledRenderActiveChange}
+        />,
+      );
+
+      await act(async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+
+      const stepRaf = (ts: number) => {
+        const next = rafCallbacks.shift();
+        expect(next).toBeDefined();
+        act(() => {
+          next!.cb(ts);
+        });
+      };
+
+      // Frame 0: cold interactive paint -> settled render not yet active
+      stepRaf(100);
+      expect(onSettledRenderActiveChange).not.toHaveBeenCalledWith(true);
+
+      // Frame 1: sample 0 of 2 -> transitions active = true
+      stepRaf(120);
+      expect(onSettledRenderActiveChange).toHaveBeenCalledWith(true);
+      onSettledRenderActiveChange.mockClear();
+
+      // Resolve sample 0 (incomplete) -> remains active without spurious false/true bounce
+      await act(async () => {
+        resolveWorkDone();
+        await Promise.resolve();
+      });
+      expect(onSettledRenderActiveChange).not.toHaveBeenCalled();
+
+      // Frame 2: sample 1 of 2 -> completes accumulation -> emits false immediately
+      stepRaf(140);
+      await act(async () => {
+        resolveWorkDone();
+        await Promise.resolve();
+      });
+      expect(onSettledRenderActiveChange).toHaveBeenCalledTimes(1);
+      expect(onSettledRenderActiveChange).toHaveBeenCalledWith(false);
+
+      // Trigger another accumulation via param edit, enter settled slice, then hide tab
+      onSettledRenderActiveChange.mockClear();
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          parameters={{ qualityOffset: 0, param1: 9, param2: 0, param3: 0 }}
+          settledTileCount={1}
+          targetSettledSamples={2}
+          isVisible={true}
+          settleTimeRef={settleTimeRef}
+          onSettledRenderActiveChange={onSettledRenderActiveChange}
+        />,
+      );
+      stepRaf(200); // settled sample 0 in flight immediately on param edit
+      expect(onSettledRenderActiveChange).toHaveBeenCalledWith(true);
+
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          parameters={{ qualityOffset: 0, param1: 9, param2: 0, param3: 0 }}
+          settledTileCount={1}
+          targetSettledSamples={2}
+          isVisible={false}
+          settleTimeRef={settleTimeRef}
+          onSettledRenderActiveChange={onSettledRenderActiveChange}
+        />,
+      );
+      expect(onSettledRenderActiveChange).toHaveBeenLastCalledWith(false);
+
+      unmount();
+    } finally {
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+    }
+  });
 });

@@ -260,15 +260,6 @@
     color: var(--fd-ink);
     line-height: 1;
   }
-  .fd-refining-sep { opacity: 0.45; font-size: 10px; line-height: 1; }
-  .fd-refining-pct {
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    color: var(--fd-accent);
-    line-height: 1;
-  }
   @keyframes fd-reticle-spin { to { rotate: 1turn; } }
   @media (prefers-reduced-motion: no-preference) {
     .fd-refining-reticle {
@@ -669,7 +660,7 @@ dialog::backdrop {
     border: 1px solid ButtonBorder;
     box-shadow: none;
   }
-  .fd-accent-text, .fd-accent-pill, .fd-refining-pct { color: Highlight; border-color: Highlight; }
+  .fd-accent-text, .fd-accent-pill { color: Highlight; border-color: Highlight; }
   .fd-refining-progress {
     forced-color-adjust: none;
     background: Canvas;

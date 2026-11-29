@@ -60,6 +60,8 @@ export default function FractalCanvas(props: FractalCanvasProps) {
     onDf64KernelChange: (kernel: Df64KernelMode) =>
       propsRef.current.onDf64KernelChange?.(kernel),
     onAccumulationInvalidated: () => propsRef.current.onAccumulationInvalidated?.(),
+    onSettledRenderActiveChange: (active: boolean) =>
+      propsRef.current.onSettledRenderActiveChange?.(active),
     onFrameTime: (delta: number, isMoving: boolean, meta?: FrameTimeSliceMeta) =>
       propsRef.current.onFrameTime?.(delta, isMoving, meta),
   });
