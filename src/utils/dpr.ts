@@ -109,10 +109,34 @@ export function getDprBounds(
 const UPWARD_DPR_HYSTERESIS = 0.05;
 
 /**
+ * Quantizes a raw DPR target to `0.25×` rungs at `>= 0.50×` (and always when settled),
+ * inserting an intermediate `0.375×` (`1/8`th) rung below `0.50×` during interactive
+ * dragging so deep-zoom mobile sessions avoid the steep `4×` pixel cliff straight to `0.25×`.
+ */
+export function quantizeDprValue(rawDpr: number, isSettled: boolean = true): number {
+  if (!isSettled && rawDpr < 0.5 - 1e-6) {
+    return Math.floor(rawDpr * 8 + 1e-6) / 8;
+  }
+  return Math.floor(rawDpr * 4 + 1e-6) / 4;
+}
+
+/**
+ * Steps an interactive DPR down by one quantized rung (`0.50 → 0.375 → 0.25` below `0.50`,
+ * `0.25` steps above `0.50`).
+ */
+export function stepDownDprValue(dpr: number): number {
+  if (dpr > 0.5 + 1e-6) {
+    return Math.floor(dpr * 4 - 1e-4) / 4;
+  }
+  return Math.floor(dpr * 8 - 1e-4) / 8;
+}
+
+/**
  * Computes an adaptive device pixel ratio bounded by a total physical-pixel budget and
- * scaled by the controller's continuous `resolutionScale` (`[0, 1]`), quantized to `0.25` increments.
+ * scaled by the controller's continuous `resolutionScale` (`[0, 1]`), quantized to `0.25` increments
+ * (with an intermediate `0.375` interactive rung between `0.50` and `0.25`).
  * When `prevDpr` is supplied during interactive mode, upward step transitions require extra
- * headroom (`UPWARD_DPR_HYSTERESIS`) to prevent swapchain oscillation on `0.25x` boundaries.
+ * headroom (`UPWARD_DPR_HYSTERESIS`) to prevent swapchain oscillation across rung boundaries.
  */
 export function calculateTargetDpr(
   width: number,
@@ -126,7 +150,7 @@ export function calculateTargetDpr(
   const { minDpr, maxDpr } = getDprBounds(width, height, devicePixelRatio, isSettled, tierBudget);
   const safeScale = Number.isFinite(resolutionScale) ? Math.max(0, Math.min(1, resolutionScale)) : 1;
   const rawDpr = maxDpr * safeScale;
-  const quantized = Math.floor(rawDpr * 4 + 1e-6) / 4;
+  const quantized = quantizeDprValue(rawDpr, isSettled);
   let target = Math.max(minDpr, Math.min(maxDpr, quantized));
 
   if (
@@ -140,7 +164,7 @@ export function calculateTargetDpr(
   ) {
     const held = Math.max(
       minDpr,
-      Math.min(maxDpr, Math.floor((rawDpr - UPWARD_DPR_HYSTERESIS) * 4 + 1e-6) / 4)
+      Math.min(maxDpr, quantizeDprValue(rawDpr - UPWARD_DPR_HYSTERESIS, isSettled))
     );
     if (held < target) {
       target = Math.max(prevDpr, held);

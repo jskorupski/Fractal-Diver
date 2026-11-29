@@ -117,7 +117,8 @@ describe('Fractal Constants', () => {
 
   it('enforces tightened interactive quality floors across all 6 fractals', () => {
     const bulb = FRACTAL_CONFIGS['0'];
-    expect(bulb.minInteractiveIterations).toBeGreaterThanOrEqual(8);
+    expect(bulb.minInteractiveIterations).toBeGreaterThanOrEqual(12);
+    expect(bulb.defaultInteractiveIterations).toBeGreaterThanOrEqual(14);
     expect(bulb.minInteractiveSteps).toBeGreaterThanOrEqual(52);
     expect(bulb.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0011);
 
@@ -126,10 +127,10 @@ describe('Fractal Constants', () => {
     expect(menger.maxInteractiveEpsilon).toBeLessThanOrEqual(0.0009);
 
     const julia = FRACTAL_CONFIGS['2'];
-    expect(julia.minInteractiveIterations).toBeGreaterThanOrEqual(64);
-    expect(julia.defaultInteractiveIterations).toBeGreaterThanOrEqual(104);
-    expect(julia.minSettledIterations).toBeGreaterThanOrEqual(104);
-    expect(julia.defaultSettledIterations).toBeGreaterThanOrEqual(120);
+    expect(julia.minInteractiveIterations).toBeGreaterThanOrEqual(144);
+    expect(julia.defaultInteractiveIterations).toBeGreaterThanOrEqual(152);
+    expect(julia.minSettledIterations).toBeGreaterThanOrEqual(148);
+    expect(julia.defaultSettledIterations).toBeGreaterThanOrEqual(152);
     expect(julia.minInteractiveSteps).toBeGreaterThanOrEqual(56);
     expect(julia.interactiveSteps).toBeGreaterThanOrEqual(96);
     expect(julia.defaultInteractiveEpsilon).toBeLessThanOrEqual(0.00035);

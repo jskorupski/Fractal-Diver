@@ -252,6 +252,10 @@ const DebugPanel = memo(function DebugPanel({
   const settlePct = Math.round(Math.max(0, Math.min(1, values.settleProgress)) * 100);
   const physW = viewportSize ? Math.round(viewportSize.width * values.dpr) : null;
   const physH = viewportSize ? Math.round(viewportSize.height * values.dpr) : null;
+  const dprLabel =
+    Math.abs(values.dpr * 100 - Math.round(values.dpr * 100)) > 1e-4
+      ? values.dpr.toFixed(3)
+      : values.dpr.toFixed(2);
   const spinner = ['|', '/', '-', '\\'][values.renderCount % 4];
 
   const renderInput = (f: FieldTuple) => {
@@ -381,7 +385,7 @@ const DebugPanel = memo(function DebugPanel({
 
       <div className="grid grid-cols-2 gap-1.5 mb-3 font-mono text-[11px]">
         <div className="fd-metric"><span className="fd-subtle">World</span><span className="truncate">{fractalName}</span></div>
-        <div className="fd-metric"><span className="fd-subtle">DPR</span><span className="tabular-nums">{values.dpr.toFixed(2)}×</span></div>
+        <div className="fd-metric"><span className="fd-subtle">DPR</span><span className="tabular-nums">{dprLabel}×</span></div>
         <div className="fd-metric"><span className="fd-subtle">Tiles</span><span className="tabular-nums">{values.tiles}×</span></div>
         <div className="fd-metric">
           <span className="fd-subtle">{gpuTierId ? 'Tier' : 'Buffer'}</span>

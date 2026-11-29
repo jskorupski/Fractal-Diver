@@ -186,4 +186,53 @@ describe('PerformanceController (pure engine)', () => {
     expect(ctrl.getSnapshot().settledSteps).toBe(def0.perfProfile.quality.settledSteps);
     expect(ctrl.getSnapshot().settledIterations).toBe(def0.perfProfile.quality.maxSettledIterations);
   });
+
+  it('steps through the 0.375x deep-zoom DPR rung on mobile without skipping directly to 0.25x', () => {
+    const def2 = getFractalDefinition(2);
+    const opts = {
+      minInteractiveScale: 0.25,
+      minSettledScale: 0.8,
+      maxInteractiveDpr: 1.0,
+      tierId: 'mobile-high' as const,
+      interactiveTargetMs: 1000 / 30,
+      sliceBudgetMs: 24,
+      maxTileCount: 32,
+      isDeepZoom: true,
+      zoom: 250_000,
+    };
+    const ctrl = new PerformanceController(2, true, opts);
+    ctrl.syncContext(2, true, opts);
+    expect(ctrl.getSnapshot().interactiveResolutionScale).toBeCloseTo(0.5, 6);
+
+    let now = 2_000;
+    // Moderate lag (~42ms vs 33.3ms target) drops cleanly from 0.50 -> 0.375 without jumping to 0.25 or shedding steps
+    for (let i = 0; i < 3; i++) {
+      now += 100;
+      ctrl.onFrameTime(0.042, now, { mode: 'interactive', isMoving: true });
+    }
+    expect(ctrl.getSnapshot().interactiveResolutionScale).toBeCloseTo(0.375, 6);
+    expect(ctrl.getSnapshot().interactiveSteps).toBe(def2.perfProfile.quality.interactiveSteps);
+
+    // At 0.375x DPR pixel cost scales by (0.375/0.50)^2 = 0.5625x (~23.6ms) -> stays steady at 0.375x inside deadband
+    for (let i = 0; i < 4; i++) {
+      now += 100;
+      ctrl.onFrameTime(0.0236, now, { mode: 'interactive', isMoving: true });
+    }
+    expect(ctrl.getSnapshot().interactiveResolutionScale).toBeCloseTo(0.375, 6);
+
+    // Another lag burst drops from 0.375 -> 0.25 cleanly
+    for (let i = 0; i < 4; i++) {
+      now += 100;
+      ctrl.onFrameTime(0.055, now, { mode: 'interactive', isMoving: true });
+    }
+    expect(ctrl.getSnapshot().interactiveResolutionScale).toBeCloseTo(0.25, 6);
+
+    // Sustained fast frames past exponential holdoff recover upward smoothly
+    now += 4_500;
+    for (let i = 0; i < 35; i++) {
+      now += 100;
+      ctrl.onFrameTime(0.012, now, { mode: 'interactive', isMoving: true });
+    }
+    expect(ctrl.getSnapshot().interactiveResolutionScale).toBeGreaterThan(0.375);
+  });
 });

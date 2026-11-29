@@ -375,8 +375,8 @@ describe('App Component', () => {
     const deepZoomProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     expect(deepZoomProps.zoom).toBeGreaterThan(1000.0);
     expect(deepZoomProps.focusDist).toBeCloseTo(5.0 / deepZoomProps.zoom, 12);
-    expect(deepZoomProps.adaptiveIterations).toBe(10);
-    expect(deepZoomProps.adaptiveSettledIterations).toBe(10);
+    expect(deepZoomProps.adaptiveIterations).toBe(14);
+    expect(deepZoomProps.adaptiveSettledIterations).toBe(14);
 
     nowSpy.mockRestore();
   });
@@ -1044,13 +1044,13 @@ describe('App Component', () => {
     render(<App />);
     const bridge = window.__FRACTAL_DIVER_DEBUG__!;
     await act(async () => {
-      bridge.setFractalType(2); // Julia Set: defaultInteractiveIterations=104, defaultSettledIterations=120
+      bridge.setFractalType(2); // Julia Set: defaultInteractiveIterations=152, defaultSettledIterations=152
     });
 
     const latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     expect(latestProps.fractalType).toBe(2);
-    expect(latestProps.adaptiveIterations).toBe(104);
-    expect(latestProps.adaptiveSettledIterations).toBe(120);
+    expect(latestProps.adaptiveIterations).toBe(152);
+    expect(latestProps.adaptiveSettledIterations).toBe(152);
 
     probeSpy.mockClear();
     const container = screen.getByTestId('app-container');
@@ -1061,13 +1061,13 @@ describe('App Component', () => {
     expect(probeSpy).toHaveBeenCalled();
     for (const call of probeSpy.mock.calls) {
       if (call[0] === 2) {
-        expect(call[5]).toBeGreaterThanOrEqual(120);
+        expect(call[5]).toBeGreaterThanOrEqual(152);
       }
     }
     const postZoomProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
-    expect(postZoomProps.adaptiveIterations).toBe(104);
+    expect(postZoomProps.adaptiveIterations).toBe(152);
 
-    // Switching back from Julia (104 interactive iters) to Mandelbulb (settled baseline 10) must not leak 104 into resolveViewInside
+    // Switching back from Julia (152 interactive iters) to Mandelbulb (settled baseline 14) must not leak 152 into resolveViewInside
     orbitSpy.mockClear();
     await act(async () => {
       bridge.setFractalType(0);
@@ -1075,7 +1075,7 @@ describe('App Component', () => {
     expect(orbitSpy).toHaveBeenCalled();
     for (const call of orbitSpy.mock.calls) {
       if (call[0] === 0) {
-        expect(call[3]).toBe(10);
+        expect(call[3]).toBe(14);
       }
     }
   });

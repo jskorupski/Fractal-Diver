@@ -8,6 +8,7 @@ import {
   type FractalPerfProfile,
   type FractalQualityProfile,
 } from '../fractals/catalog';
+import { quantizeDprValue, stepDownDprValue } from '../utils/dpr';
 import type { GpuTierId } from '../utils/gpuTier';
 
 /**
@@ -158,8 +159,9 @@ export function inferInteractiveDprSteps(
 
 function quantizeInteractiveScale(scale: number, dprSteps: number, minScale: number): number {
   if (scale >= 1.0 - 1e-6) return 1.0;
-  const stepped = Math.floor(scale * dprSteps + 1e-6) / dprSteps;
-  return Math.max(minScale, Math.min(1.0, stepped));
+  const effMaxDpr = dprSteps / 4;
+  const steppedDpr = quantizeDprValue(scale * effMaxDpr, false);
+  return Math.max(minScale, Math.min(1.0, steppedDpr / effMaxDpr));
 }
 
 export function createDefaultAdaptationState(quality: FractalQualityProfile): AdaptationState {
@@ -319,7 +321,8 @@ export function applyInteractiveDegradation(
     const desired = Math.max(minInteractiveScale, prevEff / Math.sqrt(remaining));
     let nextScale = quantizeInteractiveScale(desired, dprSteps, minInteractiveScale);
     if (nextScale >= prevEff - 1e-6 && prevEff > minInteractiveScale + 1e-6) {
-      const oneStepDown = Math.floor(prevEff * dprSteps - 1e-4) / dprSteps;
+      const effMaxDpr = dprSteps / 4;
+      const oneStepDown = stepDownDprValue(prevEff * effMaxDpr) / effMaxDpr;
       nextScale = Math.max(minInteractiveScale, oneStepDown);
     }
     if (nextScale < prevScale - 1e-6) {

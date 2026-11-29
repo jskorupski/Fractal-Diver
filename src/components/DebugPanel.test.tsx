@@ -208,5 +208,12 @@ describe('DebugPanel', () => {
     rerender(<DebugPanel {...baseProps} activeDf64={true} fractalType={1} df64Kernel="split" />);
     expect(container.querySelector('.fd-accent-pill')?.textContent?.trim()).toBe('TF72');
     expect(screen.getByTestId('df64-kernel-badge').textContent?.trim()).toBe('split');
+    expect(screen.getByText('2.00×')).toBeInTheDocument();
+
+    rerender(<DebugPanel {...baseProps} dprRef={{ current: 0.375 }} />);
+    expect(screen.getByText('0.375×')).toBeInTheDocument();
+
+    rerender(<DebugPanel {...baseProps} fractalType={2} dprRef={{ current: 0.5 }} />);
+    expect(screen.getByText('0.50×')).toBeInTheDocument();
   });
 });

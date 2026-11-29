@@ -7,6 +7,8 @@ import {
   LARGE_VIEWPORT_PIXEL_THRESHOLD,
   MIN_LARGE_VIEWPORT_INTERACTIVE_DPR,
   getDprBounds,
+  quantizeDprValue,
+  stepDownDprValue,
   calculateTargetDpr,
   getDeepZoomDprBudget,
 } from './dpr';
@@ -188,6 +190,35 @@ describe('dpr helpers', () => {
       // Full scale (1.0) always reaches maxDpr cleanly, and settled mode ignores interactive hysteresis
       expect(calculateTargetDpr(412, 915, 3.5, false, 1.0, undefined, 1.25)).toBe(1.5);
       expect(calculateTargetDpr(412, 915, 3.5, true, 0.84, undefined, 1.0)).toBe(1.75);
+    });
+
+    it('supports the intermediate 0.375x interactive deep-zoom DPR rung with asymmetric hysteresis while keeping settled 0.25x-quantized', () => {
+      expect(quantizeDprValue(0.49, false)).toBe(0.375);
+      expect(quantizeDprValue(0.374, false)).toBe(0.25);
+      expect(quantizeDprValue(0.49, true)).toBe(0.25);
+      expect(stepDownDprValue(0.75)).toBe(0.5);
+      expect(stepDownDprValue(0.5)).toBe(0.375);
+      expect(stepDownDprValue(0.375)).toBe(0.25);
+
+      const deepMobileHigh = getDeepZoomDprBudget('mobile-high', {
+        interactivePixelBudget: INTERACTIVE_PIXEL_BUDGET,
+        settledPixelBudget: SETTLED_PIXEL_BUDGET,
+        maxInteractiveDpr: MAX_INTERACTIVE_DPR,
+        maxSettledDpr: MAX_SETTLED_DPR,
+      });
+      // 412x915 @ 3.5x in deep-zoom: maxDpr = 1.0, minDpr = 0.25 -> rungs 1.0 -> 0.75 -> 0.50 -> 0.375 -> 0.25
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.45, deepMobileHigh)).toBe(0.375);
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.375, deepMobileHigh)).toBe(0.375);
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.35, deepMobileHigh)).toBe(0.25);
+
+      // Immediate downward step from 0.50 -> 0.375
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.48, deepMobileHigh, 0.5)).toBe(0.375);
+
+      // Upward hysteresis holds 0.25 until rawDpr - 0.05 >= 0.375, and holds 0.375 until rawDpr - 0.05 >= 0.50
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.4, deepMobileHigh, 0.25)).toBe(0.25);
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.43, deepMobileHigh, 0.25)).toBe(0.375);
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.52, deepMobileHigh, 0.375)).toBe(0.375);
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.56, deepMobileHigh, 0.375)).toBe(0.5);
     });
   });
 });

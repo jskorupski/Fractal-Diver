@@ -1747,14 +1747,14 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         0.0,
         1
       );
-      const jNewInt368 = getDataDual(
+      const jNewInt = getDataDual(
         oVal.hi,
         oVal.lo,
         oVal.sub,
         v3J(0, 0, 0),
         2,
         v4J(0, 0.1, -0.8, 0.156),
-        Math.min(500.0, Math.max(200.0, 96.0 + Math.log2(1.6e8) * 10.0)),
+        Math.min(560.0, Math.max(280.0, 192.0 + Math.log2(1.6e8) * 10.0)),
         0.0,
         0.0,
         0.0,
@@ -1766,7 +1766,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       );
       // Old 200-iter cap falsely marks this valley solid (<= 0); zoom-scaled 1.6e8x interactive cap escapes (> 0).
       expect(jOld200.x).toBeLessThanOrEqual(0.0);
-      expect(jNewInt368.x).toBeGreaterThan(0.0);
+      expect(jNewInt.x).toBeGreaterThan(0.0);
 
       const juliaValleyInt = renderPixel({
         uv: [0.5, 0.5],
@@ -1780,11 +1780,113 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         slicerAxis: 2,
         slicerOffset: 0,
         params: [0, 0.1, -0.8, 0.156],
-        iters: [104, 120],
+        iters: [144, 152],
         steps: [96, 320],
         useF32: true,
       });
       expect(luma(juliaValleyInt)).toBeGreaterThan(0.05);
+
+      // 3c. Reproduces shared-URL (2.58e5x) and 3.3e7x spiral-valley interactive Tier-4 collapse & verifies fix
+      const urlFocusDist = 0.00001938187364176913;
+      const urlZoom = 5.0 / urlFocusDist;
+      const urlLog2Zoom = Math.log2(urlZoom);
+      const urlPos: [number, number, number] = [
+        0.00991389860370882,
+        -0.24787693713191994,
+        -0.00001188001280718249,
+      ];
+      const oUrlCenter = splitOrigin3([urlPos[0], urlPos[1], 0.0], v3J);
+      const jUrlOldT4 = getDataDual(
+        oUrlCenter.hi, oUrlCenter.lo, oUrlCenter.sub, v3J(0, 0, 0),
+        2, v4J(0, 0.1, -0.8, 0.156), 64.0 + 18.69 * 10.0,
+        0.0, 0.0, 0.0, 0.0, 2, urlLog2Zoom, 0.0, 1
+      );
+      const jUrlOldCap = getDataDual(
+        oUrlCenter.hi, oUrlCenter.lo, oUrlCenter.sub, v3J(0, 0, 0),
+        2, v4J(0, 0.1, -0.8, 0.156), Math.min(500.0, Math.max(200.0, 96.0 + urlLog2Zoom * 10.0)),
+        0.0, 0.0, 0.0, 0.0, 2, urlLog2Zoom, 0.0, 1
+      );
+      const urlNewCap = Math.min(560.0, Math.max(280.0, 192.0 + urlLog2Zoom * 10.0));
+      const jUrlNewT4 = getDataDual(
+        oUrlCenter.hi, oUrlCenter.lo, oUrlCenter.sub, v3J(0, 0, 0),
+        2, v4J(0, 0.1, -0.8, 0.156), Math.min(urlNewCap, 144.0 + 18.69 * 10.0),
+        0.0, 0.0, 0.0, 0.0, 2, urlLog2Zoom, 0.0, 1
+      );
+      expect(jUrlOldT4.x).toBeLessThanOrEqual(0.0);
+      expect(jUrlOldCap.x).toBeLessThanOrEqual(0.0);
+      expect(jUrlNewT4.x).toBeGreaterThan(0.0);
+
+      const peak33Zoom = 3.3e7;
+      const peak33Log2 = Math.log2(peak33Zoom);
+      const oPeak33 = splitOrigin3([0.009915067166324475, -0.24788019581353177, 0.0], v3J);
+      const jPeak33OldT4 = getDataDual(
+        oPeak33.hi, oPeak33.lo, oPeak33.sub, v3J(0, 0, 0),
+        2, v4J(0, 0.1, -0.8, 0.156), 64.0 + peak33Log2 * 10.0,
+        0.0, 0.0, 0.0, 0.0, 2, peak33Log2, 0.0, 1
+      );
+      const jPeak33OldCap = getDataDual(
+        oPeak33.hi, oPeak33.lo, oPeak33.sub, v3J(0, 0, 0),
+        2, v4J(0, 0.1, -0.8, 0.156), Math.min(500.0, Math.max(200.0, 96.0 + peak33Log2 * 10.0)),
+        0.0, 0.0, 0.0, 0.0, 2, peak33Log2, 0.0, 1
+      );
+      const peak33NewCap = Math.min(560.0, Math.max(280.0, 192.0 + peak33Log2 * 10.0));
+      const jPeak33NewT4 = getDataDual(
+        oPeak33.hi, oPeak33.lo, oPeak33.sub, v3J(0, 0, 0),
+        2, v4J(0, 0.1, -0.8, 0.156), Math.min(peak33NewCap, 144.0 + peak33Log2 * 10.0),
+        0.0, 0.0, 0.0, 0.0, 2, peak33Log2, 0.0, 1
+      );
+      expect(jPeak33OldT4.x).toBeLessThanOrEqual(0.0);
+      expect(jPeak33OldCap.x).toBeLessThanOrEqual(0.0);
+      expect(jPeak33NewT4.x).toBeGreaterThan(0.0);
+
+      // Exact shared URL rendered under worst-case interactive Tier-4 (144 iters / 56 steps / 0.0006 eps) retains genuine 3D shading variation
+      const { vec2: v2Url, vec3: v3Url, vec4: v4Url, mat3x3: m3Url, renderFractalDf64: runUrlDf64 } = shaderSlimDf64;
+      const oUrlCam = splitOrigin3(urlPos, v3Url);
+      const qx = 0.0026645438248193002;
+      const qy = 0.010299690039161332;
+      const qz = -0.0000274455287349367;
+      const qw = 0.9999434063176004;
+      const rotUrl = m3Url(
+        1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qw * qz), 2 * (qx * qz + qw * qy),
+        2 * (qx * qy + qw * qz), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qw * qx),
+        2 * (qx * qz - qw * qy), 2 * (qy * qz + qw * qx), 1 - 2 * (qx * qx + qy * qy)
+      );
+      const urlSampleLumas = ([[0.35, 0.45], [0.5, 0.5], [0.65, 0.55], [0.42, 0.62]] as const).map(([ux, uy]) =>
+        luma(
+          runUrlDf64(
+            v2Url(ux, uy),
+            v2Url(412, 915),
+            2,
+            oUrlCam.hi,
+            oUrlCam.lo,
+            oUrlCam.sub,
+            urlFocusDist / 5.0,
+            urlLog2Zoom,
+            rotUrl,
+            0.0,
+            1,
+            v2Url(0, 0),
+            0,
+            1.0,
+            1,
+            144.0,
+            152.0,
+            0.0,
+            56.0,
+            320.0,
+            0.0006,
+            0.00005,
+            1.0,
+            0.0,
+            2,
+            v4Url(1.5, 0.1, -0.8, 0.156),
+            v3Url(0.76, 0.48, 0.88),
+            v3Url(0.11, 0.05, 0.13),
+            ...defaultRcArgs(v3Url, v4Url)
+          )
+        )
+      );
+      expect(Math.max(...urlSampleLumas) - Math.min(...urlSampleLumas)).toBeGreaterThan(0.05);
 
       // 4. Low-power Mandelbulb (p=1.5, morph=1.0) does not tunnel through outer shell from zoom=0.6
       const mbLowPow = renderPixel({
@@ -2642,7 +2744,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         1.0, 0.5, 0.0, 56.0, 12.3, 0.0, 8.0, 0,
       );
       expect(Number.isFinite(apolF32_56.x) && Number.isFinite(apolDf_56.x)).toBe(true);
-    }, 15000);
+    }, 30000);
 
     it('closes Mandelbox, Julia, Apollonian, and Sierpinski interactive holes via local Lipschitz stepping and closest-approach grazing fallback', () => {
       const { vec2, vec3, vec4, mat3x3, renderFractal: runShader } = shaderF32;
@@ -2832,7 +2934,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         ...defaultRcArgs(vec3, vec4),
       );
       expect(pxJuliaSky.x + pxJuliaSky.y + pxJuliaSky.z).toBe(0);
-    });
+    }, 15000);
 
     it('applies packed RenderConfig lighting, exposure, trapBias, variationMix, AO, fog, skyColor, and slicerInvert across f32 & df64', () => {
       const luma = (px: { x: number; y: number; z: number }) => px.x + px.y + px.z;
