@@ -18,7 +18,8 @@ export const MANDELBULB_SHADER: FractalShaderModule = {
   usesTripleFloatOrigin: def.capabilities.usesTripleFloatOrigin,
   itersPerOctaveWgsl: `return max(0.45, 1.5 / max(1.0, log2(max(2.0, param1))));`,
   df64IterCapWgsl: `let mbScale = 3.0 / max(0.85, log2(max(1.5, uniformParameters.y)));
-        maxIterCap = mix(clamp(24.0 * mbScale, 24.0, 56.0), clamp(42.0 * mbScale, 42.0, 96.0), effectiveSettle);`,
+        let mbSettledCap = clamp(42.0 * mbScale, 42.0, 96.0);
+        maxIterCap = mix(clamp(12.0 + uniformLog2Zoom * (0.55 * mbScale), 24.0, mbSettledCap), mbSettledCap, effectiveSettle);`,
   minLipWgsl: `0.45`,
   f32DispatchCallWgsl: `getMandelbulbF32(pt, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kEscape)`,
   df64DispatchCallWgsl: `getMandelbulbDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroMask)`,

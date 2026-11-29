@@ -18,7 +18,8 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
   usesTripleFloatOrigin: def.capabilities.usesTripleFloatOrigin,
   itersPerOctaveWgsl: `return 1.0 / max(0.3, log2(max(1.25, param1)));`,
   df64IterCapWgsl: `let sIterScale = 1.0 / max(0.32, log2(max(1.25, uniformParameters.y)));
-        maxIterCap = mix(clamp(28.0 * sIterScale, 28.0, 72.0), clamp(64.0 * sIterScale, 64.0, 160.0), effectiveSettle);`,
+        let sSettledCap = clamp(64.0 * sIterScale, 64.0, 160.0);
+        maxIterCap = mix(clamp(16.0 + uniformLog2Zoom * sIterScale, 28.0, sSettledCap), sSettledCap, effectiveSettle);`,
   f32DispatchCallWgsl: `getSierpinskiF32(pt, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeSierp)`,
   df64DispatchCallWgsl: `getSierpinskiDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeSierpDf, zeroMask)`,
   f32KernelWgsl: `

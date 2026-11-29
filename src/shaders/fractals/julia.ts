@@ -17,7 +17,7 @@ export const JULIA_SHADER: FractalShaderModule = {
   def,
   usesTripleFloatOrigin: def.capabilities.usesTripleFloatOrigin,
   itersPerOctaveWgsl: `return 10.0;`,
-  df64IterCapWgsl: `maxIterCap = mix(200.0, 560.0, effectiveSettle);`,
+  df64IterCapWgsl: `maxIterCap = mix(clamp(96.0 + uniformLog2Zoom * 10.0, 200.0, 500.0), 560.0, effectiveSettle);`,
   minLipWgsl: `0.38`,
   f32DispatchCallWgsl: `getJuliaF32(pt, vec3<f32>(params.z, params.w, params.y), iterFloat, log2Zoom, coneWorld, kEscape)`,
   df64DispatchCallWgsl: `getJuliaDf64(ptDf, vec3<f32>(params.z, params.w, params.y), iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroMask)`,

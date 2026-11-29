@@ -1113,9 +1113,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       expect(SIERPINSKI_SHADER.df64IterCapWgsl).toContain('effectiveSettle');
       expect(wgslDf64Code).toContain('effectiveSettle');
       for (const mod of FRACTAL_SHADER_MODULES) {
-        if (!mod.usesTripleFloatOrigin) {
-          expect(mod.df64IterCapWgsl).toContain('effectiveSettle');
-        }
+        expect(mod.df64IterCapWgsl).toContain('effectiveSettle');
+        expect(mod.df64IterCapWgsl).toContain('uniformLog2Zoom');
       }
 
       const { vec3, df3, getSierpinskiF32, getSierpinskiDf64 } = shaderF32;
@@ -1662,6 +1661,21 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       });
       expect(luma(sierpInt3k)).toBeGreaterThan(0.05);
 
+      const sierpInt1e9 = renderPixel({
+        uv: [0.5, 0.5],
+        type: 3,
+        zoom: 1e9,
+        camPos: [1.0, 1.0, 1.0 - 5.0 / 1e9],
+        precisionMode: 1,
+        interacting: 1,
+        settleTime: 0,
+        params: [0, 1.75, 0, 1.0],
+        iters: [12, 20],
+        steps: [60, 400],
+        useF32: true,
+      });
+      expect(luma(sierpInt1e9)).toBeGreaterThan(0.05);
+
       const sierpSet1e12 = renderPixel({
         uv: [0.5, 0.5],
         type: 3,
@@ -1710,6 +1724,67 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         useF32: true,
       });
       expect(luma(mboxInt1e10)).toBeGreaterThan(0.05);
+
+      // 3b. Interactive df64 Julia at 1.6e8x resolves 262-iter spiral valleys on Z=0 slice without solid blobbing
+      const juliaValleyX = -0.18003887176513672;
+      const juliaValleyY = -0.3049606323242187;
+      const { vec3: v3J, vec4: v4J, getFractalData: getDataDual } = shaderF32;
+      const oVal = splitOrigin3([juliaValleyX, juliaValleyY, 0.0], v3J);
+      const jOld200 = getDataDual(
+        oVal.hi,
+        oVal.lo,
+        oVal.sub,
+        v3J(0, 0, 0),
+        2,
+        v4J(0, 0.1, -0.8, 0.156),
+        200.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        2,
+        Math.log2(1.6e8),
+        0.0,
+        1
+      );
+      const jNewInt368 = getDataDual(
+        oVal.hi,
+        oVal.lo,
+        oVal.sub,
+        v3J(0, 0, 0),
+        2,
+        v4J(0, 0.1, -0.8, 0.156),
+        Math.min(500.0, Math.max(200.0, 96.0 + Math.log2(1.6e8) * 10.0)),
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        2,
+        Math.log2(1.6e8),
+        0.0,
+        1
+      );
+      // Old 200-iter cap falsely marks this valley solid (<= 0); zoom-scaled 1.6e8x interactive cap escapes (> 0).
+      expect(jOld200.x).toBeLessThanOrEqual(0.0);
+      expect(jNewInt368.x).toBeGreaterThan(0.0);
+
+      const juliaValleyInt = renderPixel({
+        uv: [0.5, 0.5],
+        type: 2,
+        zoom: 1.6e8,
+        camPos: [juliaValleyX, juliaValleyY, -5.0 / 1.6e8],
+        precisionMode: 1,
+        interacting: 1,
+        settleTime: 0,
+        slicerEnabled: 1,
+        slicerAxis: 2,
+        slicerOffset: 0,
+        params: [0, 0.1, -0.8, 0.156],
+        iters: [104, 120],
+        steps: [96, 320],
+        useF32: true,
+      });
+      expect(luma(juliaValleyInt)).toBeGreaterThan(0.05);
 
       // 4. Low-power Mandelbulb (p=1.5, morph=1.0) does not tunnel through outer shell from zoom=0.6
       const mbLowPow = renderPixel({

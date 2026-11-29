@@ -17,7 +17,7 @@ export const MENGER_SHADER: FractalShaderModule = {
   def,
   usesTripleFloatOrigin: def.capabilities.usesTripleFloatOrigin,
   itersPerOctaveWgsl: `return 1.0 / max(0.5, log2(max(1.5, param1)));`,
-  df64IterCapWgsl: `maxIterCap = mix(26.0, 36.0, effectiveSettle);`,
+  df64IterCapWgsl: `maxIterCap = mix(clamp(10.0 + uniformLog2Zoom * 0.65, 24.0, 36.0), 36.0, effectiveSettle);`,
   f32DispatchCallWgsl: `getMengerSpongeF32(pt, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kCone)`,
   df64DispatchCallWgsl: `getMengerSpongeTf(originHi, originLo, originSub, deltaFrac, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroMask)`,
   f32KernelWgsl: `
