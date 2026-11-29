@@ -33,10 +33,11 @@ Switch between six distinct mathematical structures anytime from the bottom dock
 - **Deep Zoom to $10^{13}\times$**: Zoom smoothly toward whatever is under your pointer or double-click / double-tap any feature to dive straight up to it, with automatic scale pacing from full-sculpture overviews down to microscopic filaments.
 - **Inspect Mode & Wide-Angle Fly Mode**: Start in **Inspect** mode to orbit outer forms, surface formations, and interior rooms cleanly without accidentally clipping through walls. Switch to **Fly** mode anytime (`M` or the right-rail Fly button) for a wide-angle explorer lens, **360° Free-Look**, and continuous **Fwd / Back** thrusters to cruise through arches, tunnels, and hollow interiors on both touchscreens and desktops.
 - **Cross-Section Slicer, View Peel & Invert**: Cut cleanly along world **X**, **Y**, or **Z** planes to inspect internal symmetry, flip cut halves via **Invert**, or switch to **View Peel** to shave away front layers right along your line of sight at any magnification.
-- **Live Geometry, Studio Lighting & Atmosphere**: Open the **Sculpt** studio (`Form | Light | Atmosphere`) to reshape formulas and customize looks in real time:
-  - **Form**: 3 curated world-specific sculpting sliders + live **Primary** / **Accent** color wells with 1-click **Swap** and camera-preserving **Reset** (each world's geometric emblem updates dynamically with your colors).
-  - **Light**: **Key Intensity**, **Fill Intensity**, **Ambient**, **Specular**, **Spec Power**, **Rim Light**, and **Exposure**.
-  - **Atmosphere**: **Ambient Occlusion** toggle + **AO Strength**, **Distance Fog** toggle + **Fog Density** / **Fog Start**, and custom **Fog** & **Sky** color wells.
+- **Live Geometry, Color, Lighting & Atmosphere**: Open the **Sculpt** studio (`Form | Color | Light | Atmos`) to reshape formulas and customize looks in real time without scrolling:
+  - **Form**: 3 curated world-specific sculpting sliders + camera-preserving **Reset**.
+  - **Color**: Always-open inline color studio (**Prim | Swap | Acc | Fog | Sky**) with a 2D saturation/brightness plane, Hue slider, curated swatches, and `#RRGGBB` input (each world's geometric emblem updates dynamically with your colors).
+  - **Light**: Split into **Key** (**Key Intensity**, **Fill Intensity**, **Ambient**, **Exposure**) and **Fine** (**Specular**, **Spec Power**, **Rim Light**) sub-views.
+  - **Atmos**: **Ambient Occlusion** toggle + **AO Strength**, and **Distance Fog** toggle + **Fog Density** / **Fog Start**.
   Dragging any slider dissolves the surrounding panel chrome so the live fractal stays unobstructed.
 - **Undo / Redo, V2 Shareable Links & Native Wallpapers**: Step backward and forward through your exploration history, share exact deep-zoom discoveries with a compact V2 `#v=` link (preserving coordinates, sculpted shape, lighting/atmosphere settings, colors, and slice plane), or save supersampled **JPEG wallpapers** matched to your screen's native resolution.
 - **Works Offline (PWA)**: Install Fractal Diver to your home screen or desktop to launch and explore offline.

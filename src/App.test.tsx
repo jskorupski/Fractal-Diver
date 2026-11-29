@@ -99,6 +99,33 @@ describe('App Component', () => {
       fireEvent.keyDown(window, { key: 'Escape' });
     });
     expect(screen.queryByTestId('restore-ui-btn')).not.toBeInTheDocument();
+
+    // Opening Sculpt Color tab keeps arrow keys inside SV pad and Escape on hex input reverts without closing Sculpt
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('sculpt-toggle'));
+    });
+    fireEvent.click(screen.getByRole('tab', { name: 'Color' }));
+    const svPad = screen.getByRole('slider', { name: 'Primary Tone saturation and brightness' });
+    svPad.focus();
+    const posBefore = bridge.getState().view?.position.slice();
+    await act(async () => {
+      fireEvent.keyDown(svPad, { key: 'ArrowRight' });
+    });
+    expect(bridge.getState().view?.position).toEqual(posBefore);
+
+    const hexInput = screen.getByLabelText('Primary Tone hex color') as HTMLInputElement;
+    fireEvent.focus(hexInput);
+    fireEvent.change(hexInput, { target: { value: '#badhex' } });
+    await act(async () => {
+      fireEvent.keyDown(hexInput, { key: 'Escape' });
+    });
+    expect(screen.getByTestId('parameters-panel')).toBeInTheDocument();
+    expect(hexInput.value).not.toBe('#badhex');
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    expect(screen.queryByTestId('parameters-panel')).not.toBeInTheDocument();
   });
 
   it('changes the fractal when a new one is selected', async () => {

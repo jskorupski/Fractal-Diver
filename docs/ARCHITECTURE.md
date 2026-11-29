@@ -35,7 +35,7 @@ flowchart LR
 | `src/fractals/cpu/`, `src/camera/`, `src/math/` | Pure TypeScript `float64` distance evaluators, 3-limb precision splitting, ray probing, 4-regime auto-orbit, clearance cushioning, and Fly/Strafe navigation (`src/utils/cpuFractalDE.ts`). |
 | `src/interaction/` | Framework-free drag/pinch/wheel kinematics (`kinematics.ts`) and state machines (`gestureMachine.ts`). |
 | `src/engine/` | Decoupled WebGPU lifecycle (`fractalRenderSession.ts`, `pipelineManager.ts`, `accumScheduler.ts`, `cameraSmoother.ts`, `viewportSizer.ts`, `performanceController.ts`). |
-| `src/components/` & `src/hooks/` | Thin React composition (`App.tsx`) and Focused Copperplate Folio UI components (`UtilityBar`, `CameraRail`, `StudioDock`, `RefiningStatusChip`, `ParameterControls`, `SlicerControls`, `DebugPanel`, `HelpDialog`). |
+| `src/components/` & `src/hooks/` | Thin React composition (`App.tsx`) and Focused Copperplate Folio UI components (`UtilityBar`, `CameraRail`, `StudioDock`, `RefiningStatusChip`, `ParameterControls`, `FolioColorPicker`, `SlicerControls`, `DebugPanel`, `HelpDialog`). |
 | `src/utils/viewHistory.ts` | 24-entry deduplicated Undo/Redo waypoint history plus strict V2 (`#v=`) URL serialization and sanitization. |
 | `scripts/` | Headless Chromium Metal WebGPU automation (`ui-probe.ts`, `perf-probe.ts`) and SVG/ICO/OG card generator (`generate-icons.ts`). |
 
@@ -44,11 +44,12 @@ flowchart LR
 ## 3. Sculpting Studio, Cross-Section Slicer & Share Links
 
 - **Six Fractal Worlds (`src/fractals/catalog.ts`)**: Each world exposes three sculpted geometry sliders calibrated over coherent ranges alongside adaptive **Primary** and **Accent** colors (and an adaptive live SVG specimen emblem).
-- **Three-Tab Sculpt Panel (`src/components/ParameterControls.tsx`)**:
-  - **Form**: Per-world geometry sliders, Primary/Accent color pickers, one-click **Swap**, and camera-preserving **Reset**.
-  - **Light**: **Key Intensity**, **Fill Intensity**, **Ambient**, **Specular**, **Spec Power**, **Rim Light**, and **Exposure**.
-  - **Atmosphere**: **Ambient Occlusion** switch + **AO Strength**, **Distance Fog** switch + **Fog Density** / **Fog Start**, and custom **Fog** & **Sky** color pickers.
-  - Dragging any slider fades surrounding panel chrome smoothly to `opacity: 0` so the fractal stays completely clear.
+- **Four-Tab Sculpt Panel (`src/components/ParameterControls.tsx`)**:
+  - **Form**: Per-world geometry sliders (`param1`–`param3`) and camera-preserving **Reset**.
+  - **Color**: Always-open inline color studio (`FolioColorPicker.tsx` w/ 2D S×V plane, Hue slider, curated swatches & `#RRGGBB` input) switched via the compact **Prim | ⇄ | Acc | Fog | Sky** target strip, plus one-click **Swap** between Primary and Accent.
+  - **Light**: **Key | Fine** sub-toggle dividing **Key** (**Key Intensity**, **Fill Intensity**, **Ambient**, **Exposure**) from **Fine** (**Specular**, **Spec Power**, **Rim Light**) so every tab stays scroll-free.
+  - **Atmos**: **Ambient Occlusion** switch + **AO Strength**, and **Distance Fog** switch + **Fog Density** / **Fog Start**.
+  - Adapts across screens: left-docked on desktop (`>= 1024px`) so the center fractal remains unobstructed, and sized compactly across phones, landscape phones, and tablets without vertical scrolling; dragging any slider or color control fades surrounding panel chrome smoothly to `opacity: 0`.
 - **Cross-Section Slicer & View Peel (`src/components/SlicerControls.tsx`)**: World `X`, `Y`, `Z` cut planes (`axis 0..2`) and camera-aligned **View Peel** (`axis 3`) plus **Invert** (`slicerInvert`), strictly under explicit user control.
 - **Safe V2 Shareable `#v=` Links (`src/utils/viewHistory.ts`)**: Encodes compact V2 diffs (`#v=...`) preserving 64-bit camera pose, parameters, colors, non-default `RenderConfig`, and slice state. On parse, every field is strictly type-checked, clamped against `RENDER_CONFIG_BOUNDS` and `#rrggbb` hex validation, guarded against prototype pollution (`__proto__`) or oversized strings (`MAX_VIEW_HASH_LENGTH = 2048`), and legacy/unrecognized hashes are ignored cleanly.
 
@@ -67,6 +68,6 @@ Because Fractal Diver derives UI controls, shader dispatching, and CPU physics f
 
 ## 5. Testing, Offline PWA & Verification
 
-- **Unit & Parity Tests (`npm test`)**: Vitest runs 41 suites covering catalog invariants, CPU `float64` physics, camera/interaction kinematics, React UI/persistence, SEO/PWA headers/bundle budgets, and an in-memory WGSL-to-JS CPU transpiler (`src/shaders/fractalEngine.test.ts`) that executes all four compacted production shaders up to $10^{12}\times$ magnification.
+- **Unit & Parity Tests (`npm test`)**: Vitest runs 43 suites covering catalog invariants, CPU `float64` physics, camera/interaction kinematics, React UI/persistence, SEO/PWA headers/bundle budgets, and an in-memory WGSL-to-JS CPU transpiler (`src/shaders/fractalEngine.test.ts`) that executes all four compacted production shaders up to $10^{12}\times$ magnification.
 - **Hardware WebGPU Probes (`npm run probe:ui`, `npm run probe:catalog`, `npm run probe:perf`)**: Launches headless Chrome with Metal WebGPU against a fresh production `dist/` build to audit layout geometry, blackouts, WebGPU console validation warnings, offline Service Worker V2 `#v=` restoration, 0-idle GPU/RAF locking, and live interactive FPS.
 - **Offline PWA (`public/sw.js`, `src/utils/pwa.ts`)**: Stamps a SHA-256 build cache key at build time (`vite.config.ts`), precaches app shell assets safely, bypasses local dev ports (`:3000`, `:3443`), and preserves camera state across idle-wake updates via `sessionStorage`.

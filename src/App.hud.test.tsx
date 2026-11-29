@@ -405,14 +405,21 @@ describe('App Studio HUD & Navigation', () => {
     errSpy.mockRestore();
   });
 
-  it('wires Light/Atmosphere tabs and Slicer invert switch into view RenderConfig and V2 URL hash', async () => {
+  it('wires Color/Light/Atmos tabs and Slicer invert switch into view RenderConfig and V2 URL hash', async () => {
     render(<App />);
     const bridge = window.__FRACTAL_DIVER_DEBUG__!;
 
     fireEvent.click(screen.getByTestId('sculpt-toggle'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Color' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sky Color' }));
+    fireEvent.change(screen.getByLabelText('Sky Color hex color'), { target: { value: '#112233' } });
+
     fireEvent.click(screen.getByRole('tab', { name: 'Light' }));
     fireEvent.change(screen.getByLabelText('Key Intensity'), { target: { value: '1.5' } });
-    fireEvent.click(screen.getByRole('tab', { name: 'Atmosphere' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fine' }));
+    fireEvent.change(screen.getByLabelText('Specular'), { target: { value: '0.8' } });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Atmos' }));
     fireEvent.click(screen.getByRole('switch', { name: /enable ambient occlusion/i }));
 
     fireEvent.click(screen.getByTestId('slicer-toggle'));
@@ -420,12 +427,16 @@ describe('App Studio HUD & Navigation', () => {
 
     const state = bridge.getState();
     expect(state.renderConfig?.lighting.keyIntensity).toBe(1.5);
+    expect(state.renderConfig?.lighting.specStrength).toBe(0.8);
+    expect(state.renderConfig?.atmosphere.skyColor).toBe('#112233');
     expect(state.renderConfig?.flags.aoEnabled).toBe(false);
     expect(state.renderConfig?.flags.slicerInvert).toBe(true);
 
     const mockedCanvas = FractalCanvas as unknown as ReturnType<typeof vi.fn>;
     const lastCanvasProps = mockedCanvas.mock.calls[mockedCanvas.mock.calls.length - 1][0];
     expect(lastCanvasProps.renderConfig?.lighting.keyIntensity).toBe(1.5);
+    expect(lastCanvasProps.renderConfig?.lighting.specStrength).toBe(0.8);
+    expect(lastCanvasProps.renderConfig?.atmosphere.skyColor).toBe('#112233');
     expect(lastCanvasProps.renderConfig?.flags.aoEnabled).toBe(false);
     expect(lastCanvasProps.renderConfig?.flags.slicerInvert).toBe(true);
 
@@ -436,6 +447,8 @@ describe('App Studio HUD & Navigation', () => {
     expect(hash).toContain('#v=');
     const decoded = decodeViewHash(hash);
     expect(decoded?.renderConfig?.lighting.keyIntensity).toBe(1.5);
+    expect(decoded?.renderConfig?.lighting.specStrength).toBe(0.8);
+    expect(decoded?.renderConfig?.atmosphere.skyColor).toBe('#112233');
     expect(decoded?.renderConfig?.flags.aoEnabled).toBe(false);
     expect(decoded?.renderConfig?.flags.slicerInvert).toBe(true);
   });

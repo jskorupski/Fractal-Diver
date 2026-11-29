@@ -73,10 +73,13 @@ export function useGlobalShortcuts({
         if (e.key === 'Tab') e.preventDefault();
         return;
       }
+      if (e.defaultPrevented) return;
       const target = e.target as Element | null;
       if (
         target &&
-        (target.matches?.('input,textarea,select,[role="combobox"],[contenteditable="true"]') ||
+        (target.matches?.(
+          'input,textarea,select,[role="combobox"],[role="slider"],[contenteditable="true"]',
+        ) ||
           target.closest?.('[contenteditable="true"]'))
       ) {
         return;

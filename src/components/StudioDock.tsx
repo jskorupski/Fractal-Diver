@@ -74,7 +74,7 @@ interface StudioDockProps {
 
 /**
  * Bottom studio dock bar, toast/gesture notices, and hosted popover panels
- * (World Gallery, Cross-Section Slicer, Sculpt Form/Light/Atmosphere).
+ * (World Gallery, Cross-Section Slicer, Sculpt Form/Color/Light/Atmos).
  */
 export const StudioDock: React.FC<StudioDockProps> = ({
   dockOverlayRef,
@@ -200,7 +200,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
     )}
 
     {paramsEnabled && (
-      <div className="w-full sm:w-auto sm:self-end">
+      <div className="w-full sm:w-auto sm:self-center">
         <ParameterPanel
           fractalType={fractalType}
           parameters={parameters}

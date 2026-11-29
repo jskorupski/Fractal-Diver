@@ -12,6 +12,7 @@ interface DockPanelShellProps {
   kicker: string;
   title: string;
   widthClass?: string;
+  panelClassName?: string;
   isOwnDrag?: boolean;
   isHiddenByOtherDrag?: boolean;
   fadeChrome?: boolean;
@@ -30,6 +31,7 @@ export const DockPanelShell: React.FC<DockPanelShellProps> = ({
   kicker,
   title,
   widthClass = 'sm:w-[368px]',
+  panelClassName,
   isOwnDrag = false,
   isHiddenByOtherDrag = false,
   fadeChrome = false,
@@ -44,7 +46,7 @@ export const DockPanelShell: React.FC<DockPanelShellProps> = ({
     <div
       data-testid={testId}
       {...STOP_HUD_PROPS}
-      className={`fd-dock-panel-host fd-panel-shell fd-panel-scroll ${widthClass} animate-in fade-in slide-in-from-bottom-4 ${
+      className={`fd-dock-panel-host fd-panel-shell fd-panel-scroll ${widthClass} ${panelClassName ?? ''} animate-in fade-in slide-in-from-bottom-4 ${
         isOwnDrag ? 'bg-transparent border-transparent fd-ghost-bg' : 'fd-surface-panel'
       } ${isHiddenByOtherDrag ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
     >

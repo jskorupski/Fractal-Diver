@@ -59,9 +59,10 @@ describe('ParameterControls', () => {
       }
     });
 
-    it('renders color pickers, supports palette swap, and supports camera-safe Reset Params', () => {
+    it('renders Color tab with always-open FolioColorPicker, well switching, swap, and camera-safe Reset', () => {
       const onUpdate = vi.fn();
       const onResetParams = vi.fn();
+      const onUpdateRenderConfig = vi.fn();
       const params = {
         param1: 12.0,
         param2: 0.5,
@@ -70,12 +71,13 @@ describe('ParameterControls', () => {
         accentColor: '#000000',
       };
 
-      const { container } = render(
+      render(
         <ParameterPanel
           fractalType={0}
           parameters={params}
           enabled={true}
           onUpdate={onUpdate}
+          onUpdateRenderConfig={onUpdateRenderConfig}
           onResetParams={onResetParams}
           isDragging={false}
           draggingParam={null}
@@ -84,17 +86,57 @@ describe('ParameterControls', () => {
         />,
       );
 
-      const colorInputs = container.querySelectorAll('input[type="color"]');
-      expect(colorInputs.length).toBe(2);
+      const panel = screen.getByTestId('parameters-panel');
+      expect(panel).toHaveClass('fd-sculpt-panel');
+      expect(panel).not.toHaveAttribute('data-picker-open');
 
-      fireEvent.change(colorInputs[0]!, { target: { value: '#ff0000' } });
+      // Form tab shows only the 3 fractal sliders
+      expect(screen.queryByRole('button', { name: 'Primary Tone' })).not.toBeInTheDocument();
+
+      // Switch to Color tab: all 4 wells and Primary Tone picker are immediately visible
+      fireEvent.click(screen.getByRole('tab', { name: 'Color' }));
+      expect(screen.getByRole('tab', { name: 'Color' })).toHaveAttribute('aria-selected', 'true');
+
+      const primaryBtn = screen.getByRole('button', { name: 'Primary Tone' });
+      const accentBtn = screen.getByRole('button', { name: 'Accent Tone' });
+      const fogBtn = screen.getByRole('button', { name: 'Fog Color' });
+      const skyBtn = screen.getByRole('button', { name: 'Sky Color' });
+      expect(primaryBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(accentBtn).toHaveAttribute('aria-pressed', 'false');
+      expect(fogBtn).toHaveAttribute('aria-pressed', 'false');
+      expect(skyBtn).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.getByTestId('color-picker-color-baseColor')).toBeInTheDocument();
+
+      const hexInput = screen.getByLabelText('Primary Tone hex color') as HTMLInputElement;
+      fireEvent.change(hexInput, { target: { value: '#ff0000' } });
       expect(onUpdate).toHaveBeenCalledWith({ baseColor: '#ff0000' });
+
+      // Clicking Accent switches the always-open picker to Accent Tone
+      fireEvent.click(accentBtn);
+      expect(primaryBtn).toHaveAttribute('aria-pressed', 'false');
+      expect(accentBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.queryByTestId('color-picker-color-baseColor')).not.toBeInTheDocument();
+      expect(screen.getByTestId('color-picker-color-accentColor')).toBeInTheDocument();
+
+      // Clicking Sky Color & Fog Color switches to RenderConfig atmosphere pickers
+      fireEvent.click(skyBtn);
+      expect(skyBtn).toHaveAttribute('aria-pressed', 'true');
+      const skyHexInput = screen.getByLabelText('Sky Color hex color') as HTMLInputElement;
+      fireEvent.change(skyHexInput, { target: { value: '#112233' } });
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ atmosphere: { skyColor: '#112233' } });
+
+      fireEvent.click(fogBtn);
+      expect(fogBtn).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByRole('button', { name: 'Midnight' }));
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ atmosphere: { fogColor: '#0b1020' } });
 
       fireEvent.click(screen.getByRole('button', { name: /swap primary and accent/i }));
       expect(onUpdate).toHaveBeenCalledWith({ baseColor: '#000000', accentColor: '#ffffff' });
 
+      // Camera-safe Reset keeps the always-open color picker mounted
       fireEvent.click(screen.getByRole('button', { name: /reset fractal parameters/i }));
       expect(onResetParams).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('color-picker-color-fogColor')).toBeInTheDocument();
     });
 
     it('renders Julia Set 3D slice parameters and updates param1/2/3', () => {
@@ -198,8 +240,8 @@ describe('ParameterControls', () => {
       expect(screen.getByLabelText('Min Radius').parentElement?.parentElement?.className).toContain('opacity-100');
     });
 
-    it('sanitizes invalid non-hex color values to safe fallback #rrggbb values', () => {
-      const { container } = render(
+    it('sanitizes invalid non-hex color values and preserves active picker during color ghost-drag', () => {
+      const { rerender } = render(
         <ParameterPanel
           fractalType={0}
           parameters={{
@@ -218,12 +260,37 @@ describe('ParameterControls', () => {
         />,
       );
 
-      const colorInputs = container.querySelectorAll('input[type="color"]');
-      expect((colorInputs[0] as HTMLInputElement).value).toBe('#6699ff');
-      expect((colorInputs[1] as HTMLInputElement).value).toBe('#3366cc');
+      fireEvent.click(screen.getByRole('tab', { name: 'Color' }));
+      const primaryBtn = screen.getByRole('button', { name: 'Primary Tone' });
+      const accentBtn = screen.getByRole('button', { name: 'Accent Tone' });
+      expect(primaryBtn).toHaveAttribute('title', 'Primary Tone (#6699FF)');
+      expect(accentBtn).toHaveAttribute('title', 'Accent Tone (#3366CC)');
+
+      rerender(
+        <ParameterPanel
+          fractalType={0}
+          parameters={{
+            param1: 8.0,
+            param2: 0,
+            param3: 0,
+            baseColor: '#6699ff',
+            accentColor: '#3366cc',
+          }}
+          enabled={true}
+          onUpdate={vi.fn()}
+          isDragging={true}
+          draggingParam="color-baseColor"
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByTestId('parameters-panel')).toHaveClass('bg-transparent');
+      expect(screen.getByRole('group', { name: 'Color targets' })).toHaveClass('opacity-0');
+      expect(screen.getByTestId('color-picker-color-baseColor')).toHaveClass('opacity-100');
     });
 
-    it('switches between Form, Light, and Atmosphere tabs and updates RenderConfig cleanly', () => {
+    it('switches between Form, Color, Light (Key/Fine), and Atmos tabs cleanly and updates RenderConfig', () => {
       const onUpdateRenderConfig = vi.fn();
       render(
         <ParameterPanel
@@ -242,20 +309,38 @@ describe('ParameterControls', () => {
       expect(screen.getByRole('tab', { name: 'Form' })).toHaveAttribute('aria-selected', 'true');
       expect(screen.getByLabelText('Power')).toBeInTheDocument();
 
+      fireEvent.click(screen.getByRole('tab', { name: 'Color' }));
+      expect(screen.getByRole('tab', { name: 'Color' })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByTestId('color-picker-color-baseColor')).toBeInTheDocument();
+
       fireEvent.click(screen.getByRole('tab', { name: 'Light' }));
       expect(screen.getByRole('tab', { name: 'Light' })).toHaveAttribute('aria-selected', 'true');
+      const keySubBtn = screen.getByRole('button', { name: 'Key' });
+      const fineSubBtn = screen.getByRole('button', { name: 'Fine' });
+      expect(keySubBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(fineSubBtn).toHaveAttribute('aria-pressed', 'false');
+
       fireEvent.change(screen.getByLabelText('Key Intensity'), { target: { value: '1.25' } });
       expect(onUpdateRenderConfig).toHaveBeenCalledWith({ lighting: { keyIntensity: 1.25 } });
       fireEvent.change(screen.getByLabelText('Exposure'), { target: { value: '1.8' } });
       expect(onUpdateRenderConfig).toHaveBeenCalledWith({ material: { exposure: 1.8 } });
 
-      fireEvent.click(screen.getByRole('tab', { name: 'Atmosphere' }));
+      fireEvent.click(fineSubBtn);
+      expect(fineSubBtn).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.change(screen.getByLabelText('Specular'), { target: { value: '0.75' } });
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ lighting: { specStrength: 0.75 } });
+      fireEvent.change(screen.getByLabelText('Spec Power'), { target: { value: '64' } });
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ lighting: { specPower: 64 } });
+      fireEvent.change(screen.getByLabelText('Rim Light'), { target: { value: '0.4' } });
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ lighting: { rimStrength: 0.4 } });
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Atmos' }));
+      expect(screen.getByRole('tab', { name: 'Atmos' })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.queryByRole('button', { name: 'Sky Color' })).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('switch', { name: /enable ambient occlusion/i }));
       expect(onUpdateRenderConfig).toHaveBeenCalledWith({ flags: { aoEnabled: false } });
       fireEvent.change(screen.getByLabelText('Fog Density'), { target: { value: '0.5' } });
       expect(onUpdateRenderConfig).toHaveBeenCalledWith({ atmosphere: { fogDensity: 0.5 } });
-      fireEvent.change(screen.getByLabelText('Sky Color'), { target: { value: '#112233' } });
-      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ atmosphere: { skyColor: '#112233' } });
     });
   });
 });
