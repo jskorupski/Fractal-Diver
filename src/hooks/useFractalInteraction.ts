@@ -31,8 +31,11 @@ import {
 } from '../interaction/gestureMachine';
 import {
   type InteractionDeDeps,
+  type StickyOrbitRecord,
   type ViewportBounds,
+  canReuseStickyOrbitSession,
   createStaticLookSession,
+  createStickyOrbitRecord,
   projectScreenToRay,
   resolveDiveWithInterior,
   stepContextAwareOrbit,
@@ -135,6 +138,7 @@ export function useFractalInteraction({
   const cleanupTouchGuardsRef = useRef<(() => void) | null>(null);
   const panDepthRef = useRef<number | null>(null);
   const orbitSessionRef = useRef<OrbitSessionResult | null>(null);
+  const stickyOrbitRef = useRef<StickyOrbitRecord | null>(null);
   const isInsidePropRef = useRef<boolean | undefined>(isInside);
   isInsidePropRef.current = isInside;
   const wasInsideRef = useRef<boolean | null>(typeof isInside === 'boolean' ? isInside : null);
@@ -164,6 +168,7 @@ export function useFractalInteraction({
     if (isExternal || prevProp === currentViewRef.current) currentViewRef.current = currentView;
     if (isExternal) {
       orbitSessionRef.current = null;
+      stickyOrbitRef.current = null;
       panDepthRef.current = null;
     }
   }
@@ -274,6 +279,17 @@ export function useFractalInteraction({
         viewObj?.slicer ?? def.defaults.slicer,
         focal,
       );
+      if (session.isInside) {
+        stickyOrbitRef.current = null;
+      } else if (stickyOrbitRef.current) {
+        stickyOrbitRef.current = {
+          ...stickyOrbitRef.current,
+          session: {
+            ...stickyOrbitRef.current.session,
+            eyeClearance: session.eyeClearance,
+          },
+        };
+      }
       emitInteriorState(session.isInside);
     },
     [emitInteriorState, fractalType, getFocalAndViewport],
@@ -285,19 +301,30 @@ export function useFractalInteraction({
       if (preSession || !currentViewRef.current) return preSession;
       const cur = currentViewRef.current;
       const cam = readCameraState(cur);
+      if (navModeRef.current === 'fly' || isAltOrbit) {
+        stickyOrbitRef.current = null;
+      }
       if (navModeRef.current === 'fly' || (isAltOrbit && wasInsideRef.current === true)) {
         preSession = createStaticLookSession(cam, Boolean(wasInsideRef.current));
         orbitSessionRef.current = preSession;
         return preSession;
       }
       const def = getFractalDefinition(isValidFractalId(fractalType) ? fractalType : 0);
+      const params = cur?.parameters ?? def.defaults.parameters;
+      const rawSlicer = cur?.slicer ?? def.defaults.slicer;
+      if (!isAltOrbit && canReuseStickyOrbitSession(stickyOrbitRef.current, cam, params, rawSlicer)) {
+        preSession = stickyOrbitRef.current.session;
+        orbitSessionRef.current = preSession;
+        emitInteriorState(false);
+        return preSession;
+      }
       const { focal } = getFocalAndViewport(fallbackTarget);
       preSession = DE_DEPS.resolveOrbitSession!(
         fractalType,
         cam,
-        cur?.parameters ?? def.defaults.parameters,
+        params,
         adaptiveIterationsRef.current ?? def.perfProfile.quality.defaultSettledIterations,
-        cur?.slicer ?? def.defaults.slicer,
+        rawSlicer,
         focal,
       );
       orbitSessionRef.current = preSession;
@@ -316,6 +343,7 @@ export function useFractalInteraction({
         onReticleCueRef.current?.(clientX, clientY, kind);
         emitInteriorState(nextInside);
         orbitSessionRef.current = null;
+        stickyOrbitRef.current = null;
         panDepthRef.current = null;
         const now = performance.now();
         machineRef.current!.lastActualMoveTime = now;
@@ -435,20 +463,36 @@ export function useFractalInteraction({
           case 'orbit': {
             const preSession = resolveDragOrbitSession(eff.forceStationaryLook, targetEl);
             const { viewport, focal } = getFocalAndViewport(targetEl);
+            const isStationary = eff.forceStationaryLook || navModeRef.current === 'fly';
+            if (isStationary) {
+              stickyOrbitRef.current = null;
+            }
             applyFractalViewUpdate((current) => {
               const res = stepContextAwareOrbit({
                 current, fractalType, dx: eff.dx, dy: eff.dy, inputKind: eff.inputKind,
                 viewport, focalLength: focal, preResolvedSession: preSession,
-                orbitSession: orbitSessionRef.current, navMode: navModeRef.current,
+                orbitSession: orbitSessionRef.current,
+                stickyOrbit: isStationary ? null : stickyOrbitRef.current,
+                navMode: navModeRef.current,
                 wasInside: wasInsideRef.current, forceStationaryLook: eff.forceStationaryLook,
                 sessionUpSign: sessionUpSignRef.current, adaptiveIterations: adaptiveIterationsRef.current, deps: DE_DEPS,
               });
               orbitSessionRef.current = res.session;
+              stickyOrbitRef.current =
+                isStationary || !res.session
+                  ? null
+                  : createStickyOrbitRecord(
+                      res.session,
+                      readCameraState(res.view),
+                      res.view?.parameters,
+                      res.view?.slicer,
+                    );
               return res.view;
             });
             break;
           }
           case 'pan': {
+            stickyOrbitRef.current = null;
             const { viewport, focal } = getFocalAndViewport(targetEl);
             applyFractalViewUpdate((current) => {
               const res = stepDepthLockedPan({
@@ -464,6 +508,7 @@ export function useFractalInteraction({
           }
           case 'pinchZoom':
           case 'wheelZoom': {
+            stickyOrbitRef.current = null;
             const { viewport, focal } = getFocalAndViewport(targetEl);
             const px = eff.type === 'pinchZoom' ? eff.pointerX : eff.clientX;
             const py = eff.type === 'pinchZoom' ? eff.pointerY : eff.clientY;
@@ -481,6 +526,7 @@ export function useFractalInteraction({
             if (currentViewRef.current) refreshInteriorFromView(currentViewRef.current);
             break;
           case 'surfaceOneLevel':
+            stickyOrbitRef.current = null;
             onSurfaceOneLevelRef.current?.(eff.clientX, eff.clientY);
             break;
           case 'dive':
@@ -500,6 +546,7 @@ export function useFractalInteraction({
 
   useEffect(() => {
     wasInsideRef.current = typeof isInsidePropRef.current === 'boolean' ? isInsidePropRef.current : null;
+    stickyOrbitRef.current = null;
     const effs: GestureEffect[] = [];
     resetGestureOnContextChange(machineRef.current!, effs);
     runEffectsRef.current(effs);

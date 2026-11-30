@@ -2404,4 +2404,418 @@ describe('useFractalInteraction', () => {
       hook.result.current.handleMouseUp();
     });
   });
+
+  it('keeps surface orbit anchor sticky across consecutive drags and clears on pan, wheel, dive, or external changes', () => {
+    const orbitSpy = vi.spyOn(cpuFractalDE, 'resolveOrbitSession');
+    const apolCfg = FRACTAL_CONFIGS['5'];
+    let curView: any = {
+      ...cameraToLegacy({
+        position: [0.2, 0.2, -3.5],
+        rotation: new THREE.Quaternion(),
+        focusDist: 5.0 / 1.5,
+      }),
+      position: [0.2, 0.2, -3.5] as [number, number, number],
+      focusDist: 5.0 / 1.5,
+      parameters: { qualityOffset: 0, ...apolCfg.parameters },
+      slicer: { ...apolCfg.slicer },
+    };
+    const rectEl = {
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        width: 1280,
+        height: 720,
+        right: 1280,
+        bottom: 720,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    } as unknown as HTMLElement;
+
+    const hook = renderHook(
+      ({ interacting, view }) =>
+        useFractalInteraction({
+          fractalType: 5,
+          isInteracting: interacting,
+          setIsInteracting: vi.fn(),
+          setInteractionType: vi.fn(),
+          updateCurrentView: vi.fn(),
+          setFractalViews: (up: any) => {
+            const next = typeof up === 'function' ? up({ 5: curView }) : up;
+            curView = next[5];
+          },
+          settleTimeRef: { current: 1.0 },
+          setIsSettledQualityLocked: vi.fn(),
+          containerRef: { current: rectEl },
+          currentView: view,
+        }),
+      { initialProps: { interacting: false, view: curView } },
+    );
+
+    const startPos = [...curView.position];
+    const startRot = curView.rotation.clone();
+
+    // Drag 1: horizontal orbit right (+90px) -> lifts mouse -> resolves surface session once on start
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    hook.rerender({ interacting: true, view: curView });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleMouseMove({ buttons: 1, clientX: 730, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    hook.rerender({ interacting: true, view: curView });
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+    hook.rerender({ interacting: false, view: curView });
+
+    // Drag 2: reverse orbit left (-90px) from the new view must reuse sticky anchor (0 resolveOrbitSession calls before mouseUp)
+    // and return cleanly to the initial camera pose!
+    orbitSpy.mockClear();
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 730, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    hook.rerender({ interacting: true, view: curView });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleMouseMove({ buttons: 1, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    expect(orbitSpy).not.toHaveBeenCalled();
+    hook.rerender({ interacting: true, view: curView });
+    for (let k = 0; k < 3; k++) {
+      expect(Math.abs(curView.position[k] - startPos[k])).toBeLessThan(1e-10);
+    }
+    expect(curView.rotation.angleTo(startRot)).toBeLessThan(1e-10);
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+    hook.rerender({ interacting: false, view: curView });
+
+    // Pan clears sticky anchor -> next orbit re-probes
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 2, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleMouseMove({ buttons: 2, clientX: 680, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+    hook.rerender({ interacting: false, view: curView });
+    orbitSpy.mockClear();
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleMouseMove({ buttons: 1, clientX: 670, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    expect(orbitSpy).toHaveBeenCalledTimes(1);
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+    hook.rerender({ interacting: false, view: curView });
+
+    // Wheel zoom clears sticky anchor -> next orbit re-probes
+    currentTime += 50;
+    act(() => {
+      hook.result.current.handleWheel({
+        deltaY: -120,
+        clientX: 640,
+        clientY: 360,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent);
+    });
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    hook.rerender({ interacting: false, view: curView });
+    orbitSpy.mockClear();
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleMouseMove({ buttons: 1, clientX: 670, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    expect(orbitSpy).toHaveBeenCalledTimes(1);
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+    hook.rerender({ interacting: false, view: curView });
+
+    // Dive clears sticky anchor -> next orbit re-probes (browser fires mousedown/mouseup before dblclick)
+    currentTime += 50;
+    const dBeforeDive = curView.focusDist;
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+      hook.result.current.handleMouseUp();
+      hook.result.current.handleDoubleClick({
+        button: 0,
+        clientX: 640,
+        clientY: 360,
+      } as unknown as ReactMouseEvent);
+    });
+    expect(curView.focusDist).toBeLessThan(dBeforeDive);
+    hook.rerender({ interacting: false, view: curView });
+    orbitSpy.mockClear();
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleMouseMove({ buttons: 1, clientX: 670, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    expect(orbitSpy).toHaveBeenCalledTimes(1);
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+
+    // External view update clears sticky anchor -> next orbit re-probes
+    const extView = {
+      ...curView,
+      position: [0.35, 0.25, -3.5] as [number, number, number],
+    };
+    curView = extView;
+    hook.rerender({ interacting: false, view: extView });
+    orbitSpy.mockClear();
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleMouseMove({ buttons: 1, clientX: 670, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    expect(orbitSpy).toHaveBeenCalledTimes(1);
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+
+    // Combined Option 1 + 3: grazing a wall mid-drag (Apollonian slice plane), releasing, and reversing
+    // preserves the sticky anchor across lift and recovers cleanly back to the start position
+    const sliceStartPos: [number, number, number] = [0.2, 0.2, -0.055];
+    const sliceView = {
+      ...cameraToLegacy({
+        position: sliceStartPos,
+        rotation: new THREE.Quaternion(),
+        focusDist: 1.0,
+      }),
+      position: sliceStartPos,
+      focusDist: 1.0,
+      parameters: { qualityOffset: 0, ...apolCfg.parameters },
+      slicer: { ...apolCfg.slicer },
+    };
+    curView = sliceView;
+    hook.rerender({ interacting: false, view: curView });
+
+    // Drag 1: push pitch down (+dy) so the eye grazes the Z=0 slice cushion -> release
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 200 } as unknown as ReactMouseEvent);
+    });
+    hook.rerender({ interacting: true, view: curView });
+    for (let i = 1; i <= 8; i++) {
+      currentTime += 25;
+      act(() => {
+        hook.result.current.handleMouseMove({ buttons: 1, clientX: 640, clientY: 200 + i * 55 } as unknown as ReactMouseEvent);
+      });
+      hook.rerender({ interacting: true, view: curView });
+    }
+    expect(curView.orbitWallSlideId).toBeGreaterThan(0);
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+    hook.rerender({ interacting: false, view: curView });
+
+    // Drag 2 (reverse -440px): reuses sticky anchor + idealPosition (0 resolveOrbitSession calls) & recovers back near sliceStartPos
+    orbitSpy.mockClear();
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 640 } as unknown as ReactMouseEvent);
+    });
+    hook.rerender({ interacting: true, view: curView });
+    for (let i = 1; i <= 8; i++) {
+      currentTime += 25;
+      act(() => {
+        hook.result.current.handleMouseMove({ buttons: 1, clientX: 640, clientY: 640 - i * 55 } as unknown as ReactMouseEvent);
+      });
+      hook.rerender({ interacting: true, view: curView });
+    }
+    expect(orbitSpy).not.toHaveBeenCalled();
+    expect(
+      Math.hypot(
+        curView.position[0] - sliceStartPos[0],
+        curView.position[1] - sliceStartPos[1],
+        curView.position[2] - sliceStartPos[2],
+      ),
+    ).toBeLessThan(0.01);
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+    hook.rerender({ interacting: false, view: curView });
+
+    // Multi-swipe 1-finger touch orbits reuse sticky anchor across touch lifts & return cleanly
+    curView = {
+      ...cameraToLegacy({
+        position: [0.2, 0.2, -3.5],
+        rotation: new THREE.Quaternion(),
+        focusDist: 5.0 / 1.5,
+      }),
+      position: [0.2, 0.2, -3.5] as [number, number, number],
+      focusDist: 5.0 / 1.5,
+      parameters: { qualityOffset: 0, ...apolCfg.parameters },
+      slicer: { ...apolCfg.slicer },
+    };
+    hook.rerender({ interacting: false, view: curView });
+    const touchStartPos = [...curView.position];
+    const touchStartRot = curView.rotation.clone();
+
+    currentTime += 600;
+    act(() => {
+      hook.result.current.handleTouchStart({ touches: [{ clientX: 640, clientY: 360 }] } as unknown as ReactTouchEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleTouchMove({ touches: [{ clientX: 720, clientY: 360 }] } as unknown as ReactTouchEvent);
+    });
+    hook.rerender({ interacting: true, view: curView });
+    act(() => {
+      hook.result.current.handleTouchEnd({ touches: [] } as unknown as ReactTouchEvent);
+    });
+    hook.rerender({ interacting: false, view: curView });
+
+    orbitSpy.mockClear();
+    currentTime += 600;
+    act(() => {
+      hook.result.current.handleTouchStart({ touches: [{ clientX: 720, clientY: 360 }] } as unknown as ReactTouchEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleTouchMove({ touches: [{ clientX: 640, clientY: 360 }] } as unknown as ReactTouchEvent);
+    });
+    expect(orbitSpy).not.toHaveBeenCalled();
+    hook.rerender({ interacting: true, view: curView });
+    for (let k = 0; k < 3; k++) {
+      expect(Math.abs(curView.position[k] - touchStartPos[k])).toBeLessThan(1e-10);
+    }
+    expect(curView.rotation.angleTo(touchStartRot)).toBeLessThan(1e-10);
+    act(() => {
+      hook.result.current.handleTouchEnd({ touches: [] } as unknown as ReactTouchEvent);
+    });
+    hook.rerender({ interacting: false, view: curView });
+
+    // 2-finger pinch zoom clears sticky anchor -> next touch orbit re-probes
+    currentTime += 50;
+    act(() => {
+      hook.result.current.handleTouchStart({
+        touches: [
+          { clientX: 590, clientY: 360 },
+          { clientX: 690, clientY: 360 },
+        ],
+      } as unknown as ReactTouchEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleTouchMove({
+        touches: [
+          { clientX: 550, clientY: 360 },
+          { clientX: 730, clientY: 360 },
+        ],
+      } as unknown as ReactTouchEvent);
+    });
+    act(() => {
+      hook.result.current.handleTouchEnd({ touches: [] } as unknown as ReactTouchEvent);
+    });
+    hook.rerender({ interacting: false, view: curView });
+    orbitSpy.mockClear();
+    currentTime += 600;
+    act(() => {
+      hook.result.current.handleTouchStart({ touches: [{ clientX: 640, clientY: 360 }] } as unknown as ReactTouchEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleTouchMove({ touches: [{ clientX: 670, clientY: 360 }] } as unknown as ReactTouchEvent);
+    });
+    expect(orbitSpy).toHaveBeenCalledTimes(1);
+    act(() => {
+      hook.result.current.handleTouchEnd({ touches: [] } as unknown as ReactTouchEvent);
+    });
+    hook.rerender({ interacting: false, view: curView });
+
+    // 2-finger tap surfaceOneLevel clears sticky anchor -> next orbit re-probes
+    currentTime += 50;
+    act(() => {
+      hook.result.current.handleTouchStart({
+        touches: [
+          { clientX: 600, clientY: 360 },
+          { clientX: 680, clientY: 360 },
+        ],
+      } as unknown as ReactTouchEvent);
+    });
+    currentTime += 40;
+    act(() => {
+      hook.result.current.handleTouchEnd({ touches: [] } as unknown as ReactTouchEvent);
+    });
+    orbitSpy.mockClear();
+    currentTime += 600;
+    act(() => {
+      hook.result.current.handleTouchStart({ touches: [{ clientX: 640, clientY: 360 }] } as unknown as ReactTouchEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleTouchMove({ touches: [{ clientX: 670, clientY: 360 }] } as unknown as ReactTouchEvent);
+    });
+    expect(orbitSpy).toHaveBeenCalledTimes(1);
+    act(() => {
+      hook.result.current.handleTouchEnd({ touches: [] } as unknown as ReactTouchEvent);
+    });
+    hook.rerender({ interacting: false, view: curView });
+
+    // Cavity entry on release (refreshInterior -> isInside: true) clears sticky anchor -> next orbit re-probes
+    orbitSpy.mockImplementationOnce(() => ({
+      mode: 'cavity',
+      anchor: [0.2, 0.2, 0],
+      isInside: true,
+      pivotDist: 0.4,
+      refDepth: 0.4,
+      nearDepth: 0.4,
+      eyeClearance: 0.2,
+      macroWeight: 0,
+    }));
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleMouseMove({ buttons: 1, clientX: 670, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    // Set up refreshInterior mock right before handleMouseUp (note move re-probed once just above)
+    orbitSpy.mockImplementationOnce(() => ({
+      mode: 'cavity',
+      anchor: [0.2, 0.2, 0],
+      isInside: true,
+      pivotDist: 0.4,
+      refDepth: 0.4,
+      nearDepth: 0.4,
+      eyeClearance: 0.2,
+      macroWeight: 0,
+    }));
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+    hook.rerender({ interacting: false, view: curView });
+    orbitSpy.mockClear();
+    act(() => {
+      hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleMouseMove({ buttons: 1, clientX: 670, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    expect(orbitSpy).toHaveBeenCalledTimes(1);
+    act(() => {
+      hook.result.current.handleMouseUp();
+    });
+  });
 });

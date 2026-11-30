@@ -26,10 +26,12 @@ import { resolveSlicerForCamera } from '../camera/slicer';
 import {
   type CameraState64,
   type DiveTargetResult,
+  type FractalProbeParams,
   INSPECT_FOCAL_LENGTH,
   MAX_FOCUS_DIST,
   MIN_FOCUS_DIST,
   type OrbitSessionResult,
+  type SlicerProbeConfig,
   type Vec3Tuple,
   getCameraBasis,
   readCameraState,
@@ -580,6 +582,105 @@ export function stepDepthLockedPan({
   };
 }
 
+export interface StickyOrbitRecord {
+  session: OrbitSessionResult;
+  lastPosition: Vec3Tuple;
+  lastFocusDist: number;
+  param1: number;
+  param2: number;
+  param3: number;
+  slicerEnabled: boolean;
+  slicerAxis: number;
+  slicerOffset: number;
+}
+
+/**
+ * Captures an exterior (`surface` or `turntable`) orbit session so consecutive orbit drags
+ * keep pivoting around the same world point until pan, zoom, dive, or geometry changes occur.
+ */
+export function createStickyOrbitRecord(
+  session: OrbitSessionResult | null,
+  cam: CameraState64,
+  params?: FractalProbeParams,
+  rawSlicer?: SlicerProbeConfig,
+): StickyOrbitRecord | null {
+  if (
+    !session ||
+    session.isInside ||
+    session.pivotDist <= 1e-30 ||
+    (session.mode !== 'surface' && session.mode !== 'turntable')
+  ) {
+    return null;
+  }
+  return {
+    session,
+    lastPosition: [cam.position[0], cam.position[1], cam.position[2]],
+    lastFocusDist: cam.focusDist,
+    param1: params?.param1 ?? NaN,
+    param2: params?.param2 ?? NaN,
+    param3: params?.param3 ?? NaN,
+    slicerEnabled: Boolean(rawSlicer?.enabled),
+    slicerAxis: rawSlicer?.axis ?? 2,
+    slicerOffset: rawSlicer?.offset ?? 0,
+  };
+}
+
+/**
+ * Checks whether a previously resolved exterior orbit session remains geometrically aligned and
+ * uninvalidated for reuse at the start of a subsequent orbit drag.
+ */
+export function canReuseStickyOrbitSession(
+  sticky: StickyOrbitRecord | null | undefined,
+  cam: CameraState64,
+  params?: FractalProbeParams,
+  rawSlicer?: SlicerProbeConfig,
+): sticky is StickyOrbitRecord {
+  if (
+    !sticky ||
+    sticky.session.isInside ||
+    sticky.session.pivotDist <= 1e-30 ||
+    (sticky.session.mode !== 'surface' && sticky.session.mode !== 'turntable')
+  ) {
+    return false;
+  }
+  const safeFocus = Math.max(MIN_FOCUS_DIST, cam.focusDist);
+  const safeLastFocus = Math.max(MIN_FOCUS_DIST, sticky.lastFocusDist);
+  if (Math.abs(Math.log(safeFocus / safeLastFocus)) > 1e-6) {
+    return false;
+  }
+  const posShift = Math.hypot(
+    cam.position[0] - sticky.lastPosition[0],
+    cam.position[1] - sticky.lastPosition[1],
+    cam.position[2] - sticky.lastPosition[2],
+  );
+  if (!Number.isFinite(posShift) || posShift > 1e-4 * Math.max(1e-30, cam.focusDist)) {
+    return false;
+  }
+  if (
+    !Object.is(params?.param1 ?? NaN, sticky.param1) ||
+    !Object.is(params?.param2 ?? NaN, sticky.param2) ||
+    !Object.is(params?.param3 ?? NaN, sticky.param3) ||
+    Boolean(rawSlicer?.enabled) !== sticky.slicerEnabled ||
+    (rawSlicer?.axis ?? 2) !== sticky.slicerAxis ||
+    (rawSlicer?.offset ?? 0) !== sticky.slicerOffset
+  ) {
+    return false;
+  }
+  const relX = sticky.session.anchor[0] - cam.position[0];
+  const relY = sticky.session.anchor[1] - cam.position[1];
+  const relZ = sticky.session.anchor[2] - cam.position[2];
+  const dist = Math.hypot(relX, relY, relZ);
+  if (!Number.isFinite(dist) || dist <= 1e-30) {
+    return false;
+  }
+  if (Math.abs(dist - sticky.session.pivotDist) > 0.65 * Math.max(cam.focusDist, sticky.session.pivotDist)) {
+    return false;
+  }
+  const { forward } = getCameraBasis(cam.rotation);
+  const align = (relX * forward.x + relY * forward.y + relZ * forward.z) / dist;
+  return align >= 0.75;
+}
+
 export interface ContextAwareOrbitInput {
   current: any;
   fractalType: number;
@@ -590,6 +691,7 @@ export interface ContextAwareOrbitInput {
   focalLength: number;
   preResolvedSession?: OrbitSessionResult | null;
   orbitSession: OrbitSessionResult | null;
+  stickyOrbit?: StickyOrbitRecord | null;
   navMode: 'inspect' | 'fly';
   wasInside: boolean | null;
   forceStationaryLook?: boolean;
@@ -612,6 +714,7 @@ export function stepContextAwareOrbit({
   focalLength,
   preResolvedSession,
   orbitSession,
+  stickyOrbit,
   navMode,
   wasInside,
   forceStationaryLook = false,
@@ -637,10 +740,16 @@ export function stepContextAwareOrbit({
 
   let session = preResolvedSession ?? orbitSession;
   if (!session) {
-    session =
-      navMode === 'fly' || (forceStationaryLook && wasInside === true)
-        ? createStaticLookSession(cam, Boolean(wasInside))
-        : resolveOrbit(fractalType, cam, params, baseIterations, slicer, focalLength);
+    if (navMode === 'fly' || (forceStationaryLook && wasInside === true)) {
+      session = createStaticLookSession(cam, Boolean(wasInside));
+    } else if (
+      !forceStationaryLook &&
+      canReuseStickyOrbitSession(stickyOrbit, cam, params, rawSlicer)
+    ) {
+      session = stickyOrbit.session;
+    } else {
+      session = resolveOrbit(fractalType, cam, params, baseIterations, slicer, focalLength);
+    }
   }
 
   if (navMode === 'fly' || (session.isInside && forceStationaryLook)) {
@@ -681,25 +790,26 @@ export function stepContextAwareOrbit({
     };
   }
 
-  let rawNextPos: Vec3Tuple;
+  const prevIdeal: Vec3Tuple = session.idealPosition ?? cam.position;
+  let nextIdealPos: Vec3Tuple;
   if (session.mode === 'cavity') {
     const prevFwd = getCameraBasis(cam.rotation).forward;
     const nextFwd = getCameraBasis(nextRot).forward;
-    rawNextPos = [
-      cam.position[0] + session.pivotDist * (prevFwd.x - nextFwd.x),
-      cam.position[1] + session.pivotDist * (prevFwd.y - nextFwd.y),
-      cam.position[2] + session.pivotDist * (prevFwd.z - nextFwd.z),
+    nextIdealPos = [
+      prevIdeal[0] + session.pivotDist * (prevFwd.x - nextFwd.x),
+      prevIdeal[1] + session.pivotDist * (prevFwd.y - nextFwd.y),
+      prevIdeal[2] + session.pivotDist * (prevFwd.z - nextFwd.z),
     ];
   } else {
     const anchor = session.anchor;
     const deltaQWorld = nextRot.clone().multiply(cam.rotation.clone().invert());
     const rel = new THREE.Vector3(
-      cam.position[0] - anchor[0],
-      cam.position[1] - anchor[1],
-      cam.position[2] - anchor[2],
+      prevIdeal[0] - anchor[0],
+      prevIdeal[1] - anchor[1],
+      prevIdeal[2] - anchor[2],
     ).applyQuaternion(deltaQWorld);
 
-    rawNextPos = [
+    nextIdealPos = [
       anchor[0] + rel.x,
       anchor[1] + rel.y,
       anchor[2] + rel.z,
@@ -707,49 +817,121 @@ export function stepContextAwareOrbit({
   }
 
   if (
-    !Number.isFinite(rawNextPos[0]) ||
-    !Number.isFinite(rawNextPos[1]) ||
-    !Number.isFinite(rawNextPos[2])
+    !Number.isFinite(nextIdealPos[0]) ||
+    !Number.isFinite(nextIdealPos[1]) ||
+    !Number.isFinite(nextIdealPos[2])
   ) {
     return { view: current, session, didWallSlide: false };
   }
 
-  const nextPos =
+  const useWallSlide =
     (session.mode === 'cavity' || session.mode === 'surface') &&
-    !(slicer.enabled && slicer.axis === 3)
-      ? slideOrbitStepWithinClearance(
-          fractalType,
-          cam.position,
-          rawNextPos,
-          cam.focusDist,
-          session.eyeClearance,
-          params,
-          baseIterations,
-          slicer,
-          focalLength,
-        )
-      : rawNextPos;
+    !(slicer.enabled && slicer.axis === 3);
 
-  const didWallSlide =
-    (session.mode === 'cavity' || session.mode === 'surface') &&
-    Math.hypot(
-      nextPos[0] - rawNextPos[0],
-      nextPos[1] - rawNextPos[1],
-      nextPos[2] - rawNextPos[2],
-    ) >
-      1e-9 * Math.max(MIN_FOCUS_DIST, cam.focusDist);
+  const stepX = nextIdealPos[0] - prevIdeal[0];
+  const stepY = nextIdealPos[1] - prevIdeal[1];
+  const stepZ = nextIdealPos[2] - prevIdeal[2];
+  const stepLen = Math.hypot(stepX, stepY, stepZ);
+  const errX = prevIdeal[0] - cam.position[0];
+  const errY = prevIdeal[1] - cam.position[1];
+  const errZ = prevIdeal[2] - cam.position[2];
+  const errDist = Math.hypot(errX, errY, errZ);
+  const eps = 1e-12 * Math.max(MIN_FOCUS_DIST, cam.focusDist);
+
+  let nextPos: Vec3Tuple;
+  if (!useWallSlide) {
+    nextPos = nextIdealPos;
+  } else if (errDist > eps && stepLen > 1e-30) {
+    const recoverFrac = Math.min(1.0, (0.90 * stepLen) / errDist);
+    const candRecovered: Vec3Tuple = [
+      cam.position[0] + stepX + errX * recoverFrac,
+      cam.position[1] + stepY + errY * recoverFrac,
+      cam.position[2] + stepZ + errZ * recoverFrac,
+    ];
+    const slidRecovered = slideOrbitStepWithinClearance(
+      fractalType,
+      cam.position,
+      candRecovered,
+      cam.focusDist,
+      session.eyeClearance,
+      params,
+      baseIterations,
+      slicer,
+      focalLength,
+    );
+    const progRec =
+      ((slidRecovered[0] - cam.position[0]) * stepX +
+        (slidRecovered[1] - cam.position[1]) * stepY +
+        (slidRecovered[2] - cam.position[2]) * stepZ) /
+      stepLen;
+    if (progRec < 0.5 * stepLen) {
+      const candLocal: Vec3Tuple = [
+        cam.position[0] + stepX,
+        cam.position[1] + stepY,
+        cam.position[2] + stepZ,
+      ];
+      const slidLocal = slideOrbitStepWithinClearance(
+        fractalType,
+        cam.position,
+        candLocal,
+        cam.focusDist,
+        session.eyeClearance,
+        params,
+        baseIterations,
+        slicer,
+        focalLength,
+      );
+      const progLocal =
+        ((slidLocal[0] - cam.position[0]) * stepX +
+          (slidLocal[1] - cam.position[1]) * stepY +
+          (slidLocal[2] - cam.position[2]) * stepZ) /
+        stepLen;
+      nextPos = progLocal > progRec ? slidLocal : slidRecovered;
+    } else {
+      nextPos = slidRecovered;
+    }
+  } else {
+    nextPos = slideOrbitStepWithinClearance(
+      fractalType,
+      cam.position,
+      nextIdealPos,
+      cam.focusDist,
+      session.eyeClearance,
+      params,
+      baseIterations,
+      slicer,
+      focalLength,
+    );
+  }
+
+  const postErr = Math.hypot(
+    nextIdealPos[0] - nextPos[0],
+    nextIdealPos[1] - nextPos[1],
+    nextIdealPos[2] - nextPos[2],
+  );
+  const slideTol = 1e-9 * Math.max(MIN_FOCUS_DIST, cam.focusDist);
+  const didWallSlide = useWallSlide && (postErr > slideTol || errDist > slideTol);
 
   let nextSession = session;
-  if (didWallSlide && session.mode === 'surface') {
-    const nextFwd = getCameraBasis(nextRot).forward;
-    nextSession = {
-      ...session,
-      anchor: [
-        nextPos[0] + nextFwd.x * session.pivotDist,
-        nextPos[1] + nextFwd.y * session.pivotDist,
-        nextPos[2] + nextFwd.z * session.pivotDist,
-      ],
-    };
+  if (useWallSlide) {
+    const maxRecoverDist = Math.min(0.65 * session.pivotDist, 0.85 * cam.focusDist);
+    if (postErr > maxRecoverDist) {
+      const nextFwd = getCameraBasis(nextRot).forward;
+      nextSession = {
+        ...session,
+        anchor: [
+          nextPos[0] + nextFwd.x * session.pivotDist,
+          nextPos[1] + nextFwd.y * session.pivotDist,
+          nextPos[2] + nextFwd.z * session.pivotDist,
+        ],
+        idealPosition: nextPos,
+      };
+    } else {
+      nextSession = {
+        ...session,
+        idealPosition: nextIdealPos,
+      };
+    }
   }
 
   const synced = writeSyncedCamera(current, {

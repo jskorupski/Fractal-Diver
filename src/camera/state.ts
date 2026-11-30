@@ -130,6 +130,7 @@ export interface OrbitSessionResult {
   nearDepth: number;
   eyeClearance: number;
   macroWeight: number;
+  idealPosition?: Vec3Tuple;
 }
 
 export interface DiveTargetResult {

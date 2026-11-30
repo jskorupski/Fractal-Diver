@@ -143,8 +143,8 @@ export function slideOrbitStepWithinClearance(
   const isHollowNeg = !slicerEnabled && isHollowShell && rawPrev < 0;
   const cCur = slicerEnabled ? rawPrev : Math.abs(rawPrev);
   const hardCap = (slicerEnabled ? 0.04 : isHollowNeg ? 0.042 : 0.105) * D;
-  const softCap = (isHollowNeg ? 0.095 : 0.22) * D;
-  const minSoftStep = (isHollowNeg ? 0.015 : 0.03) * D;
+  const softCap = (slicerEnabled ? 0.065 : isHollowNeg ? 0.065 : 0.145) * D;
+  const minSoftStep = (slicerEnabled ? 0.012 : isHollowNeg ? 0.012 : 0.02) * D;
   const slackFloor = Math.min(cCur, (slicerEnabled ? 0.015 : isHollowNeg ? 0.032 : 0.082) * D);
   const rHard =
     cCur <= 0
@@ -156,7 +156,10 @@ export function slideOrbitStepWithinClearance(
     Number.isFinite(startClearance) && startClearance > 0
       ? startClearance
       : Math.max(0, cCur);
-  const rSoft = Math.min(softCap, Math.max(rHard + minSoftStep, 0.90 * cRef));
+  const rSoft = Math.min(
+    softCap,
+    Math.max(rHard + minSoftStep, Math.min(0.90 * cRef, rHard + minSoftStep * 1.5)),
+  );
 
   const subSamples = Math.max(
     1,

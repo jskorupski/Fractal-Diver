@@ -6,11 +6,13 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { FRACTAL_CONFIGS } from '../constants/fractals';
-import { INSPECT_FOCAL_LENGTH, cameraToLegacy } from '../camera/state';
+import { INSPECT_FOCAL_LENGTH, type OrbitSessionResult, cameraToLegacy } from '../camera/state';
 import {
   type ViewportBounds,
+  canReuseStickyOrbitSession,
   computeOrbitSensitivity,
   createStaticLookSession,
+  createStickyOrbitRecord,
   projectScreenToRay,
   resolveDiveWithInterior,
   stepContextAwareOrbit,
@@ -199,5 +201,249 @@ describe('interaction/kinematics', () => {
       navMode: 'inspect',
     });
     expect(skyDive).toBeNull();
+  });
+
+  it('creates and validates sticky exterior orbit records across safe reuse and invalidation conditions', () => {
+    const cam = {
+      position: [0, 0, -2.5] as [number, number, number],
+      rotation: new THREE.Quaternion(),
+      focusDist: 2.0,
+    };
+    const surfaceSession = {
+      mode: 'surface' as const,
+      anchor: [0, 0, -0.5] as [number, number, number],
+      isInside: false,
+      pivotDist: 2.0,
+      refDepth: 2.0,
+      nearDepth: 2.0,
+      eyeClearance: 1.0,
+      macroWeight: 0,
+    };
+    const params = { param1: 1, param2: 0, param3: 0 };
+    const slicer = { enabled: true, axis: 2, offset: 0 };
+
+    const record = createStickyOrbitRecord(surfaceSession, cam, params, slicer);
+    expect(record).not.toBeNull();
+    expect(canReuseStickyOrbitSession(record, cam, params, slicer)).toBe(true);
+
+    // Rejects interior/look modes
+    expect(
+      createStickyOrbitRecord({ ...surfaceSession, mode: 'cavity', isInside: true }, cam, params, slicer),
+    ).toBeNull();
+    expect(createStickyOrbitRecord(createStaticLookSession(cam, false), cam, params, slicer)).toBeNull();
+
+    // Invalidates on zoom change, external position jump, param/slicer edit, and off-axis drift (< 0.75 dot)
+    expect(canReuseStickyOrbitSession(record, { ...cam, focusDist: 1.9 }, params, slicer)).toBe(false);
+    expect(canReuseStickyOrbitSession(record, { ...cam, position: [0.2, 0, -2.5] }, params, slicer)).toBe(
+      false,
+    );
+    expect(
+      canReuseStickyOrbitSession(record, cam, { ...params, param1: 1.2 }, slicer),
+    ).toBe(false);
+    expect(
+      canReuseStickyOrbitSession(record, cam, params, { ...slicer, axis: 3 }),
+    ).toBe(false);
+    // Rejects degenerate zero-distance anchor and exceeded pivotDist tolerance (> 0.65)
+    expect(
+      canReuseStickyOrbitSession(
+        { ...record!, session: { ...record!.session, anchor: [...cam.position] } },
+        cam,
+        params,
+        slicer,
+      ),
+    ).toBe(false);
+    expect(
+      canReuseStickyOrbitSession(
+        { ...record!, session: { ...record!.session, anchor: [0, 0, -2.5 + 4.0] } },
+        cam,
+        params,
+        slicer,
+      ),
+    ).toBe(false);
+    const turnedFar = {
+      ...cam,
+      rotation: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 3),
+    };
+    expect(canReuseStickyOrbitSession(record, turnedFar, params, slicer)).toBe(false);
+
+    // stepContextAwareOrbit reuses stickyOrbit directly when orbitSession is null (zero resolveOrbit calls)
+    const resolveSpy = vi.fn();
+    const bulbView = makeBulbView(cam.position, cam.focusDist);
+    bulbView.slicer = { ...slicer };
+    bulbView.parameters = { qualityOffset: 0, ...params };
+    const stickyStep = stepContextAwareOrbit({
+      current: bulbView,
+      fractalType: 0,
+      dx: 30,
+      dy: -10,
+      inputKind: 'mouse',
+      viewport: VIEWPORT,
+      focalLength: INSPECT_FOCAL_LENGTH,
+      orbitSession: null,
+      stickyOrbit: record,
+      navMode: 'inspect',
+      wasInside: false,
+      sessionUpSign: 1,
+      deps: { resolveOrbitSession: resolveSpy },
+    });
+    expect(resolveSpy).not.toHaveBeenCalled();
+    expect(stickyStep.session?.anchor).toEqual(record!.session.anchor);
+  });
+
+  it('preserves surface anchor during grazing wall-slides on sliced Apollonian, recovers on reverse, and re-anchors on deep block', () => {
+    const apolCfg = FRACTAL_CONFIGS['5'];
+    // Camera near the Z=0 slice plane looking slightly downward toward an anchor ahead in +Z:
+    // pitching (+dy) swings the eye toward Z=0, triggering slice wall-glide on grazing contact.
+    const startPos: [number, number, number] = [0.2, 0.2, -0.075];
+    const startRot = new THREE.Quaternion();
+    const startFocusDist = 1.0;
+    const initView = {
+      ...cameraToLegacy({ position: startPos, rotation: startRot, focusDist: startFocusDist }),
+      position: startPos,
+      focusDist: startFocusDist,
+      parameters: { qualityOffset: 0, ...apolCfg.parameters },
+      slicer: { ...apolCfg.slicer },
+    };
+
+    const initialSession: OrbitSessionResult = {
+      mode: 'surface',
+      anchor: [0.2, 0.2, 0.425],
+      isInside: false,
+      pivotDist: 0.5,
+      refDepth: 0.5,
+      nearDepth: 0.5,
+      eyeClearance: 0.075,
+      macroWeight: 0,
+    };
+
+    // Graze into Z=0 slice plane: +dy swings eye Z toward 0 (blocked by slicer cushion)
+    let curView = initView;
+    let curSession: OrbitSessionResult = initialSession;
+    let sawSlide = false;
+    for (let i = 0; i < 6; i++) {
+      const step = stepContextAwareOrbit({
+        current: curView,
+        fractalType: 5,
+        dx: 0,
+        dy: 45,
+        inputKind: 'mouse',
+        viewport: VIEWPORT,
+        focalLength: INSPECT_FOCAL_LENGTH,
+        orbitSession: curSession,
+        navMode: 'inspect',
+        wasInside: false,
+        sessionUpSign: 1,
+      });
+      curView = step.view;
+      curSession = step.session!;
+      if (step.didWallSlide) sawSlide = true;
+    }
+    expect(sawSlide).toBe(true);
+    // Anchor must remain fixed (non-destructive during recoverable graze) and idealPosition diverges from blocked camera pos
+    expect(curSession.anchor).toEqual(initialSession.anchor);
+    expect(curSession.idealPosition).toBeDefined();
+    expect(
+      Math.hypot(
+        curSession.idealPosition![0] - curView.position[0],
+        curSession.idealPosition![1] - curView.position[1],
+        curSession.idealPosition![2] - curView.position[2],
+      ),
+    ).toBeGreaterThan(1e-3);
+
+    // Reverse drag (-dy x 6 steps): recovers smoothly back to the original starting camera position!
+    for (let i = 0; i < 6; i++) {
+      const step = stepContextAwareOrbit({
+        current: curView,
+        fractalType: 5,
+        dx: 0,
+        dy: -45,
+        inputKind: 'mouse',
+        viewport: VIEWPORT,
+        focalLength: INSPECT_FOCAL_LENGTH,
+        orbitSession: curSession,
+        navMode: 'inspect',
+        wasInside: false,
+        sessionUpSign: 1,
+      });
+      curView = step.view;
+      curSession = step.session!;
+    }
+    expect(
+      Math.hypot(
+        curView.position[0] - startPos[0],
+        curView.position[1] - startPos[1],
+        curView.position[2] - startPos[2],
+      ),
+    ).toBeLessThan(0.01);
+
+    // Deep block beyond maxRecoverDist gracefully re-anchors onto the new view axis
+    const deepBlocked = stepContextAwareOrbit({
+      current: initView,
+      fractalType: 5,
+      dx: 0,
+      dy: 600,
+      inputKind: 'mouse',
+      viewport: VIEWPORT,
+      focalLength: INSPECT_FOCAL_LENGTH,
+      orbitSession: initialSession,
+      navMode: 'inspect',
+      wasInside: false,
+      sessionUpSign: 1,
+    });
+    expect(deepBlocked.didWallSlide).toBe(true);
+    expect(deepBlocked.session!.anchor).not.toEqual(initialSession.anchor);
+    expect(deepBlocked.session!.idealPosition).toEqual(deepBlocked.view.position);
+
+    // Cavity mode also tracks idealPosition across grazing wall contact and recovers on reverse
+    let cavView = initView;
+    let cavSession: OrbitSessionResult = {
+      ...initialSession,
+      mode: 'cavity',
+      isInside: true,
+    };
+    let cavSlid = false;
+    for (let i = 0; i < 6; i++) {
+      const step = stepContextAwareOrbit({
+        current: cavView,
+        fractalType: 5,
+        dx: 0,
+        dy: 45,
+        inputKind: 'mouse',
+        viewport: VIEWPORT,
+        focalLength: INSPECT_FOCAL_LENGTH,
+        orbitSession: cavSession,
+        navMode: 'inspect',
+        wasInside: true,
+        sessionUpSign: 1,
+      });
+      cavView = step.view;
+      cavSession = step.session!;
+      if (step.didWallSlide) cavSlid = true;
+    }
+    expect(cavSlid).toBe(true);
+    for (let i = 0; i < 6; i++) {
+      const step = stepContextAwareOrbit({
+        current: cavView,
+        fractalType: 5,
+        dx: 0,
+        dy: -45,
+        inputKind: 'mouse',
+        viewport: VIEWPORT,
+        focalLength: INSPECT_FOCAL_LENGTH,
+        orbitSession: cavSession,
+        navMode: 'inspect',
+        wasInside: true,
+        sessionUpSign: 1,
+      });
+      cavView = step.view;
+      cavSession = step.session!;
+    }
+    expect(
+      Math.hypot(
+        cavView.position[0] - startPos[0],
+        cavView.position[1] - startPos[1],
+        cavView.position[2] - startPos[2],
+      ),
+    ).toBeLessThan(0.01);
   });
 });
