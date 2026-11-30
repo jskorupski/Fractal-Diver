@@ -1152,14 +1152,28 @@ describe('App Component', () => {
     });
     orbitSpy.mockClear();
 
-    // Advance 3 RAF ticks past the 160ms hold threshold
+    // Advance 3 RAF ticks past the 160ms hold threshold (180 -> 16 -> 16), then a low-FPS 100ms tick
+    const getCurPosZ = () => (window as any).__FRACTAL_DIVER_DEBUG__?.getState().view.position[2] as number;
+    let prevZ = getCurPosZ();
+    let delta16 = 0;
     for (const dt of [180, 16, 16]) {
       nowMs += dt;
       const cb = rafQueue.shift();
       await act(async () => {
         cb?.(nowMs);
       });
+      const nextZ = getCurPosZ();
+      delta16 = Math.abs(nextZ - prevZ);
+      prevZ = nextZ;
     }
+
+    nowMs += 100;
+    const lowFpsCb = rafQueue.shift();
+    await act(async () => {
+      lowFpsCb?.(nowMs);
+    });
+    const delta100 = Math.abs(getCurPosZ() - prevZ);
+    expect(delta100).toBeGreaterThan(delta16 * 4);
 
     // During continuous hold ticks: ZERO resolveOrbitSession calls, data-ghost="true" on rail (no fd-ghost-bg swap)
     expect(orbitSpy).not.toHaveBeenCalled();

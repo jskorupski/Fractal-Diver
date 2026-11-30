@@ -2070,5 +2070,243 @@ describe('cpuFractalDE', () => {
       expect(closeSlicedHit.hit).toBe(true);
       expect(closeSlicedHit.dist).toBeLessThan(0.05);
     });
+
+    it('paces Fly Fwd/Back and Strafe to visible cavity depth and unlocks focusDist recovery', () => {
+      // 1. User Mandelbox cavity URL (hugging lower-right corner of a deep chamber)
+      const mboxCfg = FRACTAL_CONFIGS['4'];
+      const urlD = 0.00021290497593441472;
+      const urlQ = new THREE.Quaternion(
+        0.40188630572124373,
+        -0.6048854121286863,
+        0.6831094602012269,
+        0.07721723156931276,
+      ).normalize();
+      const urlCam: CameraState64 = {
+        position: [2.999443465217808, -2.0155181905751522, -5.001115501648849],
+        focusDist: urlD,
+        rotation: urlQ,
+      };
+      const baseIters = mboxCfg.defaultSettledIterations;
+      const flyFocal = 0.9;
+
+      // Single Fwd & Back taps (0.18) both cover > 1.0 * D0 and stay within 25% of each other
+      const tapFwd = computeFlyStep(4, urlCam, 1, 0.18, mboxCfg.parameters, baseIters, mboxCfg.slicer, {
+        focalLength: flyFocal,
+      })!;
+      const tapBack = computeFlyStep(4, urlCam, -1, 0.18, mboxCfg.parameters, baseIters, mboxCfg.slicer, {
+        focalLength: flyFocal,
+      })!;
+      expect(tapFwd).not.toBeNull();
+      expect(tapBack).not.toBeNull();
+      const tapFwdDist = Math.hypot(
+        tapFwd.cam.position[0] - urlCam.position[0],
+        tapFwd.cam.position[1] - urlCam.position[1],
+        tapFwd.cam.position[2] - urlCam.position[2],
+      );
+      const tapBackDist = Math.hypot(
+        tapBack.cam.position[0] - urlCam.position[0],
+        tapBack.cam.position[1] - urlCam.position[1],
+        tapBack.cam.position[2] - urlCam.position[2],
+      );
+      expect(tapFwdDist).toBeGreaterThan(urlD);
+      expect(tapBackDist).toBeGreaterThan(urlD);
+      expect(Math.abs(tapFwdDist - tapBackDist) / Math.max(tapFwdDist, tapBackDist)).toBeLessThan(0.25);
+
+      // 3s hold forward and backward both make strong progress and grow D without near-clipping walls
+      const runHold3s = (dir: 1 | -1) => {
+        let c = urlCam;
+        let moved = 0;
+        let maxD = urlD;
+        let minMargin = Infinity;
+        for (let f = 0; f < 180; f++) {
+          const r = computeFlyStep(4, c, dir, (1 / 60) * 0.55, mboxCfg.parameters, baseIters, mboxCfg.slicer, {
+            skipInsideResolve: f > 0,
+            curInsideHint: true,
+            focalLength: flyFocal,
+          })!;
+          expect(r).not.toBeNull();
+          moved += Math.hypot(
+            r.cam.position[0] - c.position[0],
+            r.cam.position[1] - c.position[1],
+            r.cam.position[2] - c.position[2],
+          );
+          c = r.cam;
+          maxD = Math.max(maxD, c.focusDist);
+          const clr = evalClearance64(4, c.position, c.focusDist, mboxCfg.parameters, baseIters, mboxCfg.slicer, 0.4, flyFocal);
+          minMargin = Math.min(minMargin, clr / (0.076 * c.focusDist));
+        }
+        return { moved, maxD, endD: c.focusDist, minMargin };
+      };
+      const holdFwd = runHold3s(1);
+      const holdBack = runHold3s(-1);
+      expect(holdFwd.moved).toBeGreaterThan(10 * urlD);
+      expect(holdBack.moved).toBeGreaterThan(5 * urlD);
+      expect(holdFwd.endD).toBeGreaterThan(urlD);
+      expect(holdBack.maxD).toBeGreaterThan(urlD);
+      expect(holdFwd.minMargin).toBeGreaterThan(0.8);
+      expect(holdBack.minMargin).toBeGreaterThan(1.0);
+
+      // Strafe Left (open 6.6*D side) glides faster while Strafe Right (1.0*D wall side) stays controlled
+      const strafeL = computeStrafeStep(4, urlCam, -1, 0.16, mboxCfg.parameters, baseIters, mboxCfg.slicer, {
+        focalLength: flyFocal,
+      })!;
+      const strafeR = computeStrafeStep(4, urlCam, 1, 0.16, mboxCfg.parameters, baseIters, mboxCfg.slicer, {
+        focalLength: flyFocal,
+      })!;
+      const strafeLDist = Math.hypot(
+        strafeL.cam.position[0] - urlCam.position[0],
+        strafeL.cam.position[1] - urlCam.position[1],
+        strafeL.cam.position[2] - urlCam.position[2],
+      );
+      const strafeRDist = Math.hypot(
+        strafeR.cam.position[0] - urlCam.position[0],
+        strafeR.cam.position[1] - urlCam.position[1],
+        strafeR.cam.position[2] - urlCam.position[2],
+      );
+      expect(strafeLDist).toBeGreaterThan(0.5 * urlD);
+      expect(strafeRDist).toBeLessThan(0.3 * urlD);
+
+      // 2. Cross-fractal wall-adjacent corridor audit (Julia Set & Apollonian)
+      for (const fType of [2, 5] as const) {
+        const cfg = FRACTAL_CONFIGS[String(fType)];
+        const unsliced = { ...cfg.slicer, enabled: false };
+        const iters = cfg.defaultSettledIterations;
+        const rot = new THREE.Quaternion().setFromEuler(cfg.rotation).normalize();
+        const fwd = getCameraBasis(rot).forward;
+        const homeD = getHomeFocusDist(fType);
+        const cavityCam =
+          fType === 5
+            ? ({ position: [0.5, 0.5, 0.5], rotation: rot, focusDist: 0.25 } as CameraState64)
+            : computeStepInsideTarget(
+                fType,
+                { position: [-fwd.x * homeD, -fwd.y * homeD, -fwd.z * homeD], rotation: rot, focusDist: homeD },
+                [fwd.x, fwd.y, fwd.z],
+                cfg.parameters,
+                iters,
+                unsliced,
+                { allowOriginFallback: true, focalLength: flyFocal },
+              )!.cam;
+        const b = getCameraBasis(cavityCam.rotation);
+        const hRight = probeRay64(
+          fType,
+          cavityCam.position,
+          [b.right.x, b.right.y, b.right.z],
+          cavityCam.focusDist,
+          cfg.parameters,
+          iters,
+          unsliced,
+          { maxSteps: 400, focalLength: flyFocal },
+        );
+        expect(hRight.hit).toBe(true);
+        const smallD = hRight.dist * 0.08;
+        const nearWallPos: [number, number, number] = [
+          cavityCam.position[0] + b.right.x * (hRight.dist - smallD),
+          cavityCam.position[1] + b.right.y * (hRight.dist - smallD),
+          cavityCam.position[2] + b.right.z * (hRight.dist - smallD),
+        ];
+        const hFwd = probeRay64(
+          fType,
+          nearWallPos,
+          [b.forward.x, b.forward.y, b.forward.z],
+          smallD,
+          cfg.parameters,
+          iters,
+          unsliced,
+          { maxSteps: 400, focalLength: flyFocal },
+        );
+        const hBack = probeRay64(
+          fType,
+          nearWallPos,
+          [-b.forward.x, -b.forward.y, -b.forward.z],
+          smallD,
+          cfg.parameters,
+          iters,
+          unsliced,
+          { maxSteps: 400, focalLength: flyFocal },
+        );
+        for (const [dir, span] of [
+          [1, hFwd.dist],
+          [-1, hBack.dist],
+        ] as const) {
+          let c: CameraState64 = { position: nearWallPos, rotation: cavityCam.rotation, focusDist: smallD };
+          let moved = 0;
+          let maxD = smallD;
+          let minD = smallD;
+          for (let f = 0; f < 180; f++) {
+            const r = computeFlyStep(fType, c, dir, (1 / 60) * 0.55, cfg.parameters, iters, unsliced, {
+              skipInsideResolve: f > 0,
+              curInsideHint: true,
+              focalLength: flyFocal,
+            })!;
+            moved += Math.hypot(
+              r.cam.position[0] - c.position[0],
+              r.cam.position[1] - c.position[1],
+              r.cam.position[2] - c.position[2],
+            );
+            c = r.cam;
+            maxD = Math.max(maxD, c.focusDist);
+            minD = Math.min(minD, c.focusDist);
+          }
+          expect(moved / Math.max(1e-30, span)).toBeGreaterThan(0.35);
+          expect(maxD).toBeGreaterThanOrEqual(smallD);
+          expect(c.focusDist).toBeGreaterThan(minD);
+        }
+      }
+
+      // 3. Backward near-clip protection shrinks D when reversing into a tight wall,
+      //    while backing away from a close forward wall into open space preserves/grows D
+      const urlFwd = getCameraBasis(urlQ).forward;
+      const backRay = probeRay64(
+        4,
+        urlCam.position,
+        [-urlFwd.x, -urlFwd.y, -urlFwd.z],
+        urlD,
+        mboxCfg.parameters,
+        baseIters,
+        mboxCfg.slicer,
+        { maxSteps: 200, focalLength: flyFocal },
+      );
+      expect(backRay.hit).toBe(true);
+      const tightD = 0.0004;
+      const tightNearBackWallCam: CameraState64 = {
+        position: [
+          urlCam.position[0] - urlFwd.x * (backRay.dist - tightD),
+          urlCam.position[1] - urlFwd.y * (backRay.dist - tightD),
+          urlCam.position[2] - urlFwd.z * (backRay.dist - tightD),
+        ],
+        focusDist: tightD,
+        rotation: urlQ,
+      };
+      const reverseIntoWall = computeFlyStep(4, tightNearBackWallCam, -1, 0.18, mboxCfg.parameters, baseIters, mboxCfg.slicer, {
+        curInsideHint: true,
+        focalLength: flyFocal,
+      })!;
+      expect(reverseIntoWall.cam.focusDist).toBeLessThan(tightD);
+
+      const frontRay = probeRay64(
+        4,
+        urlCam.position,
+        [urlFwd.x, urlFwd.y, urlFwd.z],
+        urlD,
+        mboxCfg.parameters,
+        baseIters,
+        mboxCfg.slicer,
+        { maxSteps: 200, focalLength: flyFocal },
+      );
+      const closeToFrontWallCam: CameraState64 = {
+        position: [
+          urlCam.position[0] + urlFwd.x * (frontRay.dist - tightD),
+          urlCam.position[1] + urlFwd.y * (frontRay.dist - tightD),
+          urlCam.position[2] + urlFwd.z * (frontRay.dist - tightD),
+        ],
+        focusDist: tightD,
+        rotation: urlQ,
+      };
+      const reverseAway = computeFlyStep(4, closeToFrontWallCam, -1, 0.18, mboxCfg.parameters, baseIters, mboxCfg.slicer, {
+        curInsideHint: true,
+        focalLength: flyFocal,
+      })!;
+      expect(reverseAway.cam.focusDist).toBeGreaterThanOrEqual(tightD);
+    });
   });
 });

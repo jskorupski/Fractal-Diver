@@ -383,9 +383,11 @@ export function useCameraNavigation({
 
       const tick = (ts: number) => {
         if (!state.active) return;
-        const dt = Math.min(0.05, Math.max(0.004, (ts - state.lastTs) / 1000));
+        const wasHolding = state.holding;
+        const maxDt = wasHolding ? 0.15 : 0.05;
+        const dt = Math.min(maxDt, Math.max(0.004, (ts - state.lastTs) / 1000));
         state.lastTs = ts;
-        if (!state.holding && ts - state.downTs >= 160) {
+        if (!wasHolding && ts - state.downTs >= 160) {
           state.holding = true;
           setFlyHoldDir(state.dir);
           setIsInteracting(true);

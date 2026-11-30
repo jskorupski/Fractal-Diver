@@ -74,7 +74,7 @@ When you drag to rotate in **Inspect** mode, `resolveOrbitSession` automatically
 To keep back-and-forth inspection predictable even in hole-filled fractals like the Apollonian Gasket, consecutive exterior (`Turntable` / `Surface`) drags reuse the same world orbit anchor until you pan, zoom, dive, change settings/slicer, or turn sharply off-center, and gentle grazing contact against nearby walls or slice planes recovers cleanly back toward that anchor when you reverse direction.
 
 ### Wide-Angle Fly Mode
-Switching to **Fly** (`M`) widens the virtual camera lens (and automatically scales continuous shader detail via `focalOctaves` so nothing looks blurrier), converts canvas drags into direct 360° Free-Look, and turns `+`/`−` controls into **Fwd** / **Back** thrusters with crevice-aware speed damping and seamless pass-through across hollow crusts and slicer cuts.
+Switching to **Fly** (`M`) widens the virtual camera lens (and automatically scales continuous shader detail via `focalOctaves` so nothing looks blurrier), converts canvas drags into direct 360° Free-Look, and turns `+`/`−` controls into **Fwd** / **Back** thrusters whose forward, backward, and strafe speeds pace smoothly to visible chamber depth rather than locking to close-wall focus scale, with near-clip protection and seamless pass-through across hollow crusts and slicer cuts.
 
 ---
 

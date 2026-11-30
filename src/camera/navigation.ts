@@ -444,10 +444,30 @@ export function computeStepInsideTarget(
   return null;
 }
 
+function computeVisualFlightScale(
+  D: number,
+  homeD: number,
+  fwdOpen: number,
+  travelOpen: number,
+): number {
+  if (D >= homeD) return D;
+  let visualSpan = D;
+  if (fwdOpen > 0 && travelOpen > 0) {
+    visualSpan = Math.min(fwdOpen, travelOpen);
+  } else if (travelOpen > 0) {
+    visualSpan = travelOpen;
+  } else if (fwdOpen > 0) {
+    visualSpan = fwdOpen;
+  }
+  if (visualSpan <= D) return D;
+  const maxScale = Math.min(homeD, D * 8.0);
+  return Math.min(maxScale, D + (visualSpan - D) * 0.65);
+}
+
 /**
- * Unblocked free-flight translation along camera `forward` scaled to `focusDist`,
- * allowing desktop `W`/`S` and `ArrowUp`/`ArrowDown` users to fly smoothly through walls
- * while adapting `focusDist` cleanly to avoid near-clipping inside smaller cavities.
+ * Unblocked free-flight translation along camera `forward` scaled to visible cavity depth
+ * and `focusDist`, allowing desktop `W`/`S` and `ArrowUp`/`ArrowDown` users to fly smoothly
+ * through walls while adapting `focusDist` cleanly to avoid near-clipping inside smaller cavities.
  */
 export function computeFlyStep(
   type: number,
@@ -475,7 +495,6 @@ export function computeFlyStep(
   const skipInsideResolve = Boolean(options?.skipInsideResolve);
   const focalLength = options?.focalLength ?? cam.focalLength ?? INSPECT_FOCAL_LENGTH;
 
-  let stepDist = Math.max(ulpFloor * 16, D * (isViewPeel ? stepFraction * 0.30 : stepFraction));
   const rawCurDE = evalSignedDEAtLocal(
     type,
     C,
@@ -501,9 +520,10 @@ export function computeFlyStep(
             focalLength,
           ).isInside;
 
-  let hitAhead: ReturnType<typeof probeRay64> | null = null;
-  if (directionSign > 0 && !isViewPeel) {
-    hitAhead = probeRay64(
+  let hitFwd: ReturnType<typeof probeRay64> | null = null;
+  let hitTravel: ReturnType<typeof probeRay64> | null = null;
+  if (!isViewPeel) {
+    hitFwd = probeRay64(
       type,
       C,
       [forward.x, forward.y, forward.z],
@@ -511,17 +531,38 @@ export function computeFlyStep(
       params,
       baseIterations,
       slicer,
-      { focalLength },
+      { maxSteps: 144, focalLength },
     );
+    hitTravel =
+      directionSign > 0
+        ? hitFwd
+        : probeRay64(
+            type,
+            C,
+            [-forward.x, -forward.y, -forward.z],
+            D,
+            params,
+            baseIterations,
+            slicer,
+            { maxSteps: 144, focalLength },
+          );
+  }
 
-    if (!curInside && hitAhead.hit && hitAhead.dist > 0.3 * D) {
-      stepDist = Math.min(stepDist, Math.max(0.08 * homeD, hitAhead.dist * 0.45));
-    } else if (curInside || curClear < 0.25 * D) {
-      const pushFloor = Math.max(ulpFloor * 16, Math.min(D * stepFraction, 0.06 * D));
-      stepDist = Math.max(
-        pushFloor,
-        Math.min(stepDist, Math.max(curClear * 2.4, 0.025 * homeD)),
-      );
+  const fwdOpen = hitFwd && (hitFwd.hit || hitFwd.exhausted) ? hitFwd.dist : 0;
+  const travelOpen = hitTravel && (hitTravel.hit || hitTravel.exhausted) ? hitTravel.dist : 0;
+  const flightScale = isViewPeel ? D : computeVisualFlightScale(D, homeD, fwdOpen, travelOpen);
+  const baseStep = Math.max(ulpFloor * 16, D * (isViewPeel ? stepFraction * 0.30 : stepFraction));
+  let stepDist = Math.max(
+    ulpFloor * 16,
+    flightScale * (isViewPeel ? stepFraction * 0.30 : stepFraction),
+  );
+
+  if (!isViewPeel && hitTravel && (hitTravel.hit || hitTravel.exhausted)) {
+    if (hitTravel.dist > 0.3 * D) {
+      const approachCap = Math.max(Math.min(baseStep, 0.08 * D), hitTravel.dist * 0.45);
+      stepDist = Math.min(stepDist, approachCap);
+    } else if (directionSign > 0 && (curInside || curClear < 0.25 * D)) {
+      stepDist = Math.min(stepDist, baseStep);
     }
   }
 
@@ -632,11 +673,20 @@ export function computeFlyStep(
   const openFloor = Math.max(ulpFloor * 16, Math.min(0.03 * D, 0.0015 * homeD));
   const roomFloorD =
     D > 0.004 * homeD ? 0.004 * homeD : Math.max(precisionMinD, openFloor * 5.0);
-  if (
+  const nearClipThreat = 0.076 * D > 0.55 * candClear;
+  const enteringTightPocket =
     directionSign > 0 &&
+    postInside &&
+    D > candClear * 5.2 &&
+    travelOpen > 0 &&
+    travelOpen < 0.85 * D;
+  const backingIntoWall =
+    directionSign < 0 && postInside && nearClipThreat && candClear < curClear;
+
+  if (
     !isViewPeel &&
     candClear >= openFloor &&
-    (0.076 * D > 0.55 * candClear || (postInside && D > candClear * 5.2))
+    ((directionSign > 0 && (nearClipThreat || enteringTightPocket)) || backingIntoWall)
   ) {
     const shrinkFactor = Math.exp(-Math.min(0.33, stepFraction * 1.8));
     const adaptedD = clampFocusDist(
@@ -647,38 +697,44 @@ export function computeFlyStep(
       postInside = resolvePost(DNext);
     }
   } else if (!isViewPeel && D < homeD) {
-    let openRoom = 0;
-    if (candClear > 0.45 * D) {
-      if (directionSign > 0) {
-        const actualAdv =
-          (nextPos[0] - C[0]) * forward.x +
+    if (candClear > 0.28 * D) {
+      const actualAdv =
+        ((nextPos[0] - C[0]) * forward.x +
           (nextPos[1] - C[1]) * forward.y +
-          (nextPos[2] - C[2]) * forward.z;
-        const aheadClear =
-          hitAhead && !hitAhead.hit && !hitAhead.exhausted
-            ? candClear * 2.5
-            : hitAhead && hitAhead.hit && hitAhead.dist > actualAdv + 0.01 * D
-              ? hitAhead.dist - actualAdv
-              : (() => {
-                  const nextAhead = probeRay64(
-                    type,
-                    nextPos,
-                    [forward.x, forward.y, forward.z],
-                    D,
-                    params,
-                    baseIterations,
-                    nextSlicer,
-                    { focalLength },
-                  );
-                  return nextAhead.hit ? nextAhead.dist : candClear * 2.5;
-                })();
-        openRoom = Math.min(candClear, aheadClear);
-      } else {
-        openRoom = candClear;
-      }
-    }
-    if (openRoom > 0.45 * D) {
-      const targetOpenD = Math.min(homeD, openRoom * 2.2);
+          (nextPos[2] - C[2]) * forward.z) *
+        directionSign;
+      const remainingTravel =
+        hitTravel && !hitTravel.hit && !hitTravel.exhausted
+          ? candClear * 2.5
+          : travelOpen > actualAdv + 0.01 * D
+            ? travelOpen - actualAdv
+            : (() => {
+                const nextTravel = probeRay64(
+                  type,
+                  nextPos,
+                  [
+                    forward.x * directionSign,
+                    forward.y * directionSign,
+                    forward.z * directionSign,
+                  ],
+                  D,
+                  params,
+                  baseIterations,
+                  nextSlicer,
+                  { maxSteps: 144, focalLength },
+                );
+                return nextTravel.hit || nextTravel.exhausted
+                  ? nextTravel.dist
+                  : candClear * 2.5;
+              })();
+      const visualOpen =
+        fwdOpen > 0 ? Math.min(Math.max(remainingTravel, candClear), fwdOpen) : remainingTravel;
+      const safeClearCap = candClear * 3.8;
+      const targetOpenD = Math.min(
+        homeD,
+        safeClearCap,
+        Math.max(safeClearCap * 0.65, visualOpen * 0.55),
+      );
       if (targetOpenD > D * 1.01) {
         const growAlpha = Math.min(0.32, stepFraction * 1.1);
         const grownD = clampFocusDist(
@@ -1091,7 +1147,7 @@ export function computeZoomInTarget(
 
 /**
  * Lateral strafe translation along camera `right` (`A`/`D` & `ArrowLeft`/`ArrowRight`),
- * completing `W`/`S` free-flight with clearance-cushioned wall glide.
+ * completing `W`/`S` free-flight with visual-depth pacing and clearance-cushioned wall glide.
  */
 export function computeStrafeStep(
   type: number,
@@ -1108,9 +1164,42 @@ export function computeStrafeStep(
   const D = clampFocusDist(cam.focusDist);
   const C: Vec3Tuple = toFiniteVec3Tuple(cam.position);
   const unitRot = normalizeQuaternion(cam.rotation);
-  const { right } = getCameraBasis(unitRot);
+  const { right, forward } = getCameraBasis(unitRot);
   const focalLength = options?.focalLength ?? cam.focalLength ?? INSPECT_FOCAL_LENGTH;
-  const stepDist = Math.max(getUlpFloor(C) * 16, D * stepFraction);
+  const homeD = getHomeFocusDist(type);
+  const isViewPeel = Boolean(slicer.enabled && slicer.axis === 3);
+  const ulpFloor = getUlpFloor(C);
+  const baseStep = Math.max(ulpFloor * 16, D * stepFraction);
+  let stepDist = baseStep;
+  if (!isViewPeel && D < homeD) {
+    const hitFwd = probeRay64(
+      type,
+      C,
+      [forward.x, forward.y, forward.z],
+      D,
+      params,
+      baseIterations,
+      slicer,
+      { maxSteps: 120, focalLength },
+    );
+    const hitSide = probeRay64(
+      type,
+      C,
+      [right.x * directionSign, right.y * directionSign, right.z * directionSign],
+      D,
+      params,
+      baseIterations,
+      slicer,
+      { maxSteps: 96, focalLength },
+    );
+    const fwdOpen = hitFwd.hit || hitFwd.exhausted ? hitFwd.dist : 0;
+    const sideOpen = hitSide.hit || hitSide.exhausted ? hitSide.dist : 0;
+    const flightScale = computeVisualFlightScale(D, homeD, fwdOpen, sideOpen);
+    stepDist = Math.max(ulpFloor * 16, flightScale * stepFraction);
+    if ((hitSide.hit || hitSide.exhausted) && hitSide.dist > 0.3 * D) {
+      stepDist = Math.min(stepDist, Math.max(baseStep, hitSide.dist * 0.45));
+    }
+  }
   const rawPos: Vec3Tuple = [
     C[0] + right.x * (directionSign * stepDist),
     C[1] + right.y * (directionSign * stepDist),
