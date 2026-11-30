@@ -315,6 +315,8 @@ function compileWGSLModule(wgslSource, options = {}) {
         else if (op === '^') left = `((${left} ^ ${right}) >>> 0)`;
         else if (op === '&') left = `((${left} & ${right}) >>> 0)`;
         else if (op === '|') left = `((${left} | ${right}) >>> 0)`;
+        else if (op === '<<') left = `((${left} << ${right}) >>> 0)`;
+        else if (op === '>>') left = `((${left} >>> ${right}) >>> 0)`;
         else left = `(${left} ${op} ${right})`;
       }
       return left;

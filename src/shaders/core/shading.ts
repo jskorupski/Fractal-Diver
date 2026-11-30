@@ -92,7 +92,7 @@ export const WGSL_NORMAL_AO_STEP_BRANCHES = `else if (phase == 6) {
         if (fastNormal) {
           let rawNormal = vec3<f32>(d1 - hitCenterSigned, d2 - hitCenterSigned, d3 - hitCenterSigned);
           let rawNorm2 = dot(rawNormal, rawNormal);
-          let safeRaw = select(-rayDirection, rawNormal, rawNorm2 > 1e-24);
+          let safeRaw = select(-rayDirection, rawNormal, rawNorm2 > 1e-24 && (bitcast<u32>(rawNorm2) & 0x7f800000u) < 0x7f800000u);
           let unitNormal = normalize(safeRaw);
           hitNormal = select(unitNormal, -unitNormal, dot(unitNormal, rayDirection) > 0.0);
           break;
@@ -102,7 +102,7 @@ export const WGSL_NORMAL_AO_STEP_BRANCHES = `else if (phase == 6) {
         d4 = data.x;
         let rawNormal = k1 * d1 + k2 * d2 + k3 * d3 + k4 * d4;
         let rawNorm2 = dot(rawNormal, rawNormal);
-        let safeRaw = select(-rayDirection, rawNormal, rawNorm2 > 1e-24);
+        let safeRaw = select(-rayDirection, rawNormal, rawNorm2 > 1e-24 && (bitcast<u32>(rawNorm2) & 0x7f800000u) < 0x7f800000u);
         let unitNormal = normalize(safeRaw);
         hitNormal = select(unitNormal, -unitNormal, dot(unitNormal, rayDirection) > 0.0);
 
@@ -138,7 +138,8 @@ export const WGSL_LIGHTING_AND_HDR = `if (isHit) {
       let halfRaw = mainLightDir - rayDirection;
       let halfLen2 = dot(halfRaw, halfRaw);
       let halfVector = normalize(select(-rayDirection, halfRaw, halfLen2 > 1e-12));
-      let specular = pow(max(0.0, dot(normal, halfVector)), max(1.0, uniformLightFill.z)) * uniformLightFill.w;
+      let ndh = max(0.0, dot(normal, halfVector));
+      let specular = select(0.0, pow(ndh, max(1.0, uniformLightFill.z)), ndh > 1e-6) * uniformLightFill.w;
       let rimBase = clamp(1.0 - max(0.0, dot(normal, -rayDirection)), 0.0, 1.0);
       let rim2 = rimBase * rimBase;
       let rim = rim2 * rim2;
@@ -157,7 +158,7 @@ export const WGSL_LIGHTING_AND_HDR = `if (isHit) {
       let finalColor = clamp(rawColor * uniformColorOpts.x, vec3<f32>(0.0), vec3<f32>(4.0));
 
       if ((uniformRenderFlags & 2) != 0) {
-        let fogDist = totalDist / max(1.0, exp2(min(120.0, uniformLog2Zoom) * uniformAtmosphere.z));
+        let fogDist = totalDist / max(1.0, exp2(min(120.0, uniformLog2Zoom * uniformAtmosphere.z)));
         let fogFactor = exp(-max(0.0, fogDist - uniformAtmosphere.y) * uniformAtmosphere.x);
         return vec4<f32>(mix(uniformFogColor, finalColor, fogFactor), 1.0);
       }

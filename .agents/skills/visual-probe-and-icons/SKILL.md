@@ -12,7 +12,7 @@ Use this skill when inspecting live UI geometry across mobile/desktop viewports,
 ## 1. Prerequisites & Sandbox Constraints
 
 - **Dependencies**: `@playwright/test` and `tsx` (installed as devDependencies in `package.json`).
-- **System Chrome (`channel: 'chrome'`)**: Headless Chrome on macOS uses `--use-angle=metal`, `--enable-gpu-rasterization`, `--ignore-gpu-blocklist`, and `--enable-unsafe-webgpu` (falls back to bundled Chromium if system Chrome is unavailable).
+- **System Chrome (`channel: 'chrome'`)**: Headless Chrome on macOS enables `--use-angle=metal` (gated on `process.platform === 'darwin'`), alongside `--enable-gpu-rasterization`, `--ignore-gpu-blocklist`, and `--enable-unsafe-webgpu` (falling back to bundled Chromium if system Chrome is unavailable).
 - **Sandbox Execution**: Chromium child-process sandboxing and local `vite preview` TCP loopback binding (`127.0.0.1`) require running Chromium/Playwright scripts with **`BypassSandbox: true`** as standalone commands (never chained with `npm run build` in the same shell call — run `npm run build` first with `BypassSandbox: false`).
 - **Output Directory Scope**: Always direct `--out-dir` / `--out` paths that will be inspected with `read_file` to `<appDataDir>/brain/<conversation-id>/scratch/...` (or `<appDataDir>/brain/<conversation-id>/...` when embedding in an artifact, or omit `--out-dir` / `--out` to use gitignored `test-results/...`). Never write or read temporary probe outputs in `/tmp`, `/var/tmp`, or `/var/folders`.
 - **Antigravity Remote Proxy Image Limit (`<= 1.4 MB`)**: Antigravity Remote's upstream proxy enforces a `2 MiB` (`2,097,152`-byte) reassembly cap on proxied image reads. Both `scripts/ui-probe.ts` and `scripts/generate-icons.ts` automatically check every generated preview image & contact sheet via `ensureRemoteSafePreviewImage()` (`scripts/lib/preview-image-limit.ts`), keeping files `<= 1.4 MB` untouched as lossless PNG and compressing only oversized outputs to crisp JPEG (pass `--no-compress-previews` or `--max-preview-bytes <n>` to `probe:ui` if needed). Before linking any ad-hoc scratch screenshot or contact sheet to the user, run `npm run preview:compress -- <path...>` (optionally `--replace`) and link the returned remote-safe path.
@@ -50,7 +50,7 @@ npm run probe:ui -- --view-json '{"fractalType":4,"zoom":0.27,"offset":[-3.0,0.0
 # Full preset matrix across all scenes and viewports
 npm run probe:ui -- --scene catalog,parameters,slicer,debug,select-open --viewports all --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
 
-# Bundle byte audit, 0-RAF idle sleep, settled/mid-accum drag-start latency, 60-frame orbit+zoom, Fly-hold, and production DF64 smoke check
+# Bundle byte audit, 0-RAF idle sleep, drag-start/Fly FPS, DF64 kernel badge smoke check, and 6-fractal live WebGPU precision audit
 npm run probe:perf -- --out <appDataDir>/brain/<conversation-id>/scratch/perf-report.json
 ```
 
@@ -86,6 +86,6 @@ After regenerating assets, rebuild `dist/` (`npm run build`) and verify with `np
 
 ## 5. Session Pitfalls & Camera/Color Math
 
-- **Raymarcher 3-Limb & Scale Framing**: `deltaFrac = rayDirection * (totalDist * uniformWorldScale)` with `uniformWorldScale = focusDist / 5.0 = 1.0 / zoom` and `uniformLog2Zoom = log2(zoom)`; Mode 0 evaluates `pt = uniformOriginHi + (uniformOriginLo + deltaFrac)` while Mode 1 evaluates 3-limb `ptDf = makePointDf(uniformOriginHi, uniformOriginLo, uniformOriginSub, deltaFrac, uniformZeroGuard)` (`src/shaders/`). Larger `zoom` (smaller `focusDist`) zooms **in**; `offset = position + forward * focusDist`.
+- **Raymarcher 3-Limb & Scale Framing**: `deltaFrac = rayDirection * (totalDist * uniformWorldScale)` with `uniformWorldScale = focusDist / 5.0 = 1.0 / zoom` and `uniformLog2Zoom = log2(zoom)`; Mode 0 evaluates `pt = uniformOriginHi + dfBarrier3(uniformOriginLo + deltaFrac, zeroMask)` while Mode 1 evaluates 3-limb `ptDf = makePointDf(uniformOriginHi, uniformOriginLo, uniformOriginSub, deltaFrac, zeroMask)` (`src/shaders/`). Larger `zoom` (smaller `focusDist`) zooms **in**; `offset = position + forward * focusDist`.
 - **Orbit-Trap Color Polarity**: `hitOrbitTrap` near `0.0` (deep cavities and folds) maps to `baseColor`, while `1.0` (outer architectural surfaces) maps to `accentColor`.
 - **Playwright Context & Local Binary Hygiene**: Always allocate browser contexts with `createConfiguredContext(...)` (`scripts/lib/agent-harness.ts`) so `globalThis.__name` is defined before `page.evaluate()`, run local scripts via `./node_modules/.bin/*` or `npm run ...` (never `npx` online lookups), and run `npm run build` (`BypassSandbox: false`) before standalone Chromium scripts (`BypassSandbox: true`).

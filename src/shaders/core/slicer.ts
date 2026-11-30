@@ -11,15 +11,18 @@ import type { ShaderRegime } from '../fractals/types.ts';
  */
 export function buildSlicerOriginBlock(regime: ShaderRegime): string {
   const sMaskExpr = `let sMask = select(select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), uniformSlicerAxis == 1), vec3<f32>(1.0, 0.0, 0.0), uniformSlicerAxis == 0);
-      let dirAxis = dot(rayDirection, sMask);`;
+      let dirAxis = select(select(rayDirection.z, rayDirection.y, uniformSlicerAxis == 1), rayDirection.x, uniformSlicerAxis == 0);
+      let origHiAxis = select(select(uniformOriginHi.z, uniformOriginHi.y, uniformSlicerAxis == 1), uniformOriginHi.x, uniformSlicerAxis == 0);
+      let origLoAxis = select(select(uniformOriginLo.z, uniformOriginLo.y, uniformSlicerAxis == 1), uniformOriginLo.x, uniformSlicerAxis == 0);
+      let zeroMask = bitcast<u32>(abs(uniformZeroGuard));`;
   if (regime === 'f32') {
     return `${sMaskExpr}
-      let origAxisFrac = (dot(uniformOriginHi, sMask) - uniformSlicerOffset) + dot(uniformOriginLo, sMask);`;
+      let origAxisFrac = dfBarrier(origHiAxis - uniformSlicerOffset, zeroMask) + origLoAxis;`;
   }
   return `${sMaskExpr}
-      let zeroMask = bitcast<u32>(abs(uniformZeroGuard));
-      let oAxisDf = dfAddF32(dfSubF32(vec2<f32>(dot(uniformOriginHi, sMask), dot(uniformOriginLo, sMask)), uniformSlicerOffset, zeroMask), dot(uniformOriginSub, sMask), zeroMask);
-      let origAxisFrac = oAxisDf.x + oAxisDf.y;`;
+      let origSubAxis = select(select(uniformOriginSub.z, uniformOriginSub.y, uniformSlicerAxis == 1), uniformOriginSub.x, uniformSlicerAxis == 0);
+      let oAxisDf = dfAddF32(dfSubF32(vec2<f32>(origHiAxis, origLoAxis), uniformSlicerOffset, zeroMask), origSubAxis, zeroMask);
+      let origAxisFrac = dfBarrier(oAxisDf.x + oAxisDf.y, zeroMask);`;
 }
 
 /**
@@ -129,9 +132,7 @@ export function buildSlicerEvalBlock(fractalDataFnName: string): string {
 /** World-axis CSG post-DE clipping snippet for `getFractalDataF32`. */
 export const WGSL_SLICER_CSG_F32 = `if (abs(slicerEnabled) > 0.5) {
       let sSign = select(-1.0, 1.0, slicerEnabled > 0.0);
-      var axisCoord = pt.z;
-      if (slicerAxis == 0) { axisCoord = pt.x; }
-      else if (slicerAxis == 1) { axisCoord = pt.y; }
+      let axisCoord = select(select(pt.z, pt.y, slicerAxis == 1), pt.x, slicerAxis == 0);
       let planeWorld = (axisCoord - slicerOffset) * exp2(log2Zoom) * sSign;
       data.x = max(data.x, -planeWorld);
     }`;
@@ -139,9 +140,10 @@ export const WGSL_SLICER_CSG_F32 = `if (abs(slicerEnabled) > 0.5) {
 /** World-axis CSG post-DE clipping snippet for `getFractalDataDf64`. */
 export const WGSL_SLICER_CSG_DF64 = `if (abs(slicerEnabled) > 0.5) {
       let sSign = select(-1.0, 1.0, slicerEnabled > 0.0);
-      var axisCoord = vec2<f32>(ptDf.hi.z, ptDf.lo.z);
-      if (slicerAxis == 0) { axisCoord = vec2<f32>(ptDf.hi.x, ptDf.lo.x); }
-      else if (slicerAxis == 1) { axisCoord = vec2<f32>(ptDf.hi.y, ptDf.lo.y); }
+      let axisCoord = vec2<f32>(
+        select(select(ptDf.hi.z, ptDf.hi.y, slicerAxis == 1), ptDf.hi.x, slicerAxis == 0),
+        select(select(ptDf.lo.z, ptDf.lo.y, slicerAxis == 1), ptDf.lo.x, slicerAxis == 0)
+      );
       let planeFrac = dfSubF32(axisCoord, slicerOffset, zeroMask);
       let planeWorld = (planeFrac.x + planeFrac.y) * exp2(log2Zoom) * sSign;
       data.x = max(data.x, -planeWorld);

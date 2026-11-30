@@ -208,7 +208,7 @@ struct O{p:vec4f,r:vec4f,s:vec4f}
 @group(0) @binding(0) var<uniform> u:I;
 @group(0) @binding(1) var<storage,read_write> o:O;
 fn br(x:f32,g:u32)->f32{return bitcast<f32>(bitcast<u32>(x)^g);}
-fn sp(a:f32,b:f32,p:f32,g:u32)->f32{let h=bitcast<f32>(bitcast<u32>(a)&0xfffff000u);let l=a-h;let j=bitcast<f32>(bitcast<u32>(b)&0xfffff000u);let k=b-j;return br(br(br(h*j-p,g)+h*k,g)+l*j,g)+l*k;}
+fn sp(a:f32,b:f32,p:f32,g:u32)->f32{let h=bitcast<f32>(bitcast<u32>(a)&0xfffff000u);let l=br(a-h,g);let j=bitcast<f32>(bitcast<u32>(b)&0xfffff000u);let k=br(b-j,g);return br(br(br(br(h*j-p,g)+h*k,g)+l*j,g)+l*k,g);}
 @compute @workgroup_size(1) fn main(){let g=bitcast<u32>(abs(u.g.x));let a=u.a;let b=u.b;let p=vec4f(br(a.x*b.x,g),br(a.y*b.y,g),br(a.z*b.z,g),br(a.w*b.w,g));o.p=p;o.r=vec4f(fma(a.x,b.x,-p.x),fma(a.y,b.y,-p.y),fma(a.z,b.z,-p.z),fma(a.w,b.w,-p.w));o.s=vec4f(sp(a.x,b.x,p.x,g),sp(a.y,b.y,p.y,g),sp(a.z,b.z,p.z,g),sp(a.w,b.w,p.w,g));}`;
 
 /** Four operand pairs (`a[0..3]`, `b[0..3]`, `g[0..3]=0`) whose exact products have non-zero low-24-bit residuals. */
@@ -322,7 +322,10 @@ export function probeHardwareFmaKernel(device: unknown): Promise<Df64KernelMode>
       }
 
       const mapOk = await Promise.race<boolean>([
-        Promise.resolve(readBuf.mapAsync(MAP_READ)).then(() => true),
+        Promise.resolve(readBuf.mapAsync(MAP_READ)).then(
+          () => true,
+          () => false,
+        ),
         new Promise<boolean>((resolve) => {
           timer = setTimeout(() => resolve(false), FMA_PROBE_TIMEOUT_MS);
         }),

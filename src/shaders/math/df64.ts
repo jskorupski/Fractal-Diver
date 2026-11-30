@@ -23,22 +23,14 @@ export const WGSL_DF64_TYPES_HEAD = `
   const LN2_HI: f32 = 0.6931471824645996;
   const LN2_LO: f32 = -1.9046542121259336e-9;
 
-  // --- Fast-Math Barrier & Double-Float (df64) Primitives ---
+  // --- Fast-Math Barriered Double-Float (df64) Primitives ---
   // g = bitcast<u32>(abs(uniformZeroGuard)) is hoisted once per evaluation so dfBarrier
-  // compiles to a single integer XOR (zero per-op abs) that blocks -ffast-math folding.
-
-  fn dfBarrier(x: f32, g: u32) -> f32 {
-    return bitcast<f32>(bitcast<u32>(x) ^ g);
-  }
-
-  fn dfBarrier3(v: vec3<f32>, g: u32) -> vec3<f32> {
-    return vec3<f32>(dfBarrier(v.x, g), dfBarrier(v.y, g), dfBarrier(v.z, g));
-  }
+  // (in WGSL_SHARED_CONSTANTS) compiles to a single integer XOR that blocks -ffast-math folding.
 
   fn dfQuickTwoSum(a: f32, b: f32, g: u32) -> vec2<f32> {
     let s = dfBarrier(a + b, g);
     let v = dfBarrier(s - a, g);
-    return vec2<f32>(s, b - v);
+    return vec2<f32>(s, dfBarrier(b - v, g));
   }
 
   fn dfTwoSum(a: f32, b: f32, g: u32) -> vec2<f32> {
@@ -46,7 +38,8 @@ export const WGSL_DF64_TYPES_HEAD = `
     let v = dfBarrier(s - a, g);
     let sv = dfBarrier(s - v, g);
     let e1 = dfBarrier(a - sv, g);
-    return vec2<f32>(s, e1 + (b - v));
+    let e2 = dfBarrier(b - v, g);
+    return vec2<f32>(s, dfBarrier(e1 + e2, g));
   }
 `;
 
@@ -57,22 +50,22 @@ export const WGSL_DF64_TWO_PROD_SPLIT = `
   fn dfTwoProd(a: f32, b: f32, g: u32) -> vec2<f32> {
     let p = dfBarrier(a * b, g);
     let ah = bitcast<f32>(bitcast<u32>(a) & 0xfffff000u);
-    let al = a - ah;
+    let al = dfBarrier(a - ah, g);
     let bh = bitcast<f32>(bitcast<u32>(b) & 0xfffff000u);
-    let bl = b - bh;
+    let bl = dfBarrier(b - bh, g);
     let e1 = dfBarrier(ah * bh - p, g);
     let e2 = dfBarrier(e1 + ah * bl, g);
     let e3 = dfBarrier(e2 + al * bh, g);
-    return vec2<f32>(p, e3 + al * bl);
+    return vec2<f32>(p, dfBarrier(e3 + al * bl, g));
   }
 
   fn dfTwoSqr(a: f32, g: u32) -> vec2<f32> {
     let p = dfBarrier(a * a, g);
     let ah = bitcast<f32>(bitcast<u32>(a) & 0xfffff000u);
-    let al = a - ah;
+    let al = dfBarrier(a - ah, g);
     let e1 = dfBarrier(ah * ah - p, g);
     let e2 = dfBarrier(e1 + (2.0 * ah) * al, g);
-    return vec2<f32>(p, e2 + al * al);
+    return vec2<f32>(p, dfBarrier(e2 + al * al, g));
   }
 `;
 
@@ -81,12 +74,12 @@ export const WGSL_DF64_TWO_PROD_SPLIT = `
 export const WGSL_DF64_TWO_PROD_FMA = `
   fn dfTwoProd(a: f32, b: f32, g: u32) -> vec2<f32> {
     let p = dfBarrier(a * b, g);
-    return vec2<f32>(p, fma(a, b, -p));
+    return vec2<f32>(p, dfBarrier(fma(a, b, -p), g));
   }
 
   fn dfTwoSqr(a: f32, g: u32) -> vec2<f32> {
     let p = dfBarrier(a * a, g);
-    return vec2<f32>(p, fma(a, a, -p));
+    return vec2<f32>(p, dfBarrier(fma(a, a, -p), g));
   }
 `;
 
@@ -130,7 +123,7 @@ export const WGSL_DF64_TYPES_TAIL = `
     let invB = 1.0 / b.x;
     let q1 = dfBarrier(a.x * invB, g);
     let r = dfSub(a, dfMulF32(b, q1, g), g);
-    return dfQuickTwoSum(q1, (r.x + r.y) * invB, g);
+    return dfQuickTwoSum(q1, dfBarrier((r.x + r.y) * invB, g), g);
   }
 
   fn dfSqrt(a: vec2<f32>, g: u32) -> vec2<f32> {
@@ -138,7 +131,7 @@ export const WGSL_DF64_TYPES_TAIL = `
     let x = dfBarrier(sqrt(a.x), g);
     let x2 = dfTwoSqr(x, g);
     let diff = dfSub(a, x2, g);
-    let dx = (diff.x + diff.y) / (2.0 * x);
+    let dx = dfBarrier((diff.x + diff.y) / (2.0 * x), g);
     return dfQuickTwoSum(x, dx, g);
   }
 
@@ -147,12 +140,12 @@ export const WGSL_DF64_TYPES_TAIL = `
     let y = dfBarrier(inverseSqrt(a.x), g);
     let ay2 = dfMul(a, dfTwoSqr(y, g), g);
     let diff = dfAddF32(-ay2, 1.0, g);
-    return dfQuickTwoSum(y, (diff.x + diff.y) * (0.5 * y), g);
+    return dfQuickTwoSum(y, dfBarrier((diff.x + diff.y) * (0.5 * y), g), g);
   }
 
   fn dfFract(t: vec2<f32>, g: u32) -> vec2<f32> {
-    let fh = t.x - trunc(t.x);
-    let fy = t.y - trunc(t.y);
+    let fh = dfBarrier(t.x - trunc(t.x), g);
+    let fy = dfBarrier(t.y - trunc(t.y), g);
     var r = dfTwoSum(fh, fy, g);
     if (r.x > 1.0 || (r.x == 1.0 && r.y >= 0.0)) { r = dfAddF32(r, -1.0, g); }
     if (r.x < 0.0 || (r.x == 0.0 && r.y < 0.0)) { r = dfAddF32(r, 1.0, g); }
@@ -165,13 +158,14 @@ export const WGSL_DF64_TYPES_TAIL = `
     let v = dfBarrier3(s - a, g);
     let sv = dfBarrier3(s - v, g);
     let e1 = dfBarrier3(a - sv, g);
-    return df3(s, e1 + (b - v));
+    let e2 = dfBarrier3(b - v, g);
+    return df3(s, dfBarrier3(e1 + e2, g));
   }
 
   fn dfQuickTwoSum3(a: vec3<f32>, b: vec3<f32>, g: u32) -> df3 {
     let s = dfBarrier3(a + b, g);
     let v = dfBarrier3(s - a, g);
-    return df3(s, b - v);
+    return df3(s, dfBarrier3(b - v, g));
   }
 
   fn df3Add(a: df3, b: df3, g: u32) -> df3 {
@@ -293,13 +287,16 @@ export const WGSL_DF64_TRANSCENDENTALS = `
     let invM = 1.0 / max(abs(x.x), abs(y.x));
     let xs = dfMulF32(x, invM, g);
     let ys = dfMulF32(y, invM, g);
-    let a = atan2(ys.x, xs.x);
+    let a = dfBarrier(atan2(ys.x, xs.x), g);
     let sc = dfSinCos(vec2<f32>(a, 0.0), g);
     let s = vec2<f32>(sc.x, sc.y);
     let c = vec2<f32>(sc.z, sc.w);
     let num = dfSub(dfMul(ys, c, g), dfMul(xs, s, g), g);
     let den = dfAdd(dfMul(xs, c, g), dfMul(ys, s, g), g);
-    return dfAddF32(dfDiv(num, den, g), a, g);
+    let q = dfDiv(num, den, g);
+    let q2 = dfBarrier(q.x * q.x, g);
+    let qCorr = dfAddF32(q, -(q2 * q.x) * 0.33333334, g);
+    return dfAddF32(qCorr, a, g);
   }
 
   fn dfExp(x: vec2<f32>, g: u32) -> vec2<f32> {
@@ -317,20 +314,36 @@ export const WGSL_DF64_TRANSCENDENTALS = `
     poly = dfAdd(dfMul(poly, r, g), vec2<f32>(0.5, 0.0), g);
     poly = dfAdd(dfMul(poly, r, g), vec2<f32>(1.0, 0.0), g);
     let expR = dfAddF32(dfMul(poly, r, g), 1.0, g);
-    return dfMulF32(expR, exp2(k), g);
+    let ki = i32(k);
+    let k1 = i32(ki / 2);
+    let k2 = ki - k1;
+    let s1 = bitcast<f32>(u32(k1 + 127) << 23u);
+    let s2 = bitcast<f32>(u32(k2 + 127) << 23u);
+    return vec2<f32>(dfBarrier(dfBarrier(expR.x * s1, g) * s2, g), dfBarrier(dfBarrier(expR.y * s1, g) * s2, g));
   }
 
   fn dfLog(x: vec2<f32>, g: u32) -> vec2<f32> {
     if (x.x < 1.1754944e-38) { return vec2<f32>(-100.0, 0.0); }
-    let e = floor(log2(x.x));
-    let eHalf = floor(e * 0.5);
-    let m = dfMulF32(dfMulF32(x, exp2(-eHalf), g), exp2(-(e - eHalf)), g);
-    let a = log(m.x);
+    var ef = floor(log2(x.x));
+    let ei = i32(ef);
+    let eHalf = i32(ei / 2);
+    let s1 = bitcast<f32>(u32(127 - eHalf) << 23u);
+    let s2 = bitcast<f32>(u32(127 - (ei - eHalf)) << 23u);
+    var m = vec2<f32>(dfBarrier(dfBarrier(x.x * s1, g) * s2, g), dfBarrier(dfBarrier(x.y * s1, g) * s2, g));
+    if (m.x >= 2.0) {
+      m = m * 0.5;
+      ef = ef + 1.0;
+    } else if (m.x < 1.0) {
+      m = m * 2.0;
+      ef = ef - 1.0;
+    }
+    let a = dfBarrier(log(m.x), g);
     let ea = dfExp(vec2<f32>(a, 0.0), g);
-    let rel = dfDiv(dfSub(m, ea, g), ea, g);
-    let corr = dfSub(rel, dfMulF32(dfSqr(rel, g), 0.5, g), g);
-    let lnM = dfAddF32(corr, a, g);
-    return dfAdd(lnM, dfMulF32(vec2<f32>(LN2_HI, LN2_LO), e, g), g);
+    let u = dfDiv(dfSub(m, ea, g), dfAdd(m, ea, g), g);
+    let u2 = dfBarrier(u.x * u.x, g);
+    let lnCorr = dfMulF32(dfAddF32(u, (u2 * u.x) * 0.33333334, g), 2.0, g);
+    let lnM = dfAddF32(lnCorr, a, g);
+    return dfAdd(lnM, dfMulF32(vec2<f32>(LN2_HI, LN2_LO), ef, g), g);
   }
 `;
 

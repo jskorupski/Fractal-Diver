@@ -91,7 +91,8 @@ export const MANDELBOX_SHADER: FractalShaderModule = {
         break;
       }
       if (coneWorld > 0.0 && kCone > 0.0 && i >= 5 && dot(z, z) <= 16.0) {
-        let coneRatio = scaleFactor * (coneWorld * exp2(scaleLog2 - log2Zoom));
+        let log2ConeRatio = log2(max(1e-30, scaleFactor)) + scaleLog2 - log2Zoom + log2(coneWorld);
+        let coneRatio = exp2(min(20.0, log2ConeRatio));
         if (coneRatio >= 0.33 * kCone) {
           hasBlend = true;
           blendW = 1.0 - smoothstep(0.33 * kCone, kCone, coneRatio);
@@ -102,10 +103,10 @@ export const MANDELBOX_SHADER: FractalShaderModule = {
 
     let lenD = length(z) / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
     let dCurr = select(max(0.0, lenD - 20.0 * exp2(log2Zoom)), lenD, didIter);
-    let trapCurr = clamp(sqrt(orbitTrap) * 2.0, 0.0, 1.0);
+    let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) * 2.0, 0.0, 1.0);
     if (hasBlend) {
       let dPrev = length(prevZ) / max(1e-30, prevScale) * exp2(log2Zoom - prevScaleLog2);
-      let trapPrev = clamp(sqrt(prevTrap) * 2.0, 0.0, 1.0);
+      let trapPrev = clamp(sqrt(max(0.0, prevTrap)) * 2.0, 0.0, 1.0);
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
     }
     return vec2<f32>(dCurr, trapCurr);
@@ -195,7 +196,8 @@ export const MANDELBOX_SHADER: FractalShaderModule = {
         break;
       }
       if (coneWorld > 0.0 && kCone > 0.0 && i >= 5 && dot(z.hi, z.hi) <= 16.0) {
-        let coneRatio = scaleFactor * (coneWorld * exp2(scaleLog2 - log2Zoom));
+        let log2ConeRatio = log2(max(1e-30, scaleFactor)) + scaleLog2 - log2Zoom + log2(coneWorld);
+        let coneRatio = exp2(min(20.0, log2ConeRatio));
         if (coneRatio >= 0.33 * kCone) {
           hasBlend = true;
           blendW = 1.0 - smoothstep(0.33 * kCone, kCone, coneRatio);
@@ -207,11 +209,11 @@ export const MANDELBOX_SHADER: FractalShaderModule = {
     let zLen = df3Length(z, g);
     let lenD = (zLen.x + zLen.y) / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
     let dCurr = select(max(0.0, lenD - 20.0 * exp2(log2Zoom)), lenD, didIter);
-    let trapCurr = clamp(sqrt(orbitTrap) * 2.0, 0.0, 1.0);
+    let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) * 2.0, 0.0, 1.0);
     if (hasBlend) {
       let pLen = df3Length(prevZ, g);
       let dPrev = (pLen.x + pLen.y) / max(1e-30, prevScale) * exp2(log2Zoom - prevScaleLog2);
-      let trapPrev = clamp(sqrt(prevTrap) * 2.0, 0.0, 1.0);
+      let trapPrev = clamp(sqrt(max(0.0, prevTrap)) * 2.0, 0.0, 1.0);
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
     }
     return vec2<f32>(dCurr, trapCurr);

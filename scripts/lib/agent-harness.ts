@@ -28,7 +28,7 @@ export {
 };
 
 export const WEBGPU_CHROME_ARGS = [
-  '--use-angle=metal',
+  ...(process.platform === 'darwin' ? ['--use-angle=metal'] : []),
   '--enable-gpu-rasterization',
   '--ignore-gpu-blocklist',
   '--enable-unsafe-webgpu',

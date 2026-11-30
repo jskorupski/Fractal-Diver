@@ -9,6 +9,9 @@ import ts from 'typescript';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { wgslCompactPlugin } from '../../vite.config';
 import { getRenderFractalDf64, renderFractal, renderFractalDf64, renderFractalF32 } from './fractalEngine';
+import { WGSL_SHARED_CONSTANTS } from './math/shared';
+import { buildDf64Helpers } from './math/df64';
+import { WGSL_TF72_HELPERS } from './math/tf72';
 import { evalFractalDE64 } from '../utils/cpuFractalDE';
 import { FRACTAL_CONFIGS } from '../constants/fractals';
 
@@ -301,6 +304,8 @@ function compileWGSLModule(wgslSource: string, options: { f32Mode?: boolean } = 
         else if (op === '^') left = `((${left} ^ ${right}) >>> 0)`;
         else if (op === '&') left = `((${left} & ${right}) >>> 0)`;
         else if (op === '|') left = `((${left} | ${right}) >>> 0)`;
+        else if (op === '<<') left = `((${left} << ${right}) >>> 0)`;
+        else if (op === '>>') left = `((${left} >>> ${right}) >>> 0)`;
         else left = `(${left} ${op} ${right})`;
       }
       return left;
@@ -1911,7 +1916,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       expect(Math.abs(mbNearF32.x - mbNearDf64.x)).toBeLessThan(1e-4);
 
       // 6. hubbardDouadyDist clamps Julia negative distances at -2.0 * zoomScale even when pLen > 2.0
-      expect(hubbardDouadyDist(0.25, 0.0, 1e-10, 0.0, 3.0, 0.0, 0.5, 0.2, 2.0, 1.8)).toBeGreaterThanOrEqual(-2.0 - 1e-5);
+      expect(hubbardDouadyDist(0.25, 0.0, 1e-10, 0.0, 3.0, 0.0, 0.5, 0.2, 2.0, 1.8, 0)).toBeGreaterThanOrEqual(-2.0 - 1e-5);
 
       // 7. Single-pass linear HDR emission: key-lit white surface exceeds old 0.84 double-ACES ceiling while staying <= 4.0
       const { vec2: v2h, vec3: v3h, vec4: v4h, mat3x3: m3h, renderFractalF32: runHdr } = shaderSlimF32;
@@ -3161,6 +3166,187 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       });
       expect(luma(pxPeelFarNorm)).toBe(0);
       expect(luma(pxPeelFarInv)).toBeGreaterThan(0.05);
+    });
+  });
+
+  describe('Cross-Platform Fast-Math Hardening & Numerical Precision Regressions', () => {
+    it('barriers every df64/tf72/shared error term and bans fast-math-elidable NaN checks or fma in SPLIT', () => {
+      const splitLib = buildDf64Helpers(false);
+      const fmaLib = buildDf64Helpers(true);
+
+      // dfQuickTwoSum / dfQuickTwoSum3 barrier b - v
+      expect(splitLib).toMatch(/fn dfQuickTwoSum[\s\S]*?return vec2<f32>\(s,\s*dfBarrier\(b - v,\s*g\)\)/);
+      expect(splitLib).toMatch(/fn dfQuickTwoSum3[\s\S]*?return df3\(s,\s*dfBarrier3\(b - v,\s*g\)\)/);
+      // dfTwoSum / dfTwoSum3 barrier both e2 = b - v and e1 + e2
+      expect(splitLib).toMatch(/fn dfTwoSum[\s\S]*?let e2 = dfBarrier\(b - v,\s*g\);\s*return vec2<f32>\(s,\s*dfBarrier\(e1 \+ e2,\s*g\)\)/);
+      expect(splitLib).toMatch(/fn dfTwoSum3[\s\S]*?let e2 = dfBarrier3\(b - v,\s*g\);\s*return df3\(s,\s*dfBarrier3\(e1 \+ e2,\s*g\)\)/);
+      // SPLIT dfTwoProd/dfTwoSqr barrier al, bl, and final tail
+      expect(splitLib).toMatch(/let al = dfBarrier\(a - ah,\s*g\)/);
+      expect(splitLib).toMatch(/let bl = dfBarrier\(b - bh,\s*g\)/);
+      expect(splitLib).toMatch(/return vec2<f32>\(p,\s*dfBarrier\(e3 \+ al \* bl,\s*g\)\)/);
+      expect(splitLib).not.toMatch(/\bfma\s*\(/);
+      // FMA kernel barriers fma(..., -p)
+      expect(fmaLib).toContain('dfBarrier(fma(a, b, -p), g)');
+      expect(fmaLib).toContain('dfBarrier(fma(a, a, -p), g)');
+      // Bit-constructed exact exp2 scaling and barriered initial guesses (immune to fast::exp2 / fast::log)
+      expect(splitLib).toContain('bitcast<f32>(u32(k1 + 127) << 23u)');
+      expect(splitLib).toContain('bitcast<f32>(u32(127 - eHalf) << 23u)');
+      expect(splitLib).toContain('dfBarrier(log(m.x), g)');
+      expect(splitLib).toContain('dfBarrier(atan2(ys.x, xs.x), g)');
+      // tfMengerFoldCoord barriers p - trunc(p)
+      expect(WGSL_TF72_HELPERS).toContain('dfBarrier(p0.x - trunc(p0.x), g)');
+      expect(WGSL_TF72_HELPERS).toContain('dfTwoSum(dfBarrier(f1y + f2y, g), tail, g)');
+      expect(WGSL_SHARED_CONSTANTS).toContain('dfBarrier(radius - 1.0, g)');
+
+      // Assembled shaders use bitcast NaN/Inf check and FTZ-safe sign-change test
+      expect(wgslDf64Code).toContain('(bitcast<u32>(signedDist) & 0x7f800000u) == 0x7f800000u');
+      expect(wgslDf64Code).not.toContain('!(signedDist >= 0.0 || signedDist < 0.0)');
+      expect(wgslF32Code).toContain('originHi + dfBarrier3(originLo + deltaFrac, zeroMask)');
+      expect(wgslCode).toContain('originHi + dfBarrier3(originLo + deltaFrac, zeroMask)');
+    });
+
+    it('preserves dfExp/dfLog roundtrip, dfAtan2 quadrants, and hubbardDouadyDist Artanh continuity near r=1', () => {
+      const { vec2, dfExp, dfLog, dfAtan2, hubbardDouadyDist } = shaderF32;
+
+      for (const x of [-45.25, -18.75, -0.34, 0.0, 0.34, 1.234567, 19.5, 48.125]) {
+        const [xh, xl] = split3Limbs(x);
+        const ex = dfExp(vec2(xh, xl), 0);
+        expect(Math.abs((ex.x + ex.y) - Math.exp(x)) / Math.max(1e-30, Math.exp(x))).toBeLessThan(1e-12);
+        const lx = dfLog(ex, 0);
+        expect(Math.abs((lx.x + lx.y) - x)).toBeLessThan(1e-11);
+      }
+
+      // Exact powers of 2 stay accurate in dfLog even across negative/positive exponents
+      for (const p of [-30, -1, 0, 1, 20, 42]) {
+        const v = Math.pow(2, p);
+        const [vh, vl] = split3Limbs(v);
+        const lg = dfLog(vec2(vh, vl), 0);
+        expect(Math.abs((lg.x + lg.y) - p * Math.LN2)).toBeLessThan(1e-12);
+      }
+
+      // Four quadrants for dfAtan2
+      for (const ang of [-2.9, -1.7, -0.4, 0.4, 1.7, 2.9]) {
+        const [sh, sl] = split3Limbs(Math.sin(ang));
+        const [ch, cl] = split3Limbs(Math.cos(ang));
+        const res = dfAtan2(vec2(sh, sl), vec2(ch, cl), 0);
+        expect(Math.abs((res.x + res.y) - ang)).toBeLessThan(1e-12);
+      }
+
+      // hubbardDouadyDist Artanh 3-term series continuity across [0.7501 .. 1.2499]
+      for (const r of [0.7501, 0.85, 0.999, 1.0, 1.001, 1.15, 1.2499]) {
+        const d = hubbardDouadyDist(Math.fround(r), 0.0, 1.0, 0.0, 1.5, 0.0, 1.0, 1.0, 2.2, 2.05, 0);
+        const exact = Math.fround(r) * Math.log(Math.fround(r));
+        expect(Math.abs(d - exact)).toBeLessThan(2e-6);
+      }
+      // Inside vs outside sign at r == 1.0 driven strictly by rLo
+      expect(hubbardDouadyDist(1.0, -1e-6, 1.0, 0.0, 1.5, 0.0, 0.4, 0.15, 2.2, 2.05, 0)).toBeLessThan(0.0);
+      expect(hubbardDouadyDist(1.0, 1e-6, 1.0, 0.0, 1.5, 0.0, 0.4, 0.15, 2.2, 2.05, 0)).toBeGreaterThan(0.0);
+    });
+
+    it('keeps getMandelbulbF32 exact integer squaring coherent with fractional powers and guards extreme fog exponents', () => {
+      const { vec3, df3, getMandelbulbF32, getMandelbulbDf64, getMengerSpongeTf } = shaderF32;
+      const oBulb = splitOrigin3([1.15, -0.35, 0.42], vec3);
+
+      for (const power of [1, 5, 8]) {
+        const pInt = getMandelbulbF32(vec3(1.15, -0.35, 0.42), power, 0.0, 0.0, 8.0, 0.0, 0.0, 256.0);
+        const pFrac = getMandelbulbF32(vec3(1.15, -0.35, 0.42), power + 1e-4, 0.0, 0.0, 8.0, 0.0, 0.0, 256.0);
+        expect(Number.isFinite(pInt.x)).toBe(true);
+        expect(Math.abs(pInt.x - pFrac.x)).toBeLessThan(2e-4);
+
+        const dInt = getMandelbulbDf64(df3(oBulb.hi, oBulb.lo), power, 0.0, 0.0, 8.0, 0.0, 0.0, 64.0, 0);
+        const dFrac = getMandelbulbDf64(df3(oBulb.hi, oBulb.lo), power + 1e-4, 0.0, 0.0, 8.0, 0.0, 0.0, 64.0, 0);
+        expect(Number.isFinite(dInt.x)).toBe(true);
+        expect(Math.abs(dInt.x - dFrac.x)).toBeLessThan(2e-4);
+      }
+
+      // Menger TF72 at deep zoom (zoom = 1e12, scale=3) stays finite & non-zero without FTZ underflow
+      const mengerCam = [0.6666666666666666, 0.6666666666666666, 0.6666666666666666] as const;
+      const mOrig = splitOrigin3([...mengerCam], vec3);
+      const mVal = getMengerSpongeTf(
+        mOrig.hi,
+        mOrig.lo,
+        mOrig.sub,
+        vec3(0, 0, -1e-12),
+        3.0,
+        1.0,
+        0.0,
+        28.0,
+        Math.log2(1e12),
+        1e-3,
+        6.0,
+        0,
+      );
+      expect(Number.isFinite(mVal.x)).toBe(true);
+
+      // Fog exp2 clamp outside log2Zoom * falloff avoids Inf even at log2Zoom=100, falloff=2.0
+      const { vec2: v2e, vec3: v3e, vec4: v4e, mat3x3: m3e, renderFractalF32: runFogExtreme } = shaderSlimF32;
+      const oFog = splitOrigin3([0, 0, -5], v3e);
+      const extremeFogPx = runFogExtreme(
+        v2e(0.5, 0.5),
+        v2e(400, 300),
+        0,
+        oFog.hi,
+        oFog.lo,
+        oFog.sub,
+        Math.pow(2, -100),
+        100.0,
+        m3e(1, 0, 0, 0, 1, 0, 0, 0, 1),
+        0.0,
+        0,
+        v2e(0, 0),
+        0,
+        0.0,
+        0,
+        8.0,
+        10.0,
+        1.0,
+        64.0,
+        128.0,
+        0.001,
+        0.0002,
+        0.0,
+        0.0,
+        2,
+        v4e(1.5, 8.0, 0.0, 0.0),
+        v3e(0.5, 0.5, 0.5),
+        v3e(1, 1, 1),
+        v4e(0.48507125, 0.72760688, -0.48507125, 0.65),
+        v4e(0.22, 0.13, 32.0, 0.12),
+        v4e(1.35, 0.15, 0.06, 0.0),
+        v4e(0.8, 0.5, 2.0, 1.0),
+        v3e(0.1, 0.2, 0.3),
+        v3e(0, 0, 0),
+        3,
+      );
+      expect(extremeFogPx.every((c: number) => Number.isFinite(c))).toBe(true);
+    });
+
+    it('wgslCompactPlugin handles 1-char locals, unary +/- operators, and const/int-init var annotations safely', () => {
+      const mathDir = path.resolve(__dirname, 'math');
+      const plugin = wgslCompactPlugin(path.resolve(__dirname));
+      const syntheticTs = [
+        'export const SYNTHETIC_WGSL = `',
+        '  const MY_CONST: f32 = 1.0;',
+        '  fn helperTwoSum(a: f32, b: f32, g: u32) -> f32 {',
+        '    var intTypedFloat: f32 = 0;',
+        '    var normalFloat: f32 = 1.0;',
+        '    let negDiff = a - -b;',
+        '    return - intTypedFloat + normalFloat + negDiff + bitcast<f32>(bitcast<u32>(a) ^ g) + MY_CONST;',
+        '  }',
+        '`;',
+      ].join('\n');
+      const transform = plugin.transform as unknown as (code: string, id: string) => { code: string } | null;
+      const res = transform(syntheticTs, path.join(mathDir, 'synthetic.ts'));
+      expect(res).not.toBeNull();
+      const out = res!.code;
+      expect(out).toContain('const ');
+      expect(out).toMatch(/const [a-zA-Z_]\w*:f32=1\./);
+      expect(out).toMatch(/var [a-zA-Z_]\w*:f32=0;/);
+      expect(out).toMatch(/var [a-zA-Z_]\w*=1\.;/);
+      expect(out).not.toContain('--');
+      expect(out).toContain('return -');
+      // Guarded 1-char locals (a, b, g) must never be reused as compacted targets
+      expect(out).not.toMatch(/\b(?:fn|var|let|const)\s+[abg](?:[=(:]|\s)/);
     });
   });
 });

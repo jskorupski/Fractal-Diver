@@ -57,13 +57,13 @@ export const MANDELBULB_SHADER: FractalShaderModule = {
     for (var i: i32 = 0; i < 256; i = i + 1) {
       if (radius > 4.0) { break; }
       if (coneWorld > 0.0 && i >= 2 && radius > 2.0) {
-        let derivWorld = derivative * exp2(derivLog2 - log2Zoom);
-        if (derivWorld * coneWorld > kEscape) { break; }
+        let log2DerivWorld = log2(max(1e-30, derivative)) + derivLog2 - log2Zoom;
+        if (log2DerivWorld + log2(coneWorld) > log2(max(1e-6, kEscape))) { break; }
       }
       if (i == n) {
         if (sf < 1e-5) { break; }
-        dPrev = hubbardDouadyDist(radius, 0.0, derivative, derivLog2, pLen, log2Zoom, 0.4, 0.15, 2.2, 2.05);
-        trapPrev = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
+        dPrev = hubbardDouadyDist(radius, 0.0, derivative, derivLog2, pLen, log2Zoom, 0.4, 0.15, 2.2, 2.05, 0u);
+        trapPrev = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
         hasBlend = true;
         blendW = sf;
       }
@@ -78,25 +78,34 @@ export const MANDELBULB_SHADER: FractalShaderModule = {
         derivative = max(1e-20, select(derivBias, derivative + derivBias, abs(safePower - 1.0) < 1e-4));
         z = c;
       } else {
-        derivative = max(1e-20, pow(radius, safePower - 1.0) * safePower * derivative + derivBias);
-        let zr = pow(radius, safePower);
         let rho2 = z.x * z.x + z.y * z.y;
         let rho = sqrt(rho2);
-        let invR = 1.0 / radius;
         var v = vec3<f32>(0.0, 0.0, 0.0);
         if (isIntPow) {
-          let thetaPow = f32ComplexPowInt(z.z * invR, rho * invR, intPow);
+          var rPowNm1: f32 = 1.0;
+          var rBase = radius;
+          var eRem = intPow - 1;
+          for (var pe: i32 = 0; pe < 5; pe = pe + 1) {
+            if (eRem <= 0) { break; }
+            if ((eRem % 2) != 0) { rPowNm1 = rPowNm1 * rBase; }
+            eRem = i32(eRem / 2);
+            if (eRem > 0) { rBase = rBase * rBase; }
+          }
+          derivative = max(1e-20, rPowNm1 * safePower * derivative + derivBias);
+          let thetaPow = f32ComplexPowInt(z.z, rho, intPow);
           var phiPow = vec2<f32>(1.0, 0.0);
           if (rho >= 1e-18) {
             let invRho = 1.0 / rho;
             phiPow = f32ComplexPowInt(z.x * invRho, z.y * invRho, intPow);
           }
-          v = zr * vec3<f32>(
+          v = vec3<f32>(
             thetaPow.y * phiPow.x,
             thetaPow.y * phiPow.y,
             thetaPow.x
           );
         } else {
+          derivative = max(1e-20, pow(radius, safePower - 1.0) * safePower * derivative + derivBias);
+          let zr = pow(radius, safePower);
           let alpha = atan2(rho, abs(z.z));
           let pa = safePower * alpha;
           let sa = sin(pa);
@@ -130,8 +139,8 @@ export const MANDELBULB_SHADER: FractalShaderModule = {
       if (i == n) { break; }
     }
 
-    let dCurr = hubbardDouadyDist(radius, 0.0, derivative, derivLog2, pLen, log2Zoom, 0.4, 0.15, 2.2, 2.05);
-    let trapCurr = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
+    let dCurr = hubbardDouadyDist(radius, 0.0, derivative, derivLog2, pLen, log2Zoom, 0.4, 0.15, 2.2, 2.05, 0u);
+    let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
     if (hasBlend) {
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
     }
@@ -191,14 +200,14 @@ export const MANDELBULB_SHADER: FractalShaderModule = {
     for (var i: i32 = 0; i < 256; i = i + 1) {
       if (r2Df.x > 16.0) { break; }
       if (coneWorld > 0.0 && i >= 2 && r2Df.x > 4.0) {
-        let derivWorld = derivative * exp2(derivLog2 - log2Zoom);
-        if (derivWorld * coneWorld > kEscape) { break; }
+        let log2DerivWorld = log2(max(1e-30, derivative)) + derivLog2 - log2Zoom;
+        if (log2DerivWorld + log2(coneWorld) > log2(max(1e-6, kEscape))) { break; }
       }
       if (i == n) {
         if (sf < 1e-5) { break; }
         let rDfN = dfSqrt(r2Df, g);
-        dPrev = hubbardDouadyDist(rDfN.x, rDfN.y, derivative, derivLog2, pLen, log2Zoom, 0.4, 0.15, 2.2, 2.05);
-        trapPrev = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
+        dPrev = hubbardDouadyDist(rDfN.x, rDfN.y, derivative, derivLog2, pLen, log2Zoom, 0.4, 0.15, 2.2, 2.05, g);
+        trapPrev = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
         hasBlend = true;
         blendW = sf;
       }
@@ -213,7 +222,20 @@ export const MANDELBULB_SHADER: FractalShaderModule = {
         derivative = max(1e-20, select(derivBias, derivative + derivBias, abs(safePower - 1.0) < 1e-4));
         z = cDf;
       } else {
-        derivative = max(1e-20, pow(radius, safePower - 1.0) * safePower * derivative + derivBias);
+        if (isIntPow) {
+          var rPowNm1: f32 = 1.0;
+          var rBase = radius;
+          var eRem = intPow - 1;
+          for (var pe: i32 = 0; pe < 5; pe = pe + 1) {
+            if (eRem <= 0) { break; }
+            if ((eRem % 2) != 0) { rPowNm1 = rPowNm1 * rBase; }
+            eRem = i32(eRem / 2);
+            if (eRem > 0) { rBase = rBase * rBase; }
+          }
+          derivative = max(1e-20, rPowNm1 * safePower * derivative + derivBias);
+        } else {
+          derivative = max(1e-20, pow(radius, safePower - 1.0) * safePower * derivative + derivBias);
+        }
         var invRho = vec2<f32>(0.0, 0.0);
         var rho = vec2<f32>(0.0, 0.0);
         if (rho2.x >= 1e-36) {
@@ -300,8 +322,8 @@ export const MANDELBULB_SHADER: FractalShaderModule = {
     }
 
     let rDfFinal = dfSqrt(r2Df, g);
-    let dCurr = hubbardDouadyDist(rDfFinal.x, rDfFinal.y, derivative, derivLog2, pLen, log2Zoom, 0.4, 0.15, 2.2, 2.05);
-    let trapCurr = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
+    let dCurr = hubbardDouadyDist(rDfFinal.x, rDfFinal.y, derivative, derivLog2, pLen, log2Zoom, 0.4, 0.15, 2.2, 2.05, g);
+    let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
     if (hasBlend) {
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
     }

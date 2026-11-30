@@ -93,7 +93,8 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
         break;
       }
       if (coneWorld > 0.0 && kCone > 0.0 && i >= 4 && dot(z, z) <= 4.0) {
-        let coneRatio = scaleFactor * (coneWorld * exp2(scaleLog2 - log2Zoom));
+        let log2ConeRatio = log2(max(1e-30, scaleFactor)) + scaleLog2 - log2Zoom + log2(coneWorld);
+        let coneRatio = exp2(min(20.0, log2ConeRatio));
         if (coneRatio >= 0.33 * kCone) {
           hasBlend = true;
           blendW = 1.0 - smoothstep(0.33 * kCone, kCone, coneRatio);
@@ -221,7 +222,8 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
       }
       let zHiPost = vec3<f32>(zx.x, zy.x, zz.x);
       if (coneWorld > 0.0 && kCone > 0.0 && i >= 4 && dot(zHiPost, zHiPost) <= 4.0) {
-        let coneRatio = scaleFactor * (coneWorld * exp2(scaleLog2 - log2Zoom));
+        let log2ConeRatio = log2(max(1e-30, scaleFactor)) + scaleLog2 - log2Zoom + log2(coneWorld);
+        let coneRatio = exp2(min(20.0, log2ConeRatio));
         if (coneRatio >= 0.33 * kCone) {
           hasBlend = true;
           blendW = 1.0 - smoothstep(0.33 * kCone, kCone, coneRatio);

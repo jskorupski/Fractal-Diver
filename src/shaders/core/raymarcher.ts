@@ -78,7 +78,9 @@ export function buildRenderFractalEntry(
     let jitteredUv = vUv + uniformJitter / resolution;
     let uvCoords = (jitteredUv - 0.5) * vec2<f32>(resolution.x / resolution.y, 1.0);
 
-    let zoomScale = exp2(uniformLog2Zoom);
+    let safeWs = max(1e-37, uniformWorldScale);
+    let invWs0 = 1.0 / safeWs;
+    let zoomScale = select(exp2(uniformLog2Zoom), invWs0 * (2.0 - safeWs * invWs0), uniformWorldScale > 1e-37);
     let camForward = uniformRotation * vec3<f32>(0.0, 0.0, 1.0);
     let peelDepthWorld = max(0.42, 5.0 + uniformSlicerOffset * 2.5);
     let focalLength = select(1.5, clamp(uniformParameters.x, 0.5, 3.0), uniformParameters.x > 0.1);
@@ -206,7 +208,7 @@ export function buildRenderFractalEntry(
 
       if (phase == 0) {
         let signedDist = data.x;
-        if (!(signedDist >= 0.0 || signedDist < 0.0)) { break; }
+        if ((bitcast<u32>(signedDist) & 0x7f800000u) == 0x7f800000u) { break; }
         let dist = select(abs(signedDist), signedDist, uniformSlicerEnabled > 0.5);
         lastDist = dist;
         lastValidDist = totalDist;
@@ -227,8 +229,9 @@ export function buildRenderFractalEntry(
           }
         }
         let effRadius = select(dist, dist / localLip, minLip < 0.999);
+        let signChanged = (prevSigned > 0.0 && signedDist < 0.0) || (prevSigned < 0.0 && signedDist > 0.0);
 
-        if (wasOverRelaxed && (prevStepLength > (prevStepRadius + max(0.0, effRadius)) * 0.95 || (hasPrev && prevSigned * signedDist < 0.0) || (minLip < 0.999 && prevRawRadius - dist > prevStepLength * localLip * 1.05))) {
+        if (wasOverRelaxed && (prevStepLength > (prevStepRadius + max(0.0, effRadius)) * 0.95 || (hasPrev && signChanged) || (minLip < 0.999 && prevRawRadius - dist > prevStepLength * localLip * 1.05))) {
           totalDist = prevDist + 0.85 * prevRawRadius;
           lastDist = 1e30;
           hasValidLastDist = false;
@@ -254,7 +257,7 @@ export function buildRenderFractalEntry(
           }
         }
 
-        if (totalDist >= minHitDist && hasPrev && prevSigned * signedDist < 0.0 && abs(prevSigned) < max(0.2, (totalDist - prevDist) * 2.0)) {
+        if (totalDist >= minHitDist && hasPrev && signChanged && abs(prevSigned) < max(0.2, (totalDist - prevDist) * 2.0)) {
           let tFrac = abs(prevSigned) / (abs(prevSigned) + abs(signedDist) + 1e-10);
           let crossDist = prevDist + (totalDist - prevDist) * tFrac;
           if (crossDist < minHitDist) {

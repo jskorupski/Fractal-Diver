@@ -44,13 +44,13 @@ export const JULIA_SHADER: FractalShaderModule = {
     for (var i: i32 = 0; i < 392; i = i + 1) {
       if (r2 > 16.0) { break; }
       if (coneWorld > 0.0 && i >= 2 && r2 > 4.0) {
-        let derivWorld = derivative * exp2(derivLog2 - log2Zoom);
-        if (derivWorld * coneWorld > kEscape) { break; }
+        let log2DerivWorld = log2(max(1e-30, derivative)) + derivLog2 - log2Zoom;
+        if (log2DerivWorld + log2(coneWorld) > log2(max(1e-6, kEscape))) { break; }
       }
       if (i == n) {
         if (sf < 1e-5) { break; }
-        dPrev = hubbardDouadyDist(sqrt(r2), 0.0, derivative, derivLog2, pLen, log2Zoom, 0.5, 0.2, 2.0, 1.8);
-        trapPrev = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
+        dPrev = hubbardDouadyDist(sqrt(r2), 0.0, derivative, derivLog2, pLen, log2Zoom, 0.5, 0.2, 2.0, 1.8, 0u);
+        trapPrev = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
         hasBlend = true;
         blendW = sf;
       }
@@ -76,8 +76,8 @@ export const JULIA_SHADER: FractalShaderModule = {
       if (i == n) { break; }
     }
 
-    let dCurr = hubbardDouadyDist(sqrt(r2), 0.0, derivative, derivLog2, pLen, log2Zoom, 0.5, 0.2, 2.0, 1.8);
-    let trapCurr = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
+    let dCurr = hubbardDouadyDist(sqrt(r2), 0.0, derivative, derivLog2, pLen, log2Zoom, 0.5, 0.2, 2.0, 1.8, 0u);
+    let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
     if (hasBlend) {
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
     }
@@ -109,14 +109,14 @@ export const JULIA_SHADER: FractalShaderModule = {
     for (var i: i32 = 0; i < 568; i = i + 1) {
       if (r2Approx > 16.0) { break; }
       if (coneWorld > 0.0 && i >= 2 && r2Approx > 4.0) {
-        let derivWorld = derivative * exp2(derivLog2 - log2Zoom);
-        if (derivWorld * coneWorld > kEscape) { break; }
+        let log2DerivWorld = log2(max(1e-30, derivative)) + derivLog2 - log2Zoom;
+        if (log2DerivWorld + log2(coneWorld) > log2(max(1e-6, kEscape))) { break; }
       }
       if (i == n) {
         if (sf < 1e-5) { break; }
         let prevRDf = dfSqrt(dfAdd(dfAdd(zx2, zy2, g), zz2, g), g);
-        dPrev = hubbardDouadyDist(prevRDf.x, prevRDf.y, derivative, derivLog2, pLen, log2Zoom, 0.5, 0.2, 2.0, 1.8);
-        trapPrev = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
+        dPrev = hubbardDouadyDist(prevRDf.x, prevRDf.y, derivative, derivLog2, pLen, log2Zoom, 0.5, 0.2, 2.0, 1.8, g);
+        trapPrev = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
         hasBlend = true;
         blendW = sf;
       }
@@ -143,8 +143,8 @@ export const JULIA_SHADER: FractalShaderModule = {
     }
 
     let rDf = dfSqrt(dfAdd(dfAdd(zx2, zy2, g), zz2, g), g);
-    let dCurr = hubbardDouadyDist(rDf.x, rDf.y, derivative, derivLog2, pLen, log2Zoom, 0.5, 0.2, 2.0, 1.8);
-    let trapCurr = clamp(sqrt(orbitTrap) / 2.0, 0.0, 1.0);
+    let dCurr = hubbardDouadyDist(rDf.x, rDf.y, derivative, derivLog2, pLen, log2Zoom, 0.5, 0.2, 2.0, 1.8, g);
+    let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
     if (hasBlend) {
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
     }

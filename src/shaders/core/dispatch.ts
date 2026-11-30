@@ -238,7 +238,8 @@ export function buildGetFractalDataF32(modules: readonly FractalShaderModule[]):
     let kConeSierp = mix(5.0, 24.0, effectiveSettle);
     let kConeMbox = mix(16.0, 96.0, effectiveSettle);
     let kEscape = mix(64.0, 256.0, effectiveSettle);
-    let pt = originHi + (originLo + deltaFrac);
+    let zeroMask = bitcast<u32>(abs(zeroGuard));
+    let pt = originHi + dfBarrier3(originLo + deltaFrac, zeroMask);
     ${dispatchBranches}
 
     ${WGSL_SLICER_CSG_F32}

@@ -24,6 +24,17 @@ import {
   withHarnessSession,
 } from './lib/agent-harness.js';
 import { FRACTAL_NAMES } from '../src/constants/fractals.js';
+import { splitVec3To3Limbs } from '../src/math/precision.js';
+import { evalFractalDE64 } from '../src/utils/cpuFractalDE.js';
+import { WGSL_SHARED_CONSTANTS } from '../src/shaders/math/shared.js';
+import { buildDf64Helpers } from '../src/shaders/math/df64.js';
+import { WGSL_TF72_HELPERS } from '../src/shaders/math/tf72.js';
+import { MANDELBULB_SHADER } from '../src/shaders/fractals/mandelbulb.js';
+import { MENGER_SHADER } from '../src/shaders/fractals/menger.js';
+import { JULIA_SHADER } from '../src/shaders/fractals/julia.js';
+import { SIERPINSKI_SHADER } from '../src/shaders/fractals/sierpinski.js';
+import { MANDELBOX_SHADER } from '../src/shaders/fractals/mandelbox.js';
+import { APOLLONIAN_SHADER } from '../src/shaders/fractals/apollonian.js';
 
 export interface ByteTotals {
   rawBytes: number;
@@ -107,10 +118,31 @@ export interface Df64SmokeResult {
   fractalType: number;
   zoom: number;
   regime: string;
+  kernelBadge: string;
   settledLock: boolean;
   nonBlackPct: number;
   meanLuma: number;
   runtimeErrors: number;
+  passed: boolean;
+}
+
+export interface GpuPrecisionFractalResult {
+  fractalType: number;
+  slug: string;
+  kernel: 'split' | 'fma';
+  zoom: number;
+  samples: number;
+  maxAbsErr: number;
+  zeroDiffSteps: number;
+  nonFiniteCount: number;
+  passed: boolean;
+}
+
+export interface GpuPrecisionAuditResult {
+  kernelTested: Array<'split' | 'fma'>;
+  transcendentalMaxRelErr: number;
+  transcendentalPassed: boolean;
+  fractals: GpuPrecisionFractalResult[];
   passed: boolean;
 }
 
@@ -121,6 +153,7 @@ export interface PerfProbeReport {
   transitions?: TransitionPerfResult[];
   flyHolds?: FlyHoldPerfResult[];
   df64Smoke?: Df64SmokeResult;
+  gpuPrecisionAudit?: GpuPrecisionAuditResult;
   baselineComparison?: {
     baselinePath: string;
     jsBrotliReductionPct: number;
@@ -576,10 +609,14 @@ async function runDf64SmokeCheck(
     const regime =
       document.querySelector('[data-testid="debug-panel"] .fd-accent-pill')?.textContent?.trim() ??
       'UNKNOWN';
+    const kernelBadge =
+      document.querySelector('[data-testid="df64-kernel-badge"]')?.textContent?.trim() ??
+      'UNKNOWN';
     return {
       zoom: Number((st.view?.zoom ?? 0).toFixed(1)),
       settledLock: Boolean(st.isSettledQualityLocked),
       regime,
+      kernelBadge,
     };
   });
 
@@ -589,21 +626,352 @@ async function runDf64SmokeCheck(
   await setDebugPanels(page, { debugExpanded: false });
 
   const runtimeErrors = drainRuntimeErrorCount(errors);
+  const kernelOk = ['fma', 'split'].includes(state.kernelBadge.toLowerCase());
 
   const passed =
     runtimeErrors === 0 &&
     state.settledLock &&
     state.regime === 'DF64' &&
+    kernelOk &&
     pixelStats.nonBlackPct >= 5;
 
   return {
     fractalType: 0,
     zoom: state.zoom,
     regime: state.regime,
+    kernelBadge: state.kernelBadge,
     settledLock: state.settledLock,
     nonBlackPct: pixelStats.nonBlackPct,
     meanLuma: pixelStats.meanLuma,
     runtimeErrors,
+    passed,
+  };
+}
+
+interface PrecisionProbeCase {
+  fractalType: number;
+  slug: string;
+  camPos: [number, number, number];
+  zoom: number;
+  iterFloat: number;
+  params: [number, number, number, number];
+}
+
+const PRECISION_AUDIT_CASES: readonly PrecisionProbeCase[] = [
+  {
+    fractalType: 0,
+    slug: 'mandelbulb',
+    camPos: [-1.8231067379119868e-8, 1.3230474770219393e-8, -1.1040895382044338],
+    zoom: 1.02203e8,
+    iterFloat: 24.0,
+    params: [1.5, 8.0, 0.0, 0.0],
+  },
+  {
+    fractalType: 1,
+    slug: 'menger',
+    camPos: [1.0 - 1.0 / 14348907.0, 1.0 - 1e-12, 1.0 - 2.0 / (3.0 * 14348907.0) + 2.262e-8],
+    zoom: 1e10,
+    iterFloat: 22.0,
+    params: [1.5, 3.0, 1.0, 0.0],
+  },
+  {
+    fractalType: 2,
+    slug: 'julia',
+    camPos: [0.009787693614803023, -0.24813352379214074, -0.000005351860068816269],
+    zoom: 6.22e5,
+    iterFloat: 180.0,
+    params: [1.5, 0.1, -0.8, 0.156],
+  },
+  {
+    fractalType: 3,
+    slug: 'sierpinski',
+    camPos: [0.1, 0.1, -0.7745002138943389],
+    zoom: 1e7,
+    iterFloat: 32.0,
+    params: [1.5, 1.75, 0.0, 1.0],
+  },
+  {
+    fractalType: 4,
+    slug: 'mandelbox',
+    camPos: [-2.145892127139073, 0.26019568536178994, -5.9999814847852795],
+    zoom: 5.1534e5,
+    iterFloat: 36.0,
+    params: [1.5, 2.0, 0.135, 1.0],
+  },
+  {
+    fractalType: 5,
+    slug: 'apollonian',
+    camPos: [0.15, -0.1, -2.132288486113159],
+    zoom: 1e7,
+    iterFloat: 24.0,
+    params: [1.5, 1.0, 0.0, 0.0],
+  },
+];
+
+function buildPrecisionAuditWgsl(useFma: boolean): string {
+  const kernels = [
+    MANDELBULB_SHADER.df64KernelWgsl,
+    MENGER_SHADER.df64KernelWgsl,
+    JULIA_SHADER.df64KernelWgsl,
+    SIERPINSKI_SHADER.df64KernelWgsl,
+    MANDELBOX_SHADER.df64KernelWgsl,
+    APOLLONIAN_SHADER.df64KernelWgsl,
+  ].join('\n');
+
+  return `
+struct AuditParams {
+  originHi: vec4f,
+  originLo: vec4f,
+  originSub: vec4f,
+  params: vec4f,
+  cfg0: vec4f,
+  cfg1: vec4f,
+}
+@group(0) @binding(0) var<uniform> u: AuditParams;
+@group(0) @binding(1) var<storage, read_write> outBuf: array<f32, 32>;
+
+${WGSL_SHARED_CONSTANTS}
+${buildDf64Helpers(useFma)}
+${WGSL_TF72_HELPERS}
+${kernels}
+
+@compute @workgroup_size(1)
+fn main() {
+  let g = bitcast<u32>(abs(u.cfg1.x));
+  let fractalType = i32(u.cfg0.x);
+  let iterFloat = u.cfg0.y;
+  let log2Zoom = u.cfg0.z;
+  let stepWorld = u.cfg0.w;
+  let worldScale = u.cfg1.y;
+  let oHi = u.originHi.xyz;
+  let oLo = u.originLo.xyz;
+  let oSub = u.originSub.xyz;
+  for (var i: i32 = 0; i < 16; i = i + 1) {
+    let totalDist = 2.5 + f32(i) * stepWorld;
+    let delta = vec3<f32>(0.0, 0.0, totalDist * worldScale);
+    let pt = makePointDf(oHi, oLo, oSub, delta, g);
+    var res = vec2<f32>(0.0, 0.0);
+    if (fractalType == 0) {
+      res = getMandelbulbDf64(pt, u.params.y, u.params.z, u.params.w, iterFloat, log2Zoom, 0.0, 64.0, g);
+    } else if (fractalType == 1) {
+      res = getMengerSpongeTf(oHi, oLo, oSub, delta, u.params.y, u.params.z, u.params.w, iterFloat, log2Zoom, 0.0, 8.0, g);
+    } else if (fractalType == 2) {
+      res = getJuliaDf64(pt, vec3<f32>(u.params.z, u.params.w, u.params.y), iterFloat, log2Zoom, 0.0, 64.0, g);
+    } else if (fractalType == 3) {
+      res = getSierpinskiDf64(pt, u.params.y, u.params.z, u.params.w, iterFloat, log2Zoom, 0.0, 12.0, g);
+    } else if (fractalType == 4) {
+      res = getMandelboxDf64(pt, u.params.y, u.params.z, u.params.w, iterFloat, log2Zoom, 0.0, 24.0, g);
+    } else {
+      res = getApollonianDf64(pt, u.params.y, u.params.z, u.params.w, iterFloat, log2Zoom, 0.0, 8.0, g);
+    }
+    outBuf[i] = res.x;
+  }
+  let ang = vec2<f32>(0.7853982, -2.1855694e-8);
+  let sc = dfSinCos(ang, g);
+  let at = dfAtan2(vec2<f32>(sc.x, sc.y), vec2<f32>(sc.z, sc.w), g);
+  let ex = dfExp(vec2<f32>(1.2345679, -2.0116568e-8), g);
+  let lg = dfLog(ex, g);
+  let hd = hubbardDouadyDist(1.0005, 0.0, 1.0, 0.0, 1.5, 0.0, 1.0, 1.0, 2.2, 2.05, g);
+  outBuf[16] = at.x;
+  outBuf[17] = at.y;
+  outBuf[18] = lg.x;
+  outBuf[19] = lg.y;
+  outBuf[20] = sc.x;
+  outBuf[21] = sc.y;
+  outBuf[22] = hd;
+}
+`;
+}
+
+async function runGpuPrecisionAudit(
+  page: Page,
+  includeFma: boolean,
+): Promise<GpuPrecisionAuditResult> {
+  const kernels: Array<'split' | 'fma'> = includeFma ? ['split', 'fma'] : ['split'];
+  const fractalResults: GpuPrecisionFractalResult[] = [];
+  let transcendentalMaxRelErr = 0;
+
+  for (const kernel of kernels) {
+    const wgslCode = buildPrecisionAuditWgsl(kernel === 'fma');
+    const casePayloads = PRECISION_AUDIT_CASES.map((c) => {
+      const limbs = splitVec3To3Limbs(c.camPos);
+      const log2Zoom = Math.log2(c.zoom);
+      const worldScale = 1.0 / c.zoom;
+      const stepWorld = 0.2;
+      const cpuRefs: number[] = [];
+      for (let i = 0; i < 16; i++) {
+        const totalDist = 2.5 + i * stepWorld;
+        const deltaZ = Math.fround(totalDist * Math.fround(worldScale));
+        const cpuWorldDist =
+          evalFractalDE64(
+            c.fractalType,
+            [c.camPos[0], c.camPos[1], c.camPos[2] + deltaZ],
+            {
+              param1: c.params[1],
+              param2: c.params[2],
+              param3: c.params[3],
+            },
+            c.iterFloat,
+          ) * c.zoom;
+        cpuRefs.push(cpuWorldDist);
+      }
+      return {
+        ...c,
+        log2Zoom,
+        worldScale,
+        stepWorld,
+        originHi: limbs.hi,
+        originLo: limbs.lo,
+        originSub: limbs.sub,
+        cpuRefs,
+      };
+    });
+
+    const gpuOutputs = await page.evaluate(
+      async ({ wgsl, cases }) => {
+        const adapter = await navigator.gpu?.requestAdapter();
+        if (!adapter) throw new Error('WebGPU adapter unavailable for gpuPrecisionAudit');
+        const device = await adapter.requestDevice();
+        try {
+          device.pushErrorScope('validation');
+          const module = device.createShaderModule({ code: wgsl });
+          const info = await module.getCompilationInfo();
+          const wgslErrs = info.messages.filter((m) => m.type === 'error');
+          if (wgslErrs.length > 0) {
+            throw new Error(
+              `WGSL compile error: ${wgslErrs.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join(' | ')}`,
+            );
+          }
+          const pipeline = device.createComputePipeline({
+            layout: 'auto',
+            compute: { module, entryPoint: 'main' },
+          });
+          const uniformBuf = device.createBuffer({
+            size: 96,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          });
+          const storageBuf = device.createBuffer({
+            size: 128,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+          });
+          const readBuf = device.createBuffer({
+            size: 128,
+            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+          });
+          const bindGroup = device.createBindGroup({
+            layout: pipeline.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: uniformBuf } },
+              { binding: 1, resource: { buffer: storageBuf } },
+            ],
+          });
+
+          const results: number[][] = [];
+          const uData = new Float32Array(24);
+          for (const c of cases) {
+            uData.set([c.originHi[0], c.originHi[1], c.originHi[2], 0], 0);
+            uData.set([c.originLo[0], c.originLo[1], c.originLo[2], 0], 4);
+            uData.set([c.originSub[0], c.originSub[1], c.originSub[2], 0], 8);
+            uData.set([c.params[0], c.params[1], c.params[2], c.params[3]], 12);
+            uData.set([c.fractalType, c.iterFloat, c.log2Zoom, c.stepWorld], 16);
+            uData.set([0, c.worldScale, 0, 0], 20);
+            device.queue.writeBuffer(uniformBuf, 0, uData);
+            const enc = device.createCommandEncoder();
+            const pass = enc.beginComputePass();
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(0, bindGroup);
+            pass.dispatchWorkgroups(1);
+            pass.end();
+            enc.copyBufferToBuffer(storageBuf, 0, readBuf, 0, 128);
+            device.queue.submit([enc.finish()]);
+            await readBuf.mapAsync(GPUMapMode.READ);
+            results.push(Array.from(new Float32Array(readBuf.getMappedRange().slice(0))));
+            readBuf.unmap();
+          }
+          uniformBuf.destroy();
+          storageBuf.destroy();
+          readBuf.destroy();
+          const valErr = await device.popErrorScope();
+          if (valErr) {
+            throw new Error(`WebGPU validation error: ${valErr.message}`);
+          }
+          return results;
+        } finally {
+          device.destroy();
+        }
+      },
+      { wgsl: wgslCode, cases: casePayloads },
+    );
+
+    const ang64 = Math.fround(0.7853982) + Math.fround(-2.1855694e-8);
+    const expIn64 = Math.fround(1.2345679) + Math.fround(-2.0116568e-8);
+    const hdExact = Math.fround(1.0005) * Math.log(Math.fround(1.0005));
+    let hdMaxErr = 0;
+
+    for (let idx = 0; idx < casePayloads.length; idx++) {
+      const c = casePayloads[idx];
+      const out = gpuOutputs[idx] ?? [];
+      let maxAbsErr = 0;
+      let zeroDiffSteps = 0;
+      let nonFiniteCount = 0;
+      for (let i = 0; i < 16; i++) {
+        const g = out[i];
+        const ref = c.cpuRefs[i];
+        if (!Number.isFinite(g)) {
+          nonFiniteCount += 1;
+          continue;
+        }
+        const err = Math.abs(g - ref);
+        if (err > maxAbsErr) maxAbsErr = err;
+        if (i > 0 && Math.abs(ref - c.cpuRefs[i - 1]) > 1e-4 && Math.abs(g - out[i - 1]) === 0) {
+          zeroDiffSteps += 1;
+        }
+      }
+      const dfTransErrors = [
+        Math.abs((out[16] ?? Number.NaN) + (out[17] ?? Number.NaN) - ang64),
+        Math.abs((out[18] ?? Number.NaN) + (out[19] ?? Number.NaN) - expIn64),
+        Math.abs((out[20] ?? Number.NaN) + (out[21] ?? Number.NaN) - Math.sin(ang64)),
+      ];
+      for (const tv of dfTransErrors) {
+        if (!Number.isFinite(tv)) {
+          transcendentalMaxRelErr = Number.POSITIVE_INFINITY;
+        } else if (tv > transcendentalMaxRelErr) {
+          transcendentalMaxRelErr = tv;
+        }
+      }
+      const hdErr = Math.abs((out[22] ?? Number.NaN) - hdExact);
+      if (!Number.isFinite(hdErr) || hdErr > hdMaxErr) {
+        hdMaxErr = Number.isFinite(hdErr) ? hdErr : Number.POSITIVE_INFINITY;
+      }
+      const passed = nonFiniteCount === 0 && zeroDiffSteps === 0 && maxAbsErr < 5e-4;
+      fractalResults.push({
+        fractalType: c.fractalType,
+        slug: c.slug,
+        kernel,
+        zoom: c.zoom,
+        samples: 16,
+        maxAbsErr: Number(maxAbsErr.toExponential(3)),
+        zeroDiffSteps,
+        nonFiniteCount,
+        passed,
+      });
+    }
+
+    const hdOk = Number.isFinite(hdMaxErr) && hdMaxErr < 2e-6;
+    if (!hdOk) {
+      transcendentalMaxRelErr = Math.max(transcendentalMaxRelErr, hdMaxErr);
+    }
+  }
+
+  const transcendentalPassed =
+    Number.isFinite(transcendentalMaxRelErr) && transcendentalMaxRelErr < 1e-11;
+  const passed = transcendentalPassed && fractalResults.every((f) => f.passed);
+
+  return {
+    kernelTested: kernels,
+    transcendentalMaxRelErr: Number(transcendentalMaxRelErr.toExponential(3)),
+    transcendentalPassed,
+    fractals: fractalResults,
     passed,
   };
 }
@@ -858,6 +1226,7 @@ async function main(): Promise<void> {
   const transitions: TransitionPerfResult[] = [];
   const flyHolds: FlyHoldPerfResult[] = [];
   let df64Smoke: Df64SmokeResult | undefined;
+  let gpuPrecisionAudit: GpuPrecisionAuditResult | undefined;
 
   await withHarnessSession(
     { port: opts.port, skipDistCheck: opts.skipDistCheck },
@@ -897,7 +1266,17 @@ async function main(): Promise<void> {
           if (preset.name === 'desktop') {
             df64Smoke = await runDf64SmokeCheck(session.page, session.errors);
             console.log(
-              `[perf-probe] desktop:df64-smoke: zoom=${df64Smoke.zoom}x, regime=${df64Smoke.regime}, locked=${df64Smoke.settledLock}, nonBlack=${df64Smoke.nonBlackPct}%, meanLuma=${df64Smoke.meanLuma}, errs=${df64Smoke.runtimeErrors}, passed=${df64Smoke.passed}`,
+              `[perf-probe] desktop:df64-smoke: zoom=${df64Smoke.zoom}x, regime=${df64Smoke.regime}, kernel=${df64Smoke.kernelBadge}, locked=${df64Smoke.settledLock}, nonBlack=${df64Smoke.nonBlackPct}%, meanLuma=${df64Smoke.meanLuma}, errs=${df64Smoke.runtimeErrors}, passed=${df64Smoke.passed}`,
+            );
+            gpuPrecisionAudit = await runGpuPrecisionAudit(
+              session.page,
+              df64Smoke.kernelBadge.toLowerCase() === 'fma',
+            );
+            const summary = gpuPrecisionAudit.fractals
+              .map((f) => `${f.slug}(${f.kernel}):err=${f.maxAbsErr}/flat=${f.zeroDiffSteps}`)
+              .join(', ');
+            console.log(
+              `[perf-probe] desktop:gpu-precision-audit: transMaxErr=${gpuPrecisionAudit.transcendentalMaxRelErr}, passed=${gpuPrecisionAudit.passed} [${summary}]`,
             );
           }
         } finally {
@@ -951,7 +1330,14 @@ async function main(): Promise<void> {
 
   if (df64Smoke && !df64Smoke.passed) {
     console.error(
-      `[perf-probe] FAIL production DF64 smoke: regime=${df64Smoke.regime}, locked=${df64Smoke.settledLock}, nonBlack=${df64Smoke.nonBlackPct}%, runtimeErrors=${df64Smoke.runtimeErrors}`,
+      `[perf-probe] FAIL production DF64 smoke: regime=${df64Smoke.regime}, kernel=${df64Smoke.kernelBadge}, locked=${df64Smoke.settledLock}, nonBlack=${df64Smoke.nonBlackPct}%, runtimeErrors=${df64Smoke.runtimeErrors}`,
+    );
+    failed = true;
+  }
+
+  if (gpuPrecisionAudit && !gpuPrecisionAudit.passed) {
+    console.error(
+      `[perf-probe] FAIL live WebGPU precision audit: transMaxErr=${gpuPrecisionAudit.transcendentalMaxRelErr}, failed=[${gpuPrecisionAudit.fractals.filter((f) => !f.passed).map((f) => `${f.slug}:${f.kernel}:err=${f.maxAbsErr}/flat=${f.zeroDiffSteps}/nan=${f.nonFiniteCount}`).join(', ')}]`,
     );
     failed = true;
   }
@@ -1061,6 +1447,7 @@ async function main(): Promise<void> {
     transitions,
     flyHolds,
     ...(df64Smoke ? { df64Smoke } : {}),
+    ...(gpuPrecisionAudit ? { gpuPrecisionAudit } : {}),
     ...(baselineComparison ? { baselineComparison } : {}),
   };
   fs.writeFileSync(opts.outFile, JSON.stringify(report, null, 2));

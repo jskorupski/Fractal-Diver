@@ -302,7 +302,7 @@ function buildWgslSymbolMap(shadersDir: string): Map<string, string> {
         cand = `_${idx}`;
       }
       const isExcludedPresent =
-        allIdents.has(cand) && (WGSL_EXCLUDED_SYMS.has(cand) || dynamicExcluded.has(cand));
+        WGSL_EXCLUDED_SYMS.has(cand) || dynamicExcluded.has(cand) || allIdents.has(cand);
       if (!isExcludedPresent) return cand;
     }
   };
@@ -353,14 +353,15 @@ export function wgslCompactPlugin(shadersDirOverride?: string): Plugin {
           .replace(/(?<![/*]) *\/ *(?![/*])/g, '/')
           .replace(/(?<![<>\-]) *([<>]) *(?![<>=])/g, '$1')
           .replace(/(?<=[0-9)\]]) *([+\-]) *(?=[a-zA-Z0-9_(])/g, '$1')
-          .replace(/ ([+\-]) /g, '$1')
+          .replace(/(?<!\b(?:return|else|case))(?<=[a-zA-Z0-9_)\].]) *([+\-]) *(?=[a-zA-Z0-9_(.])/g, '$1')
           .replace(/\bvec([234])<f32>/g, 'vec$1f')
           .replace(/\bmat3x3<f32>/g, 'mat3x3f')
           .replace(/\bvec3f\(0\.0,0\.0,0\.0\)/g, 'vec3f(0.0)')
           .replace(/\bvec2f\(0\.0,0\.0\)/g, 'vec2f(0.0)')
           .replace(/(?<![.\w])(\d+)\.0(?![0-9eE])/g, '$1.')
           .replace(/(?<![.\w])0(\.\d+)/g, '$1')
-          .replace(/\b(var|const) ([a-zA-Z_]\w*):(?:f32|i32|vec[234]f)=/g, '$1 $2=')
+          .replace(/\bvar ([a-zA-Z_]\w*):(?:i32|u32|vec[234]f)=/g, 'var $1=')
+          .replace(/\bvar ([a-zA-Z_]\w*):f32=(?!\d+(?:[;,\s)]|$))/g, 'var $1=')
           .replace(/,}/g, '}')
           .replace(/(?<![.\w$])([a-zA-Z_]\w*)(?![\w$])/g, (m) => activeMap.get(m) ?? m);
         if (!cleaned) return hadLead || hadTrail ? ' ' : '';

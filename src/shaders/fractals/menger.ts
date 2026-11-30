@@ -43,12 +43,13 @@ export const MENGER_SHADER: FractalShaderModule = {
       let da = max(a.x, a.y);
       let db = max(a.y, a.z);
       let dc = max(a.z, a.x);
-      let c = ((effCarve - min(da, min(db, dc))) / s) * zoomScale;
+      let dFrac = effCarve - min(da, min(db, dc));
+      let c = dFrac * (zoomScale / s);
 
       var coneFade = 1.0;
       var coneRatio = 0.0;
       if (coneWorld > 0.0 && kCone > 0.0 && i >= 2) {
-        coneRatio = s * (coneWorld / zoomScale);
+        coneRatio = exp2(min(20.0, log2(max(1e-30, s)) - log2Zoom + log2(coneWorld)));
         coneFade = 1.0 - smoothstep(0.5 * kCone, kCone, coneRatio);
       }
       let stepWeight = min(select(1.0, sf, i == n), coneFade);
@@ -98,7 +99,7 @@ export const MENGER_SHADER: FractalShaderModule = {
 
     let safeScale = max(1.0, scale);
     let effCarve = clamp(carve, 0.0, max(0.5, safeScale - 2.0));
-    let basePhase = 0.5 + phaseShift;
+    let basePhase = dfBarrier(0.5 + phaseShift, g);
     let n = i32(floor(iterFloat));
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
 
@@ -114,12 +115,13 @@ export const MENGER_SHADER: FractalShaderModule = {
       let da = max(fx, fy);
       let db = max(fy, fz);
       let dc = max(fz, fx);
-      let c = ((effCarve - min(da, min(db, dc))) / sTf.x) * zoomScale;
+      let dFrac = effCarve - min(da, min(db, dc));
+      let c = dFrac * (zoomScale / sTf.x);
 
       var coneFade = 1.0;
       var coneRatio = 0.0;
       if (coneWorld > 0.0 && kCone > 0.0 && i >= 2) {
-        coneRatio = sTf.x * (coneWorld / zoomScale);
+        coneRatio = exp2(min(20.0, log2(max(1e-30, sTf.x)) - log2Zoom + log2(coneWorld)));
         coneFade = 1.0 - smoothstep(0.5 * kCone, kCone, coneRatio);
       }
       let stepWeight = min(select(1.0, sf, i == n), coneFade);

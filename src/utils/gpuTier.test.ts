@@ -388,6 +388,42 @@ describe('gpuTier detection', () => {
         };
         expect(await probeHardwareFmaKernel(brokenScopeDevice)).toBe('split·err');
         expect(brokenScopeDevice.popErrorScope).toHaveBeenCalledTimes(1);
+
+        // When mapAsync times out and later rejects during readBuf.destroy(), no unhandledRejection fires
+        let rejectDelayedMap: ((err: Error) => void) | null = null;
+        let unhandledFired = false;
+        const onUnhandled = () => {
+          unhandledFired = true;
+        };
+        process.on('unhandledRejection', onUnhandled);
+        try {
+          const rejectOnDestroyDevice = {
+            ...stalledDevice,
+            createBuffer: vi.fn(() => {
+              const buf = {
+                destroy: vi.fn(() => {
+                  rejectDelayedMap?.(new Error('destroyed while mapped'));
+                }),
+                unmap: vi.fn(),
+                mapAsync: vi.fn(
+                  () =>
+                    new Promise<void>((_resolve, reject) => {
+                      rejectDelayedMap = reject;
+                    }),
+                ),
+                getMappedRange: vi.fn(() => new ArrayBuffer(48)),
+              };
+              return buf;
+            }),
+          };
+          const timedOut = probeHardwareFmaKernel(rejectOnDestroyDevice);
+          await vi.advanceTimersByTimeAsync(2600);
+          expect(await timedOut).toBe('split·to');
+          await Promise.resolve();
+          expect(unhandledFired).toBe(false);
+        } finally {
+          process.off('unhandledRejection', onUnhandled);
+        }
       } finally {
         vi.useRealTimers();
       }

@@ -84,7 +84,7 @@ Fractal Diver requires **WebGPU** hardware acceleration:
 
 Fractal Diver is built with **WebGPU**, **Three.js Shading Language (TSL / WGSL)**, **React 19**, and **TypeScript**:
 
-- **Multi-Precision GPU Raymarching**: Smoothly transitions from fast single-precision raymarching at overview scales to emulated double- and triple-precision arithmetic for deep exploration up to ten trillion times magnification.
+- **Multi-Precision GPU Raymarching**: Smoothly transitions from fast single-precision raymarching at overview scales to compiler-hardened emulated double- and triple-precision arithmetic for crisp deep exploration up to ten trillion times magnification across desktop and mobile GPUs.
 - **Adaptive Performance & Zero-Idle Refinement**: Dynamically scales interactive render resolution and raymarching detail for smooth responsiveness on phones and desktops, progressively refines settled frames cleanly across tiles with a subtle refinement indicator on slower passes, and halts background GPU work (**0% idle usage**) once converged.
 - **Responsive Navigation Physics**: Mirrors all six fractal formulas in full 64-bit precision on the CPU for instant surface picking, geometry-aware orbiting, and smooth collision-cushioned flight without waiting on GPU readbacks.
 
@@ -122,7 +122,7 @@ Open [`http://localhost:3000`](http://localhost:3000) in a WebGPU-capable browse
 | `npm run preview` | Build and preview locally via Cloudflare Wrangler |
 | `npm run probe:ui -- --out-dir <dir>` | Headless WebGPU visual, layout, and offline PWA probe (`dist/` required) |
 | `npm run probe:catalog -- --out-dir <dir>` | Render all 6 fractals in one contact sheet (`dist/` required) |
-| `npm run probe:perf -- --out <file>` | Benchmark bundle size, idle GPU lock, interactive FPS, and `DF64` rendering (`dist/` required) |
+| `npm run probe:perf -- --out <file>` | Benchmark bundle size, idle GPU lock, interactive FPS, and 6-fractal `DF64`/`TF72` WebGPU precision (`dist/` required) |
 | `npm run generate:icons -- --out-dir <dir>` | Regenerate favicons, PWA icons, and `public/og-image.jpg` |
 | `npm run deploy` | Build and deploy static assets to Cloudflare Workers |
 

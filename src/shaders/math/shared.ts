@@ -10,6 +10,14 @@
 export const WGSL_SHARED_CONSTANTS = `
   const POW2_NEG60: f32 = 8.673617379884035e-19;
 
+  fn dfBarrier(x: f32, g: u32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(x) ^ g);
+  }
+
+  fn dfBarrier3(v: vec3<f32>, g: u32) -> vec3<f32> {
+    return vec3<f32>(dfBarrier(v.x, g), dfBarrier(v.y, g), dfBarrier(v.z, g));
+  }
+
   fn hubbardDouadyDist(
     radius: f32,
     rLo: f32,
@@ -20,12 +28,16 @@ export const WGSL_SHARED_CONSTANTS = `
     extFactor: f32,
     intFactor: f32,
     clampExtent: f32,
-    boundRadius: f32
+    boundRadius: f32,
+    g: u32
   ) -> f32 {
     let safeR = select(radius, max(0.25, radius), radius < 1.0);
-    let nearUnit = abs(radius - 1.0) < 1e-4 && radius >= 0.25;
-    let dx = (radius - 1.0) + rLo;
-    let logR = select(log(safeR), dx - 0.5 * dx * dx, nearUnit);
+    let nearUnit = abs(radius - 1.0) < 0.25 && radius >= 0.25;
+    let dx = dfBarrier(radius - 1.0, g) + rLo;
+    let t = dx / (2.0 + dx);
+    let t2 = t * t;
+    let logNear = 2.0 * t * (1.0 + t2 * (0.33333334 + 0.2 * t2));
+    let logR = select(log(safeR), logNear, nearUnit);
     let isInside = radius < 1.0 || (radius == 1.0 && rLo < 0.0);
     let factor = select(extFactor, intFactor, isInside);
     let rawDist = factor * safeR * logR / max(1e-30, derivative) * exp2(log2Zoom - derivLog2);

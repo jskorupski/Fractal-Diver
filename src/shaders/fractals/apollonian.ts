@@ -95,10 +95,10 @@ export const APOLLONIAN_SHADER: FractalShaderModule = {
     }
 
     let dCurr = 0.25 * abs(z.y) / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
-    let trapCurr = clamp(sqrt(orbitTrap) * 1.5, 0.0, 1.0);
+    let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) * 1.5, 0.0, 1.0);
     if (hasBlend) {
       let dPrev = 0.25 * abs(prevZy) / max(1e-30, prevScale) * exp2(log2Zoom - prevScaleLog2);
-      let trapPrev = clamp(sqrt(prevTrap) * 1.5, 0.0, 1.0);
+      let trapPrev = clamp(sqrt(max(0.0, prevTrap)) * 1.5, 0.0, 1.0);
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
     }
     return vec2<f32>(dCurr, trapCurr);
@@ -117,7 +117,7 @@ export const APOLLONIAN_SHADER: FractalShaderModule = {
       sTDf = vec2<f32>(sc.x, sc.y);
       cTDf = vec2<f32>(sc.z, sc.w);
     }
-    let hSh = 0.5 + 0.5 * cellShift;
+    let hSh = dfBarrier(0.5 + 0.5 * cellShift, g);
     var z = pt;
     var scaleFactor: f32 = 1.0;
     var scaleLog2: f32 = 0.0;
@@ -197,10 +197,10 @@ export const APOLLONIAN_SHADER: FractalShaderModule = {
     }
 
     let dCurr = 0.25 * abs(z.hi.y + z.lo.y) / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
-    let trapCurr = clamp(sqrt(orbitTrap) * 1.5, 0.0, 1.0);
+    let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) * 1.5, 0.0, 1.0);
     if (hasBlend) {
       let dPrev = 0.25 * abs(prevZy.x + prevZy.y) / max(1e-30, prevScale) * exp2(log2Zoom - prevScaleLog2);
-      let trapPrev = clamp(sqrt(prevTrap) * 1.5, 0.0, 1.0);
+      let trapPrev = clamp(sqrt(max(0.0, prevTrap)) * 1.5, 0.0, 1.0);
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
     }
     return vec2<f32>(dCurr, trapCurr);
