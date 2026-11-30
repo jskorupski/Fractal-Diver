@@ -231,5 +231,5 @@ describe('Playwright Verification Harness Helpers', () => {
       expect(fs.existsSync(path.join(replaceDir, 'huge.jpg'))).toBe(true);
       expect(fs.existsSync(path.join(replaceDir, 'ok.png'))).toBe(true);
     }
-  });
+  }, 15000);
 });

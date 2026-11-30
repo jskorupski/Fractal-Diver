@@ -1134,7 +1134,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           for (const apexStretch of [0.6, 1.0, 1.35]) {
             for (const [px, py, pz] of samplePts) {
               const ref = evalSierpinski64(px, py, pz, scale, twist, apexStretch, 18, 0.5);
-              for (const kCone of [5.0, 24.0]) {
+              for (const kCone of [2.0, 4.0]) {
                 const pt = vec3(px, py, pz);
                 const f32Res = getSierpinskiF32(pt, scale, twist, apexStretch, 18.5, 0.0, 0.001, kCone);
                 const df64Res = getSierpinskiDf64(
@@ -3441,5 +3441,142 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         expect(px.x + px.y + px.z).toBeGreaterThan(0.2);
       }
     });
+
+    it('uses Sierpinski tetrahedral leaf SDF, pixel-matched LOD, smooth octave-bandpass trap, and readable accent', () => {
+      const f32Code = (renderFractalF32 as any).functionNode.code as string;
+      expect(f32Code).toContain('kConeSierp = mix(2.0, 4.0,');
+      expect(wgslDf64Code).toContain('kConeSierpDf = mix(2.0, 4.0,');
+      expect(f32Code).toMatch(/kCone\s*<\s*3\.0/);
+      expect(FRACTAL_CONFIGS['3'].parameters.accentColor).toBe('#14665c');
+
+      const { vec2, vec3, vec4, mat3x3, df3, getSierpinskiF32, getSierpinskiDf64 } = shaderF32;
+      // 1. CPU float64, f32 WGSL, and df64 WGSL agree on tetrahedral leaf DE across Sculpt params and deep 1e7x
+      for (const [pt, scale, twist, apex, it] of [
+        [[0.35, -0.25, 0.45], 1.25, 0.0, 1.0, 18.0],
+        [[0.95, 0.92, 0.98], 1.75, 0.0, 1.0, 20.0],
+        [[0.41, 0.31, 0.21], 2.0, 0.45, 0.5, 16.5],
+        [[0.41, 0.31, 0.21], 2.15, 0.45, 1.35, 16.5],
+        [[0.1, 0.1, -0.7745002138943389], 1.75, 0.0, 1.0, 32.0],
+      ] as Array<[[number, number, number], number, number, number, number]>) {
+        const cpu = evalFractalDE64(3, pt, { param1: scale, param2: twist, param3: apex }, it);
+        const f32Res = getSierpinskiF32(vec3(...pt), scale, twist, apex, it, 0.0, 0.0, 4.0);
+        const oPt = splitOrigin3(pt, vec3);
+        const dfRes = getSierpinskiDf64(df3(oPt.hi, oPt.lo), scale, twist, apex, it, 0.0, 0.0, 4.0, 0);
+        expect(Math.abs(f32Res.x - cpu) / Math.max(1, cpu)).toBeLessThan(2e-4);
+        expect(Math.abs(dfRes.x - cpu) / Math.max(1, cpu)).toBeLessThan(3e-5);
+      }
+
+      // 2. Smooth octave-bandpass orbit trap has low pixel-to-pixel jitter while retaining color range at 1x and 1e7x
+      const sierCfg = FRACTAL_CONFIGS['3'];
+      const rx = sierCfg.rotation.x;
+      const ry = sierCfg.rotation.y;
+      const rz = sierCfg.rotation.z;
+      // Compute normalized rotation matrix from Euler (0.4, 0.8, 0) in XYZ order
+      const cx = Math.cos(rx), sx = Math.sin(rx);
+      const cy = Math.cos(ry), sy = Math.sin(ry);
+      const cz = Math.cos(rz), sz = Math.sin(rz);
+      const r00 = cy * cz, r01 = -cy * sz, r02 = sy;
+      const r10 = cx * sz + sx * sy * cz, r11 = cx * cz - sx * sy * sz, r12 = -sx * cy;
+      const r20 = sx * sz - cx * sy * cz, r21 = sx * cz + cx * sy * sz, r22 = cx * cy;
+
+      const scanTrap = (zoom: number, target: [number, number, number], useId: boolean) => {
+        const ws = 1.0 / zoom;
+        const log2Z = Math.log2(zoom);
+        const fX = useId ? 0 : r02, fY = useId ? 0 : r12, fZ = useId ? 1 : r22;
+        const cam: [number, number, number] = [target[0] - fX * (5 * ws), target[1] - fY * (5 * ws), target[2] - fZ * (5 * ws)];
+        const traps: number[] = [];
+        let deltaSum = 0, pairs = 0;
+        let prevT = -1, prevTrap: number | null = null;
+        for (let px = 450; px < 485; px += 1) {
+          const uvx = (px / 1024 - 0.5) * (1024 / 737);
+          const uvy = (1 - 368 / 737) - 0.5;
+          const len = Math.hypot(uvx, uvy, 1.5);
+          const vx = uvx / len, vy = uvy / len, vz = 1.5 / len;
+          const rdx = useId ? vx : r00 * vx + r01 * vy + r02 * vz;
+          const rdy = useId ? vy : r10 * vx + r11 * vy + r12 * vz;
+          const rdz = useId ? vz : r20 * vx + r21 * vy + r22 * vz;
+          let t = 0.25, hitTrap: number | null = null;
+          for (let s = 0; s < 300; s++) {
+            const thr = Math.max(5e-7, 0.0001 * t);
+            const it = Math.min(80, 20 + Math.max(0, log2Z + Math.log2(5 / Math.max(0.25, t))) * (1 / Math.log2(1.75)));
+            const cone = Math.max(0.0001 * t, 0.0003 * t);
+            const p = vec3(cam[0] + rdx * t * ws, cam[1] + rdy * t * ws, cam[2] + rdz * t * ws);
+            const res = getSierpinskiF32(p, 1.75, 0.0, 1.0, it, log2Z, cone, 4.0);
+            if (res.x < thr) { hitTrap = res.y; break; }
+            t += Math.max(thr * 0.25, res.x);
+            if (t > 100 * Math.max(1, zoom)) break;
+          }
+          if (hitTrap !== null) {
+            if (prevTrap !== null && Math.abs(t - prevT) < 0.05) {
+              deltaSum += Math.abs(hitTrap - prevTrap);
+              pairs++;
+            }
+            traps.push(hitTrap);
+            prevT = t;
+            prevTrap = hitTrap;
+          } else {
+            prevTrap = null;
+          }
+        }
+        return {
+          range: Math.max(...traps) - Math.min(...traps),
+          avgDelta: deltaSum / Math.max(1, pairs),
+        };
+      };
+      const t1 = scanTrap(1.0, [0, 0, 0], false);
+      expect(t1.avgDelta).toBeLessThan(0.05);
+      expect(t1.range).toBeGreaterThanOrEqual(0.2);
+      const tDeep = scanTrap(1e7, [0.1, 0.1, -0.7745002138943389], true);
+      expect(tDeep.avgDelta).toBeLessThan(0.05);
+      expect(tDeep.range).toBeGreaterThanOrEqual(0.1);
+
+      // 3. Sculpt controls (scale=1.25/2.0, twist=1.2, apexStretch=0.5/1.35, slicer) render cleanly
+      const { vec2: v2s, vec3: v3s, vec4: v4s, mat3x3: m3s, renderFractalF32: runSierpF32 } = shaderSlimF32;
+      const baseC = v3s(0.255, 0.824, 0.710);
+      const accC = v3s(0.078, 0.400, 0.361);
+      const rotDefault = m3s(r00, r10, r20, r01, r11, r21, r02, r12, r22);
+      const o1x = splitOrigin3([-r02 * 5, -r12 * 5, -r22 * 5], v3s);
+      for (const [scale, twist, apex, sliced] of [
+        [1.75, 0.0, 1.0, 0.0],
+        [2.0, 0.0, 1.0, 0.0],
+        [1.25, 0.0, 1.0, 0.0],
+        [1.75, 1.2, 1.0, 0.0],
+        [1.75, 0.0, 1.35, 1.0],
+      ] as const) {
+        const px = runSierpF32(
+          v2s(0.5, 0.5),
+          v2s(800, 600),
+          3,
+          o1x.hi,
+          o1x.lo,
+          o1x.sub,
+          1.0,
+          0.0,
+          rotDefault,
+          0.0,
+          0,
+          v2s(0, 0),
+          0,
+          0.0,
+          0,
+          sierCfg.defaultInteractiveIterations,
+          sierCfg.defaultSettledIterations,
+          1.0,
+          sierCfg.interactiveSteps,
+          sierCfg.settledSteps,
+          sierCfg.defaultInteractiveEpsilon,
+          sierCfg.defaultSettledEpsilon,
+          sliced,
+          0.0,
+          2,
+          v4s(1.5, scale, twist, apex),
+          baseC,
+          accC,
+          ...defaultRcArgs(v3s, v4s),
+        );
+        expect(px.every((c: number) => Number.isFinite(c) && c >= 0 && c <= 4)).toBe(true);
+        expect(px.w).toBe(1.0);
+      }
+    }, 15000);
   });
 });

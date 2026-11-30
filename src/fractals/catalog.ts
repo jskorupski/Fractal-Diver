@@ -379,7 +379,7 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
     key: '3',
     slug: 'sierpinski',
     name: 'Sierpinski',
-    visual: createVisualMeta('04', 'Tetrahedral IFS', '#6FE3C8', 168, '#41d2b5', '#01231c'),
+    visual: createVisualMeta('04', 'Tetrahedral IFS', '#6FE3C8', 168, '#41d2b5', '#14665c'),
     specimenLayers: [
       ['M40 14v45H14Z', 1, 0.82, 0],
       ['M40 14 66 59H40Z', 3, 0.86, 0],
@@ -397,7 +397,7 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
       zoom: 1.0,
       offset: [0, 0, 0],
       rotationTuple: [0.4, 0.8, 0],
-      parameters: { param1: 1.75, param2: 0, param3: 1.0, baseColor: '#41d2b5', accentColor: '#01231c' },
+      parameters: { param1: 1.75, param2: 0, param3: 1.0, baseColor: '#41d2b5', accentColor: '#14665c' },
       slicer: { enabled: false, offset: 0, axis: 2 },
     },
     capabilities: {

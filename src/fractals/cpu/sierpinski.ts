@@ -25,11 +25,26 @@ export function evalSierpinski64(
   let zy = py;
   let zz = pz;
   const offsetTerm = safeScale - 1.0;
-  const offZ = offsetTerm * Math.max(0.5, Math.min(1.5, apexStretch));
+  const clampedApex = Math.max(0.5, Math.min(1.5, apexStretch));
+  const offZ = offsetTerm * clampedApex;
+  const effApex = Math.max(1.0, clampedApex);
+  const invEffApex = 1.0 / effApex;
+  const invTetNorm = 1.0 / Math.sqrt(2.0 + invEffApex * invEffApex);
+  const rAttr = Math.sqrt(2.0 + clampedApex * clampedApex);
+  const tetLeaf64 = (x: number, y: number, z: number): number => {
+    const za = z * invEffApex;
+    const m = Math.max(
+      Math.max(-x - y - za, x + y - za),
+      Math.max(-x + y + za, x - y + za),
+    );
+    const tet = (m - 1.0) * invTetNorm;
+    const sph = Math.hypot(x, y, z) - rAttr;
+    return Math.max(0.0, Math.max(tet, sph));
+  };
 
   const hasBlend = sf > 1e-6;
   const totalSteps = hasBlend ? n + 1 : n;
-  let lenPrev = 0.0;
+  let leafPrev = 0.0;
   let stepsDone = 0;
   let bailedEarly = false;
 
@@ -39,7 +54,7 @@ export function evalSierpinski64(
       break;
     }
     if (hasBlend && i === n) {
-      lenPrev = Math.sqrt(zx * zx + zy * zy + zz * zz);
+      leafPrev = tetLeaf64(zx, zy, zz);
     }
 
     if (zx + zy < 0.0) {
@@ -74,12 +89,14 @@ export function evalSierpinski64(
     stepsDone = i + 1;
   }
 
-  const lenNext = Math.sqrt(zx * zx + zy * zy + zz * zz);
+  const leafNext = bailedEarly
+    ? Math.max(0.0, Math.hypot(zx, zy, zz) - rAttr)
+    : tetLeaf64(zx, zy, zz);
   const invScaleTotal = Math.pow(safeScale, -stepsDone);
-  const dNext = lenNext * invScaleTotal;
+  const dNext = leafNext * invScaleTotal;
   if (!hasBlend || bailedEarly) {
     return dNext;
   }
-  const dPrev = lenPrev * invScaleTotal * safeScale;
+  const dPrev = leafPrev * invScaleTotal * safeScale;
   return dPrev + (dNext - dPrev) * sf;
 }
