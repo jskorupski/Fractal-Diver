@@ -21,6 +21,7 @@ export interface FractalShaderModule {
   df64IterCapWgsl: string;
   preMinLipWgsl?: string;
   minLipWgsl?: string;
+  baseOmegaWgsl?: string;
   f32KernelWgsl: string;
   df64KernelWgsl: string;
   f32DispatchCallWgsl: string;

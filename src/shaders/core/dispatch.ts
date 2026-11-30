@@ -173,10 +173,12 @@ export function buildStepperPolicyBlock(modules: readonly FractalShaderModule[])
     }
   }
 
-  let exactOmegaExpr = exact.length > 0 ? formatFloat(exact[0].def.marchPolicy.stepper.baseOmega, 2) : `1.35`;
+  const omegaExpr = (m: FractalShaderModule) =>
+    m.baseOmegaWgsl ?? formatFloat(m.def.marchPolicy.stepper.baseOmega, 2);
+  let exactOmegaExpr = exact.length > 0 ? omegaExpr(exact[0]) : `1.35`;
   for (let i = 1; i < exact.length; i++) {
     const m = exact[i];
-    exactOmegaExpr = `select(${exactOmegaExpr}, ${formatFloat(m.def.marchPolicy.stepper.baseOmega, 2)}, uniformType == ${m.id})`;
+    exactOmegaExpr = `select(${exactOmegaExpr}, ${omegaExpr(m)}, uniformType == ${m.id})`;
   }
   const conservativeOmega =
     conservative.length > 0 ? formatFloat(conservative[0].def.marchPolicy.stepper.baseOmega, 2) : `1.25`;

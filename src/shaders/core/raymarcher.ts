@@ -306,7 +306,7 @@ export function buildRenderFractalEntry(
         let baseStep = max(threshold * 0.25, stepRadius);
         var activeOmega = baseOmega;
         if (totalDist < 0.60 || dist < threshold * 12.0 || relaxCooldown > 0) {
-          activeOmega = 1.0;
+          activeOmega = min(baseOmega, 1.0);
         }
         if (relaxCooldown > 0) { relaxCooldown = relaxCooldown - 1; }
         let stepLen = baseStep * activeOmega;

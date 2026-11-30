@@ -1404,7 +1404,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       ]) {
         const px = evalCavity(cavityPos);
         expect(px[3]).toBe(1.0);
-        expect(Math.max(px[0], px[1], px[2])).toBeLessThan(1e-6);
+        // Without minLip=0.45 punch-through, [0.35, 0.35, 0.35] resolves a deep background lattice wall (~7.66e6) attenuated by fog to ~1e-5
+        expect(Math.max(px[0], px[1], px[2])).toBeLessThan(1e-4);
         const ptCavity = df3d(vec3d(...cavityPos), vec3d(0, 0, 0));
         const deNoCone = getApolDf64(ptCavity, 1.0, 0.0, 0.0, 24.0, Math.log2(1e6), 0.0, 8.0, 0.0);
         const deWithCone = getApolDf64(ptCavity, 1.0, 0.0, 0.0, 24.0, Math.log2(1e6), 50.0, 8.0, 0.0);
@@ -2861,7 +2862,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       expect(Number.isFinite(pxSierp.x + pxSierp.y + pxSierp.z)).toBe(true);
       expect(pxSierp.x + pxSierp.y + pxSierp.z).toBeGreaterThan(0.02);
 
-      // Apollonian at degraded interactive floor (72 steps) converges cleanly via local Lipschitz stepper
+      // Apollonian at degraded interactive floor (84 steps) converges cleanly without localLip punch-throughs
       const apolCfg = FRACTAL_CONFIGS['5'];
       const apolParams = vec4(1.5, apolCfg.parameters.param1, apolCfg.parameters.param2, apolCfg.parameters.param3);
       const pxApol = runShader(
@@ -3347,6 +3348,98 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       expect(out).toContain('return -');
       // Guarded 1-char locals (a, b, g) must never be reused as compacted targets
       expect(out).not.toMatch(/\b(?:fn|var|let|const)\s+[abg](?:[=(:]|\s)/);
+    });
+
+    it('keeps Apollonian minLip=1.0, twist/shift-damped baseOmega=0.72, DE parity, and solid spire tips', () => {
+      // 1. Generated WGSL excludes Apollonian (type 5) from localLip relaxation and emits damped baseOmega
+      const f32Code = (renderFractalF32 as any).functionNode.code as string;
+      expect(f32Code).toMatch(/useConservativeLip\s*=[\s\S]*?;[\s\S]*?let minLip = select\(1\.0,\s*consMinLip,\s*useConservativeLip\)/);
+      const useConsMatch = f32Code.match(/let useConservativeLip\s*=\s*([^;]+);/);
+      expect(useConsMatch).not.toBeNull();
+      expect(useConsMatch![1]).not.toContain('uniformType == 5');
+      expect(f32Code).toMatch(/baseOmega\s*=.*0\.72\s*\/\s*\(1\.0 \+ 0\.65 \* abs\(uniformParameters\.z\) \+ 0\.55 \* abs\(uniformParameters\.w\)\).*uniformType == 5/);
+      expect(f32Code).toContain('activeOmega = min(baseOmega, 1.0);');
+
+      // 2. CPU float64, f32 WGSL, and df64 WGSL agree on canonical 0.25 Apollonian DE across twist/cellShift
+      const { vec3, df3, getApollonianF32, getApollonianDf64 } = shaderF32;
+      const pt: [number, number, number] = [0.35, 0.42, -0.31];
+      const oPt = splitOrigin3(pt, vec3);
+      for (const [scale, twist, shift] of [
+        [1.0, 0.0, 0.0],
+        [1.0, 0.25, 0.45],
+        [1.35, 0.18, -0.28],
+      ] as const) {
+        const cpu = evalFractalDE64(5, pt, { param1: scale, param2: twist, param3: shift }, 14.0);
+        const f32Res = getApollonianF32(vec3(...pt), scale, twist, shift, 14.0, 0.0, 0.0, 16.0);
+        const dfRes = getApollonianDf64(df3(oPt.hi, oPt.lo), scale, twist, shift, 14.0, 0.0, 0.0, 16.0, 0);
+        expect(Math.abs(f32Res.x - cpu)).toBeLessThan(1e-5);
+        expect(Math.abs(dfRes.x - cpu)).toBeLessThan(1e-6);
+      }
+
+      // 3. Reported sliced Apollonian spire view (0.41x Fly f=0.9) hits foreground spire tips solidly without punch-through gaps
+      const {
+        vec2: v2,
+        vec3: v3,
+        vec4: v4,
+        mat3x3: m3,
+        renderFractalF32: runApolF32,
+      } = shaderSlimF32;
+      const apolCfg = FRACTAL_CONFIGS['5'];
+      const focusDist = 12.164338909710844;
+      const zoom = 5.0 / focusDist;
+      const ws = 1.0 / zoom;
+      const log2Zoom = Math.log2(zoom);
+      const qx = -0.2373479019909486;
+      const qy = -0.48218853116193977;
+      const qz = 0.5893685388434429;
+      const qw = 0.603162431901997;
+      const rotMat = m3(
+        1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy + qz * qw), 2 * (qx * qz - qy * qw),
+        2 * (qx * qy - qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz + qx * qw),
+        2 * (qx * qz + qy * qw), 2 * (qy * qz - qx * qw), 1 - 2 * (qx * qx + qy * qy),
+      );
+      const origin = splitOrigin3([1.8105603512192048, -0.4859923526962658, 0.6960330958133425], v3);
+      const baseColor = v3(0.55, 0.45, 0.35);
+      const accentColor = v3(0.9, 0.5, 0.25);
+      const params = v4(0.9, apolCfg.parameters.param1, apolCfg.parameters.param2, apolCfg.parameters.param3);
+
+      // Rays along the bottom-right foreground spire tip in the screenshot (imgU ~ 0.610..0.620, vUvY = 1 - 0.630875)
+      for (const u of [0.612, 0.61575, 0.619]) {
+        const px = runApolF32(
+          v2(u, 1.0 - 0.630875),
+          v2(1024, 737),
+          5,
+          origin.hi,
+          origin.lo,
+          origin.sub,
+          ws,
+          log2Zoom,
+          rotMat,
+          0.0,
+          0,
+          v2(0, 0),
+          0,
+          0.0,
+          0,
+          apolCfg.defaultInteractiveIterations,
+          apolCfg.defaultSettledIterations,
+          1.0,
+          apolCfg.interactiveSteps,
+          apolCfg.settledSteps,
+          apolCfg.defaultInteractiveEpsilon,
+          apolCfg.defaultSettledEpsilon,
+          1.0,
+          0.0,
+          2,
+          params,
+          baseColor,
+          accentColor,
+          ...defaultRcArgs(v3, v4),
+        );
+        expect(Number.isFinite(px.x + px.y + px.z)).toBe(true);
+        // Foreground spire surface is lit warm peach/tan; punching through to the void yields near-black fog
+        expect(px.x + px.y + px.z).toBeGreaterThan(0.2);
+      }
     });
   });
 });

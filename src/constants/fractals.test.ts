@@ -153,8 +153,8 @@ describe('Fractal Constants', () => {
 
     const apollonian = FRACTAL_CONFIGS['5'];
     expect(apollonian.minInteractiveIterations).toBeGreaterThanOrEqual(8);
-    expect(apollonian.minInteractiveSteps).toBeGreaterThanOrEqual(72);
-    expect(apollonian.interactiveSteps).toBeGreaterThanOrEqual(96);
+    expect(apollonian.minInteractiveSteps).toBeGreaterThanOrEqual(84);
+    expect(apollonian.interactiveSteps).toBeGreaterThanOrEqual(128);
     expect(apollonian.defaultInteractiveEpsilon).toBeLessThanOrEqual(0.00045);
     expect(apollonian.maxInteractiveEpsilon).toBeLessThanOrEqual(0.00085);
   });

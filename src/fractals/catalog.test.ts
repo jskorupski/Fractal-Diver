@@ -168,9 +168,9 @@ describe('Fractal Catalog (Single Source of Truth)', () => {
       stepper: { kind: 'conservative', baseOmega: 1.25 },
     });
     expect(apollonian.marchPolicy).toEqual({
-      df64StepCap: { interactive: 80, settled: 180 },
+      df64StepCap: { interactive: 96, settled: 220 },
       excludeFromDf64MinCone: false,
-      stepper: { kind: 'conservative', baseOmega: 1.25 },
+      stepper: { kind: 'exact', baseOmega: 0.72 },
     });
 
     // Visual & specimen invariants

@@ -18,7 +18,7 @@ export const APOLLONIAN_SHADER: FractalShaderModule = {
   usesTripleFloatOrigin: def.capabilities.usesTripleFloatOrigin,
   itersPerOctaveWgsl: `return 0.75;`,
   df64IterCapWgsl: `maxIterCap = mix(clamp(12.0 + uniformLog2Zoom * 0.8, 28.0, 48.0), 56.0, effectiveSettle);`,
-  minLipWgsl: `0.45`,
+  baseOmegaWgsl: `0.72 / (1.0 + 0.65 * abs(uniformParameters.z) + 0.55 * abs(uniformParameters.w))`,
   f32DispatchCallWgsl: `getApollonianF32(pt, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kCone)`,
   df64DispatchCallWgsl: `getApollonianDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroMask)`,
   f32KernelWgsl: `
