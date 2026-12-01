@@ -5,7 +5,12 @@
 
 import * as THREE from 'three';
 import { getFractalDefinition, isValidFractalId } from '../fractals/catalog';
-import { computeCpuIterAtLocal, evalFractalDE64 } from '../fractals/cpu';
+import {
+  type PreparedFractalDE64,
+  computeCpuIterAtLocal,
+  evalFractalDE64,
+  prepareFractalDE64,
+} from '../fractals/cpu';
 import { type Vec3Like, clampFocusDist, getUlpFloor } from '../math/precision';
 import { resolveSlicerForCamera } from './slicer';
 import {
@@ -100,23 +105,27 @@ export function computeClearanceGradient(
   h: number,
   tLocalOverride = 0.40,
   focalLength = INSPECT_FOCAL_LENGTH,
+  prepared?: PreparedFractalDE64,
 ): Vec3Tuple {
+  const p = prepared ?? prepareFractalDE64(type, params, slicer);
+  const iter = computeCpuIterAtLocal(
+    type,
+    focusDist,
+    baseIterations,
+    p.p1,
+    tLocalOverride,
+    focalLength,
+  );
   const step = h * INV_SQRT3;
+  const px = pos[0];
+  const py = pos[1];
+  const pz = pos[2];
   let gx = 0;
   let gy = 0;
   let gz = 0;
   for (let i = 0; i < 4; i++) {
     const k = TETRA_K[i];
-    const d = evalClearance64(
-      type,
-      [pos[0] + k[0] * step, pos[1] + k[1] * step, pos[2] + k[2] * step],
-      focusDist,
-      params,
-      baseIterations,
-      slicer,
-      tLocalOverride,
-      focalLength,
-    );
+    const d = p.evalClearance(px + k[0] * step, py + k[1] * step, pz + k[2] * step, iter);
     gx += k[0] * d;
     gy += k[1] * d;
     gz += k[2] * d;
@@ -141,30 +150,14 @@ export function applyClearanceCushion(
 ): Vec3Tuple {
   const D = clampFocusDist(focusDist);
   const targetClear = 0.08 * D;
-  const dCand = evalClearance64(
-    type,
-    candidatePos,
-    D,
-    params,
-    baseIterations,
-    slicer,
-    0.40,
-    focalLength,
-  );
+  const prepared = prepareFractalDE64(type, params, slicer);
+  const iter = computeCpuIterAtLocal(type, D, baseIterations, prepared.p1, 0.40, focalLength);
+  const dCand = prepared.evalClearance(candidatePos[0], candidatePos[1], candidatePos[2], iter);
   if (dCand >= targetClear) {
     return candidatePos;
   }
 
-  const dPrev = evalClearance64(
-    type,
-    prevPos,
-    D,
-    params,
-    baseIterations,
-    slicer,
-    0.40,
-    focalLength,
-  );
+  const dPrev = prepared.evalClearance(prevPos[0], prevPos[1], prevPos[2], iter);
   if (dPrev <= targetClear) {
     return candidatePos;
   }
@@ -187,6 +180,7 @@ export function applyClearanceCushion(
     h,
     0.40,
     focalLength,
+    prepared,
   );
   const gradNorm = Math.hypot(gx, gy, gz);
   if (!Number.isFinite(gradNorm) || gradNorm <= 1e-20) {
@@ -196,22 +190,11 @@ export function applyClearanceCushion(
   const deficit = targetClear - dCand;
   const push = Math.min(deficit, (0.5 * deficit) / Math.max(1.0, gradNorm));
   const inv = push / gradNorm;
-  const nudged: Vec3Tuple = [
-    candidatePos[0] + gx * inv,
-    candidatePos[1] + gy * inv,
-    candidatePos[2] + gz * inv,
-  ];
-  const dNudged = evalClearance64(
-    type,
-    nudged,
-    D,
-    params,
-    baseIterations,
-    slicer,
-    0.40,
-    focalLength,
-  );
-  return dNudged > dCand ? nudged : candidatePos;
+  const nx = candidatePos[0] + gx * inv;
+  const ny = candidatePos[1] + gy * inv;
+  const nz = candidatePos[2] + gz * inv;
+  const dNudged = prepared.evalClearance(nx, ny, nz, iter);
+  return dNudged > dCand ? [nx, ny, nz] : candidatePos;
 }
 
 export function nudgeAlongClearance(
@@ -227,17 +210,17 @@ export function nudgeAlongClearance(
 ): Vec3Tuple {
   let pos: Vec3Tuple = [startPos[0], startPos[1], startPos[2]];
   const h = Math.max(getUlpFloor(pos), 0.015 * focusDist);
+  const prepared = prepareFractalDE64(type, params, slicer);
+  const iter = computeCpuIterAtLocal(
+    type,
+    focusDist,
+    baseIterations,
+    prepared.p1,
+    0.40,
+    focalLength,
+  );
   for (let i = 0; i < 2; i++) {
-    const curC = evalClearance64(
-      type,
-      pos,
-      focusDist,
-      params,
-      baseIterations,
-      slicer,
-      0.40,
-      focalLength,
-    );
+    const curC = prepared.evalClearance(pos[0], pos[1], pos[2], iter);
     if (curC >= targetClear) break;
     const [gx, gy, gz] = computeClearanceGradient(
       type,
@@ -249,23 +232,17 @@ export function nudgeAlongClearance(
       h,
       0.40,
       focalLength,
+      prepared,
     );
     const gNorm = Math.hypot(gx, gy, gz);
     if (!Number.isFinite(gNorm) || gNorm <= 1e-20) break;
     const inv = computeStep(curC, gNorm) / gNorm;
-    const nextPos: Vec3Tuple = [pos[0] + gx * inv, pos[1] + gy * inv, pos[2] + gz * inv];
-    const nextC = evalClearance64(
-      type,
-      nextPos,
-      focusDist,
-      params,
-      baseIterations,
-      slicer,
-      0.40,
-      focalLength,
-    );
+    const nx = pos[0] + gx * inv;
+    const ny = pos[1] + gy * inv;
+    const nz = pos[2] + gz * inv;
+    const nextC = prepared.evalClearance(nx, ny, nz, iter);
     if (Number.isFinite(nextC) && nextC > curC) {
-      pos = nextPos;
+      pos = [nx, ny, nz];
     } else {
       break;
     }

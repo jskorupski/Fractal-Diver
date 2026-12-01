@@ -2403,6 +2403,33 @@ describe('useFractalInteraction', () => {
     act(() => {
       hook.result.current.handleMouseUp();
     });
+
+    // 6. Wheel start (deltaMode: 0) reads getBoundingClientRect() only once and caches across burst
+    getRectSpy.mockClear();
+    currentTime += 50;
+    act(() => {
+      hook.result.current.handleWheel({
+        deltaY: -120,
+        deltaMode: 0,
+        clientX: 640,
+        clientY: 360,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent);
+    });
+    currentTime += 5;
+    act(() => {
+      hook.result.current.handleWheel({
+        deltaY: -120,
+        deltaMode: 0,
+        clientX: 640,
+        clientY: 360,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent);
+    });
+    expect(getRectSpy).toHaveBeenCalledTimes(1);
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
   });
 
   it('keeps surface orbit anchor sticky across consecutive drags and clears on pan, wheel, dive, or external changes', () => {

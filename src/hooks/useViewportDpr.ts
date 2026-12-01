@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { computePrecisionMode, type Vec3Tuple } from '../utils/cpuFractalDE';
 import { getDeepZoomDprBudget, getDprBounds } from '../utils/dpr';
 import type { GpuTierConfig } from '../utils/gpuTier';
@@ -136,37 +136,64 @@ export function useViewportDpr({
 
   const targetIsDeepZoom = resolvedPrecisionMode === 1;
   const isDeepZoom = targetIsDeepZoom || activeDf64;
-  const activeDprBudget =
-    tierInfo && isDeepZoom
-      ? getDeepZoomDprBudget(tierInfo.id, tierInfo.dprBudget)
-      : tierInfo?.dprBudget;
-
-  const interactiveDprBounds = getDprBounds(
-    viewportSize.width,
-    viewportSize.height,
-    devicePixelRatio,
-    false,
-    activeDprBudget,
-  );
-  const settledDprBounds = getDprBounds(
-    viewportSize.width,
-    viewportSize.height,
-    devicePixelRatio,
-    true,
-    activeDprBudget,
+  const activeDprBudget = useMemo(
+    () =>
+      tierInfo && isDeepZoom
+        ? getDeepZoomDprBudget(tierInfo.id, tierInfo.dprBudget)
+        : tierInfo?.dprBudget,
+    [tierInfo, isDeepZoom],
   );
 
-  return {
-    isVisible,
-    isTouchDevice,
-    viewportSize,
-    viewportSizeRef,
-    dprRef,
-    handleDprChange,
-    isDeepZoom,
-    precisionDemand,
-    interactiveDprBounds,
-    minInteractiveScale: interactiveDprBounds.minDpr / interactiveDprBounds.maxDpr,
-    minSettledScale: settledDprBounds.minDpr / settledDprBounds.maxDpr,
-  };
+  const interactiveDprBounds = useMemo(
+    () =>
+      getDprBounds(
+        viewportSize.width,
+        viewportSize.height,
+        devicePixelRatio,
+        false,
+        activeDprBudget,
+      ),
+    [viewportSize.width, viewportSize.height, devicePixelRatio, activeDprBudget],
+  );
+  const settledDprBounds = useMemo(
+    () =>
+      getDprBounds(
+        viewportSize.width,
+        viewportSize.height,
+        devicePixelRatio,
+        true,
+        activeDprBudget,
+      ),
+    [viewportSize.width, viewportSize.height, devicePixelRatio, activeDprBudget],
+  );
+
+  const minInteractiveScale = interactiveDprBounds.minDpr / interactiveDprBounds.maxDpr;
+  const minSettledScale = settledDprBounds.minDpr / settledDprBounds.maxDpr;
+
+  return useMemo(
+    () => ({
+      isVisible,
+      isTouchDevice,
+      viewportSize,
+      viewportSizeRef,
+      dprRef,
+      handleDprChange,
+      isDeepZoom,
+      precisionDemand,
+      interactiveDprBounds,
+      minInteractiveScale,
+      minSettledScale,
+    }),
+    [
+      isVisible,
+      isTouchDevice,
+      viewportSize,
+      handleDprChange,
+      isDeepZoom,
+      precisionDemand,
+      interactiveDprBounds,
+      minInteractiveScale,
+      minSettledScale,
+    ],
+  );
 }

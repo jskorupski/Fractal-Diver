@@ -536,4 +536,46 @@ describe('takeWallpaperScreenshot', () => {
     // aoEnabled (1) | slicerInvert (4) = 5
     expect(intUniforms[intUniforms.length - 1].value).toBe(5);
   });
+
+  it('uses explicit useFma flag without extra FMA probe and yields every 3 df64 strips', async () => {
+    const { probeHardwareFma } = await import('./gpuTier');
+    const probeSpy = vi.fn().mockResolvedValue(true);
+    vi.spyOn(await import('./gpuTier'), 'probeHardwareFma').mockImplementation(probeSpy);
+    void probeHardwareFma;
+
+    mockState.onSubmittedWorkDone.mockClear();
+
+    await takeWallpaperScreenshot({
+      fractalType: 0,
+      cameraPosition: [0, 0, -5e-6],
+      focusDist: 5e-6,
+      rotation: new THREE.Quaternion(),
+      parameters: {
+        qualityOffset: 0,
+        param1: 8,
+        param2: 0,
+        param3: 0,
+        baseColor: '#ffffff',
+        accentColor: '#ffaa00',
+      },
+      slicerEnabled: false,
+      slicerOffset: 0,
+      slicerAxis: 2,
+      adaptiveSettledIterations: 20,
+      settledSteps: 100,
+      interactiveSteps: 50,
+      interactiveEpsilon: 0.001,
+      settledEpsilon: 0.0001,
+      useFma: false,
+    });
+
+    // Explicit useFma skips hardware FMA probe completely
+    expect(probeSpy).not.toHaveBeenCalled();
+    // Yields every 3 df64 strips (instead of every single strip) across 4 Halton samples
+    const totalRenderPasses = mockState.rendererInstance.render.mock.calls.length;
+    expect(mockState.onSubmittedWorkDone).toHaveBeenCalled();
+    expect(mockState.onSubmittedWorkDone.mock.calls.length).toBeLessThan(
+      Math.ceil(totalRenderPasses / 2),
+    );
+  });
 });

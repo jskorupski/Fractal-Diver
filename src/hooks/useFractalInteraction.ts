@@ -13,8 +13,10 @@ import {
 import * as THREE from 'three';
 import { getFractalDefinition, isValidFractalId } from '../fractals/catalog';
 import {
+  GESTURE_THROTTLE_MS,
   type GestureEffect,
   type GestureMachineState,
+  type Point2D,
   createInitialGestureState,
   resetGestureOnContextChange,
   transitionDoubleClick,
@@ -44,12 +46,11 @@ import {
 } from '../interaction/kinematics';
 import {
   type OrbitSessionResult,
-  getCameraBasis,
   getCameraFocalLength,
   probeRay64,
   resolveOrbitSession,
 } from '../utils/cpuFractalDE';
-import { readCameraState, writeSyncedCamera } from '../camera/state';
+import { getCameraUpY, readCameraState, writeSyncedCamera } from '../camera/state';
 
 export interface InteractionProps {
   fractalType: number;
@@ -75,8 +76,12 @@ export interface InteractionProps {
 }
 
 const DE_DEPS: InteractionDeDeps = {
-  probeRay64: (...args) => probeRay64(...args),
-  resolveOrbitSession: (...args) => resolveOrbitSession(...args),
+  get probeRay64() {
+    return probeRay64;
+  },
+  get resolveOrbitSession() {
+    return resolveOrbitSession;
+  },
 };
 
 function attachWindowGuards(
@@ -278,6 +283,7 @@ export function useFractalInteraction({
         adaptiveIterationsRef.current ?? def.perfProfile.quality.defaultSettledIterations,
         viewObj?.slicer ?? def.defaults.slicer,
         focal,
+        stickyOrbitRef.current ? undefined : { isInsideOnly: true },
       );
       if (session.isInside) {
         stickyOrbitRef.current = null;
@@ -452,11 +458,14 @@ export function useFractalInteraction({
           case 'clearOrbitSession': orbitSessionRef.current = null; break;
           case 'invalidateViewportCache': cachedViewportBoundsRef.current = null; break;
           case 'primeViewportCache': getViewportBounds(targetEl); break;
-          case 'initSessionUpSign':
-            sessionUpSignRef.current = currentViewRef.current
-              ? (getCameraBasis(readCameraState(currentViewRef.current).rotation).up.y < 0 ? -1 : 1)
+          case 'initSessionUpSign': {
+            const cur = currentViewRef.current;
+            const rot = cur?.rotation;
+            sessionUpSignRef.current = rot
+              ? (getCameraUpY(rot) < 0 ? -1 : 1)
               : 1;
             break;
+          }
           case 'commitGestureWaypoint':
             if (currentViewRef.current) onGestureWaypointRef.current?.(currentViewRef.current);
             break;
@@ -483,7 +492,11 @@ export function useFractalInteraction({
                   ? null
                   : createStickyOrbitRecord(
                       res.session,
-                      readCameraState(res.view),
+                      res.view &&
+                      Array.isArray(res.view.position) &&
+                      typeof res.view.focusDist === 'number'
+                        ? res.view
+                        : readCameraState(res.view),
                       res.view?.parameters,
                       res.view?.slicer,
                     );
@@ -573,17 +586,91 @@ export function useFractalInteraction({
     cleanupTouchGuardsRef.current?.();
   }, []);
 
+  const touchOneScratchRef = useRef<[Point2D]>([{ x: 0, y: 0 }]);
+  const touchTwoScratchRef = useRef<[Point2D, Point2D]>([{ x: 0, y: 0 }, { x: 0, y: 0 }]);
+
   const handleTouchStart = useCallback((e: ReactTouchEvent) => {
-    runEffects(transitionTouchSessionStart(machineRef.current!, Array.from(e.touches, (t) => ({ x: t.clientX, y: t.clientY })), performance.now(), false), e.currentTarget);
+    const touches = e.touches;
+    const n = touches.length;
+    if (n === 1) {
+      const buf = touchOneScratchRef.current;
+      buf[0].x = touches[0].clientX;
+      buf[0].y = touches[0].clientY;
+      runEffects(transitionTouchSessionStart(machineRef.current!, buf, performance.now(), false), e.currentTarget);
+      return;
+    }
+    if (n === 2) {
+      const buf = touchTwoScratchRef.current;
+      buf[0].x = touches[0].clientX;
+      buf[0].y = touches[0].clientY;
+      buf[1].x = touches[1].clientX;
+      buf[1].y = touches[1].clientY;
+      runEffects(transitionTouchSessionStart(machineRef.current!, buf, performance.now(), false), e.currentTarget);
+      return;
+    }
+    runEffects(transitionTouchSessionStart(machineRef.current!, Array.from(touches, (t) => ({ x: t.clientX, y: t.clientY })), performance.now(), false), e.currentTarget);
   }, [runEffects]);
 
   const handleTouchMove = useCallback((e: ReactTouchEvent) => {
-    runEffects(transitionTouchMove(machineRef.current!, Array.from(e.touches, (t) => ({ x: t.clientX, y: t.clientY })), performance.now()), e.currentTarget);
+    const st = machineRef.current!;
+    const touches = e.touches;
+    const n = touches.length;
+    const now = performance.now();
+    if (n !== 1 && n !== 2) {
+      st.lastTouchEventTime = now;
+      return;
+    }
+    if (
+      now - st.lastViewUpdate < GESTURE_THROTTLE_MS &&
+      (!st.twoFingerTap || st.twoFingerTap.moved)
+    ) {
+      st.lastTouchEventTime = now;
+      return;
+    }
+    if (n === 1) {
+      const t0 = touches[0];
+      const buf = touchOneScratchRef.current;
+      buf[0].x = t0.clientX;
+      buf[0].y = t0.clientY;
+      runEffects(transitionTouchMove(st, buf, now), e.currentTarget);
+      return;
+    }
+    const t0 = touches[0];
+    const t1 = touches[1];
+    const buf = touchTwoScratchRef.current;
+    buf[0].x = t0.clientX;
+    buf[0].y = t0.clientY;
+    buf[1].x = t1.clientX;
+    buf[1].y = t1.clientY;
+    runEffects(transitionTouchMove(st, buf, now), e.currentTarget);
   }, [runEffects]);
 
   const handleTouchEnd = useCallback((e: ReactTouchEvent) => {
     const ct = e.changedTouches?.[0];
-    runEffects(transitionTouchEnd(machineRef.current!, Array.from(e.touches, (t) => ({ x: t.clientX, y: t.clientY })), ct ? { x: ct.clientX, y: ct.clientY } : undefined, performance.now()), e.currentTarget);
+    const changedPt = ct ? { x: ct.clientX, y: ct.clientY } : undefined;
+    const touches = e.touches;
+    const n = touches.length;
+    if (n === 0) {
+      runEffects(transitionTouchEnd(machineRef.current!, [], changedPt, performance.now()), e.currentTarget);
+      return;
+    }
+    if (n === 1) {
+      const buf = touchOneScratchRef.current;
+      buf[0].x = touches[0].clientX;
+      buf[0].y = touches[0].clientY;
+      runEffects(transitionTouchEnd(machineRef.current!, buf, changedPt, performance.now()), e.currentTarget);
+      return;
+    }
+    if (n === 2) {
+      const buf = touchTwoScratchRef.current;
+      buf[0].x = touches[0].clientX;
+      buf[0].y = touches[0].clientY;
+      buf[1].x = touches[1].clientX;
+      buf[1].y = touches[1].clientY;
+      runEffects(transitionTouchEnd(machineRef.current!, buf, changedPt, performance.now()), e.currentTarget);
+      return;
+    }
+    runEffects(transitionTouchEnd(machineRef.current!, Array.from(touches, (t) => ({ x: t.clientX, y: t.clientY })), changedPt, performance.now()), e.currentTarget);
   }, [runEffects]);
 
   const handleTouchCancel = useCallback(() => runEffects(transitionTouchCancel(machineRef.current!)), [runEffects]);
@@ -604,7 +691,8 @@ export function useFractalInteraction({
   const handleWheel = useCallback((e: WheelEvent) => {
     e.preventDefault();
     const evt = e as unknown as { clientX?: number; clientY?: number };
-    runEffects(transitionWheelEvent(machineRef.current!, { deltaY: e.deltaY, deltaMode: e.deltaMode, viewportHeight: getViewportBounds(e.currentTarget).height, clientX: evt.clientX, clientY: evt.clientY, isTrusted: e.isTrusted }, performance.now()), e.currentTarget);
+    const viewportHeight = e.deltaMode === 2 ? getViewportBounds(e.currentTarget).height : 0;
+    runEffects(transitionWheelEvent(machineRef.current!, { deltaY: e.deltaY, deltaMode: e.deltaMode, viewportHeight, clientX: evt.clientX, clientY: evt.clientY, isTrusted: e.isTrusted }, performance.now()), e.currentTarget);
   }, [getViewportBounds, runEffects]);
 
   const handleDoubleClick = useCallback((e: ReactMouseEvent) => {

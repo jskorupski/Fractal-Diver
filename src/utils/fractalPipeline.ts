@@ -62,6 +62,40 @@ export interface FractalUniformMap {
 
 const tempRotationMat4 = new THREE.Matrix4();
 
+interface UniformWriteCache {
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+  baseColor: string | null;
+  accentColor: string | null;
+  fogColor: string | null;
+  skyColor: string | null;
+  renderConfig: RenderConfig | null;
+}
+
+const uniformWriteCacheMap = new WeakMap<FractalUniformMap, UniformWriteCache>();
+const renderConfigSigCache = new WeakMap<RenderConfig, string>();
+
+function getUniformWriteCache(uniforms: FractalUniformMap): UniformWriteCache {
+  let cache = uniformWriteCacheMap.get(uniforms);
+  if (!cache) {
+    cache = {
+      qx: Number.NaN,
+      qy: Number.NaN,
+      qz: Number.NaN,
+      qw: Number.NaN,
+      baseColor: null,
+      accentColor: null,
+      fogColor: null,
+      skyColor: null,
+      renderConfig: null,
+    };
+    uniformWriteCacheMap.set(uniforms, cache);
+  }
+  return cache;
+}
+
 /**
  * Computes the `index`-th term of the 1D radical-inverse Halton low-discrepancy
  * sequence in `[0, 1)` for base `base` (typically `2` for X and `3` for Y jitter).
@@ -243,6 +277,7 @@ export function writeFractalUniforms(
   uniforms: FractalUniformMap,
   input: FractalUniformWriteInput,
 ): void {
+  const cache = getUniformWriteCache(uniforms);
   if (input.width !== undefined && input.height !== undefined) {
     uniforms.uniformResolution.value.set(input.width, input.height);
   }
@@ -252,9 +287,21 @@ export function writeFractalUniforms(
   uniforms.uniformOriginSub.value.set(input.sub[0], input.sub[1], input.sub[2]);
   uniforms.uniformWorldScale.value = input.worldScale;
   uniforms.uniformLog2Zoom.value = input.log2Zoom;
-  uniforms.uniformRotation.value.setFromMatrix4(
-    tempRotationMat4.makeRotationFromQuaternion(input.rotation),
-  );
+  const rot = input.rotation;
+  if (
+    rot.x !== cache.qx ||
+    rot.y !== cache.qy ||
+    rot.z !== cache.qz ||
+    rot.w !== cache.qw
+  ) {
+    cache.qx = rot.x;
+    cache.qy = rot.y;
+    cache.qz = rot.z;
+    cache.qw = rot.w;
+    uniforms.uniformRotation.value.setFromMatrix4(
+      tempRotationMat4.makeRotationFromQuaternion(rot),
+    );
+  }
   uniforms.uniformZeroGuard.value = 0.0;
   uniforms.uniformPrecisionMode.value = input.precisionMode;
   if (input.jitterX !== undefined && input.jitterY !== undefined) {
@@ -285,34 +332,53 @@ export function writeFractalUniforms(
     input.param2,
     input.param3,
   );
-  uniforms.uniformBaseColor.value.set(input.baseColor || '#ffffff');
-  uniforms.uniformAccentColor.value.set(input.accentColor || '#ffffff');
+  const baseHex = input.baseColor || '#ffffff';
+  if (cache.baseColor !== baseHex) {
+    cache.baseColor = baseHex;
+    uniforms.uniformBaseColor.value.set(baseHex);
+  }
+  const accentHex = input.accentColor || '#ffffff';
+  if (cache.accentColor !== accentHex) {
+    cache.accentColor = accentHex;
+    uniforms.uniformAccentColor.value.set(accentHex);
+  }
 
   const cfg = input.renderConfig ?? DEFAULT_RENDER_CONFIG;
-  const l = cfg.lighting;
-  const m = cfg.material;
-  const a = cfg.atmosphere;
-  const defDir = DEFAULT_RENDER_CONFIG.lighting.keyDir;
-  let kx = l.keyDir[0];
-  let ky = l.keyDir[1];
-  let kz = l.keyDir[2];
-  const kLen = Math.hypot(kx, ky, kz);
-  if (!Number.isFinite(kLen) || kLen <= 1e-8) {
-    kx = defDir[0];
-    ky = defDir[1];
-    kz = defDir[2];
-  } else if (Math.abs(kLen - 1.0) > 1e-6) {
-    kx /= kLen;
-    ky /= kLen;
-    kz /= kLen;
+  if (cache.renderConfig !== cfg) {
+    cache.renderConfig = cfg;
+    const l = cfg.lighting;
+    const m = cfg.material;
+    const a = cfg.atmosphere;
+    const defDir = DEFAULT_RENDER_CONFIG.lighting.keyDir;
+    let kx = l.keyDir[0];
+    let ky = l.keyDir[1];
+    let kz = l.keyDir[2];
+    const kLen = Math.hypot(kx, ky, kz);
+    if (!Number.isFinite(kLen) || kLen <= 1e-8) {
+      kx = defDir[0];
+      ky = defDir[1];
+      kz = defDir[2];
+    } else if (Math.abs(kLen - 1.0) > 1e-6) {
+      kx /= kLen;
+      ky /= kLen;
+      kz /= kLen;
+    }
+    uniforms.uniformLightMain.value.set(kx, ky, kz, l.keyIntensity);
+    uniforms.uniformLightFill.value.set(l.fillIntensity, l.ambient, l.specPower, l.specStrength);
+    uniforms.uniformColorOpts.value.set(m.exposure, l.rimStrength, m.variationMix, m.trapBias);
+    uniforms.uniformAtmosphere.value.set(a.fogDensity, a.fogStart, a.fogScaleExp, a.aoStrength);
+    const fogHex = a.fogColor || '#000000';
+    if (cache.fogColor !== fogHex) {
+      cache.fogColor = fogHex;
+      uniforms.uniformFogColor.value.set(fogHex);
+    }
+    const skyHex = a.skyColor || '#000000';
+    if (cache.skyColor !== skyHex) {
+      cache.skyColor = skyHex;
+      uniforms.uniformSkyColor.value.set(skyHex);
+    }
+    uniforms.uniformRenderFlags.value = encodeRenderFlags(cfg);
   }
-  uniforms.uniformLightMain.value.set(kx, ky, kz, l.keyIntensity);
-  uniforms.uniformLightFill.value.set(l.fillIntensity, l.ambient, l.specPower, l.specStrength);
-  uniforms.uniformColorOpts.value.set(m.exposure, l.rimStrength, m.variationMix, m.trapBias);
-  uniforms.uniformAtmosphere.value.set(a.fogDensity, a.fogStart, a.fogScaleExp, a.aoStrength);
-  uniforms.uniformFogColor.value.set(a.fogColor || '#000000');
-  uniforms.uniformSkyColor.value.set(a.skyColor || '#000000');
-  uniforms.uniformRenderFlags.value = encodeRenderFlags(cfg);
 }
 
 /**
@@ -320,36 +386,20 @@ export function writeFractalUniforms(
  * any change invalidates the ping-pong history buffer and resets Sample 0.
  */
 export function buildAccumSignature(input: AccumSignatureInput): string {
-  const parts = [
-    Math.floor(input.fractalType),
-    input.position[0],
-    input.position[1],
-    input.position[2],
-    input.focusDist,
-    input.rotation.x,
-    input.rotation.y,
-    input.rotation.z,
-    input.rotation.w,
-    input.precisionMode,
-    input.adaptiveSettledIterations,
-    input.settledSteps,
-    input.settledEpsilon,
-    input.slicerEnabled ? 1 : 0,
-    input.slicerOffset,
-    Math.floor(input.slicerAxis),
-    input.focalLength,
-    input.param1,
-    input.param2,
-    input.param3,
-    input.baseColor || '#ffffff',
-    input.accentColor || '#ffffff',
-    input.physW,
-    input.physH,
-  ];
-  if (input.renderConfig && !renderConfigEquals(input.renderConfig, DEFAULT_RENDER_CONFIG)) {
-    parts.push(JSON.stringify(diffRenderConfig(input.renderConfig)));
+  let cfgSig = '';
+  if (input.renderConfig) {
+    const cached = renderConfigSigCache.get(input.renderConfig);
+    if (cached !== undefined) {
+      cfgSig = cached;
+    } else {
+      cfgSig = renderConfigEquals(input.renderConfig, DEFAULT_RENDER_CONFIG)
+        ? ''
+        : JSON.stringify(diffRenderConfig(input.renderConfig));
+      renderConfigSigCache.set(input.renderConfig, cfgSig);
+    }
   }
-  return parts.join('|');
+  const base = `${Math.floor(input.fractalType)}|${input.position[0]}|${input.position[1]}|${input.position[2]}|${input.focusDist}|${input.rotation.x}|${input.rotation.y}|${input.rotation.z}|${input.rotation.w}|${input.precisionMode}|${input.adaptiveSettledIterations}|${input.settledSteps}|${input.settledEpsilon}|${input.slicerEnabled ? 1 : 0}|${input.slicerOffset}|${Math.floor(input.slicerAxis)}|${input.focalLength}|${input.param1}|${input.param2}|${input.param3}|${input.baseColor || '#ffffff'}|${input.accentColor || '#ffffff'}|${input.physW}|${input.physH}`;
+  return cfgSig ? `${base}|${cfgSig}` : base;
 }
 
 /**

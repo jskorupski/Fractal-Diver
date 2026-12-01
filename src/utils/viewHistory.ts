@@ -9,7 +9,6 @@ import {
   MIN_FOCUS_DIST,
   type Vec3Tuple,
   applyCameraUpdate,
-  cameraToLegacy,
 } from '../camera/state';
 import {
   FRACTAL_DEF_BY_KEY,
@@ -32,19 +31,9 @@ export const MAX_VIEW_HASH_LENGTH = 2048;
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
-const SUPERSCRIPTS: Record<string, string> = {
-  '-': '⁻',
-  '0': '⁰',
-  '1': '¹',
-  '2': '²',
-  '3': '³',
-  '4': '⁴',
-  '5': '⁵',
-  '6': '⁶',
-  '7': '⁷',
-  '8': '⁸',
-  '9': '⁹',
-};
+const SUPERSCRIPT_DIGITS = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'] as const;
+const LOG10_015 = Math.log10(0.15);
+const INV_SCALE_PROGRESS_SPAN = 1.0 / (13.0 - LOG10_015);
 
 export interface ViewParameters {
   qualityOffset: number;
@@ -97,10 +86,22 @@ export interface ScaleReadoutData {
 }
 
 function toSuperscript(n: number): string {
-  return String(n)
-    .split('')
-    .map((ch) => SUPERSCRIPTS[ch] ?? ch)
-    .join('');
+  if (Number.isInteger(n) && n >= -9 && n <= 9) {
+    return n < 0 ? `⁻${SUPERSCRIPT_DIGITS[-n]}` : SUPERSCRIPT_DIGITS[n];
+  }
+  const s = String(n);
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code >= 48 && code <= 57) {
+      out += SUPERSCRIPT_DIGITS[code - 48];
+    } else if (code === 45) {
+      out += '⁻';
+    } else {
+      out += s[i];
+    }
+  }
+  return out;
 }
 
 function clampFinite(val: unknown, min: number, max: number, fallback: number): number {
@@ -147,18 +148,17 @@ export function formatScaleReadout(focusDist: number): ScaleReadoutData {
     }
   } else {
     let exp = Math.floor(log10Zoom);
-    let mantissa = zoom / Math.pow(10, exp);
-    if (Number(mantissa.toFixed(1)) >= 10) {
-      exp += 1;
-      mantissa = 1.0;
-    }
+    const mantissa = zoom / Math.pow(10, exp);
     mantissaStr = mantissa.toFixed(1);
+    if (mantissaStr === '10.0') {
+      exp += 1;
+      mantissaStr = '1.0';
+    }
     exponent = exp;
     zoomLabel = `${mantissaStr} × 10${toSuperscript(exp)}×`;
   }
 
-  const minLog = Math.log10(0.15);
-  const progress = Math.max(0, Math.min(1, (log10Zoom - minLog) / (13.0 - minLog)));
+  const progress = Math.max(0, Math.min(1, (log10Zoom - LOG10_015) * INV_SCALE_PROGRESS_SPAN));
 
   return {
     zoom,
@@ -631,7 +631,6 @@ export function decodeViewHash(rawHash: string): DecodedViewHash | null {
     focusDist,
     rotation: rotQuat,
   });
-  const legacy = cameraToLegacy(synced);
 
   return {
     fractalType,
@@ -640,9 +639,9 @@ export function decodeViewHash(rawHash: string): DecodedViewHash | null {
     view: {
       position: synced.position,
       focusDist: synced.focusDist,
-      zoom: legacy.zoom,
-      offset: legacy.offset,
-      rotation: legacy.rotation,
+      zoom: synced.zoom,
+      offset: synced.offset,
+      rotation: synced.rotation,
       parameters,
       slicer,
       ...(renderConfig ? { renderConfig } : {}),

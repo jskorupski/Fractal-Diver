@@ -21,17 +21,17 @@ export const WGSL_F32_MATH = `
     var resI: f32 = 0.0;
     var baseR = cr;
     var baseI = ci;
-    var e = expInt;
-    for (var bit: i32 = 0; bit < 6; bit = bit + 1) {
-      if (e <= 0) { break; }
-      if ((e % 2) != 0) {
+    var e: u32 = u32(max(0, expInt));
+    for (var bit: u32 = 0u; bit < 6u; bit = bit + 1u) {
+      if (e == 0u) { break; }
+      if ((e & 1u) != 0u) {
         let nr = resR * baseR - resI * baseI;
         let ni = resR * baseI + resI * baseR;
         resR = nr;
         resI = ni;
       }
-      e = i32(e / 2);
-      if (e > 0) {
+      e = e >> 1u;
+      if (e != 0u) {
         let br = baseR * baseR - baseI * baseI;
         let bi = 2.0 * baseR * baseI;
         baseR = br;

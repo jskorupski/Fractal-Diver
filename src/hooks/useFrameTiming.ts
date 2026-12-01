@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FrameTimeSliceMeta, usePerformanceAdaptation } from './usePerformanceAdaptation';
 
 export const REFINING_SHOW_DELAY_MS = 250;
@@ -62,6 +62,8 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
   const activeInteracting = isInteracting || isDragging || isTransitioning;
   const activeInteractingRef = useRef<boolean>(activeInteracting);
   activeInteractingRef.current = activeInteracting;
+  const isDraggingRef = useRef<boolean>(isDragging);
+  isDraggingRef.current = isDragging;
 
   const clearRefiningIndicator = useCallback(() => {
     if (refiningTimerRef.current !== null) {
@@ -210,7 +212,9 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
       if (!deps) return;
       const now = performance.now();
 
-      let currentlyTransitioning = isTransitioningRef.current || isTransitioning;
+      const curInteracting = isInteractingRef.current;
+      const curDragging = isDraggingRef.current;
+      let currentlyTransitioning = isTransitioningRef.current;
       if (currentlyTransitioning && !isMoving) {
         currentlyTransitioning = false;
         isTransitioningRef.current = false;
@@ -220,13 +224,13 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
           transitionTimerRef.current = null;
         }
         setIsTransitioning(false);
-        if (meta?.mode !== 'settled-slice' && !isInteracting && !isDragging) {
+        if (meta?.mode !== 'settled-slice' && !curInteracting && !curDragging) {
           return;
         }
       }
-      const effectiveInteracting = isInteracting || isDragging || currentlyTransitioning;
+      const effectiveInteracting = curInteracting || curDragging || currentlyTransitioning;
 
-      if (!effectiveInteracting && isSettledQualityLocked && !isMoving) {
+      if (!effectiveInteracting && isSettledQualityLockedRef.current && !isMoving) {
         return;
       }
 
@@ -281,39 +285,56 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
           settleTimeRef.current >= 1.0 &&
           !isActuallyMoving
         ) {
-          isSettledQualityLockedRef.current = true;
           setIsSettledQualityLocked(true);
           clearRefiningIndicator();
         }
       }
     },
-    [isInteracting, isDragging, isTransitioning, isSettledQualityLocked, clearRefiningIndicator],
+    [clearRefiningIndicator],
   );
 
-  return {
-    isInteracting,
-    isInteractingRef,
-    setIsInteracting,
-    isTransitioning,
-    isTransitioningRef,
-    interactionType,
-    setInteractionType,
-    isSettledQualityLocked,
-    isSettledQualityLockedRef,
-    setIsSettledQualityLocked,
-    activeInteracting,
-    isRefiningVisible,
-    handleSettledRenderActiveChange,
-    settleTimeRef,
-    renderCountRef,
-    fpsRef,
-    tileCountRef,
-    syncRuntimeDeps,
-    resetTilesAndRef,
-    startCameraTransition,
-    handleAccumulationInvalidated,
-    handleUpdateDebugKnobs,
-    handleResetDebugKnobs,
-    handleFrameTime,
-  };
+  return useMemo(
+    () => ({
+      isInteracting,
+      isInteractingRef,
+      setIsInteracting,
+      isTransitioning,
+      isTransitioningRef,
+      interactionType,
+      setInteractionType,
+      isSettledQualityLocked,
+      isSettledQualityLockedRef,
+      setIsSettledQualityLocked,
+      activeInteracting,
+      isRefiningVisible,
+      handleSettledRenderActiveChange,
+      settleTimeRef,
+      renderCountRef,
+      fpsRef,
+      tileCountRef,
+      syncRuntimeDeps,
+      resetTilesAndRef,
+      startCameraTransition,
+      handleAccumulationInvalidated,
+      handleUpdateDebugKnobs,
+      handleResetDebugKnobs,
+      handleFrameTime,
+    }),
+    [
+      isInteracting,
+      isTransitioning,
+      interactionType,
+      isSettledQualityLocked,
+      activeInteracting,
+      isRefiningVisible,
+      handleSettledRenderActiveChange,
+      syncRuntimeDeps,
+      resetTilesAndRef,
+      startCameraTransition,
+      handleAccumulationInvalidated,
+      handleUpdateDebugKnobs,
+      handleResetDebugKnobs,
+      handleFrameTime,
+    ],
+  );
 }

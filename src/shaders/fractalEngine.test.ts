@@ -8,7 +8,14 @@ import path from 'node:path';
 import ts from 'typescript';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { wgslCompactPlugin } from '../../vite.config';
-import { getRenderFractalDf64, renderFractal, renderFractalDf64, renderFractalF32 } from './fractalEngine';
+import {
+  getRenderFractalDf64,
+  getRenderFractalDf64ForType,
+  getRenderFractalF32ForType,
+  renderFractal,
+  renderFractalDf64,
+  renderFractalF32,
+} from './fractalEngine';
 import { WGSL_SHARED_CONSTANTS } from './math/shared';
 import { buildDf64Helpers } from './math/df64';
 import { WGSL_TF72_HELPERS } from './math/tf72';
@@ -1286,8 +1293,8 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       expect(wgslDf64Code.trim().startsWith('fn renderFractalDf64(')).toBe(true);
       expect(wgslDf64Code).not.toContain('getMandelbulbF32');
       expect(wgslDf64Code).not.toContain('getFractalDataF32');
-      expect((wgslDf64Code.match(/(?<!fn\s+)getFractalDataDf64\s*\(/g) ?? []).length).toBe(1);
-      expect((wgslF32Code.match(/(?<!fn\s+)getFractalDataF32\s*\(/g) ?? []).length).toBe(1);
+      expect((wgslDf64Code.match(/(?<!fn\s+)getFractalDataDf64Ray\s*\(/g) ?? []).length).toBe(1);
+      expect((wgslF32Code.match(/(?<!fn\s+)getFractalDataF32Ray\s*\(/g) ?? []).length).toBe(1);
 
       const { vec2, vec3, vec4, mat3x3, renderFractal: runFull } = shaderF32;
       const {
@@ -2586,6 +2593,58 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       assertNoUnresolvedWgslIdentifiers(compactDf64, 'renderFractalDf64');
       assertNoUnresolvedWgslIdentifiers(compactDf64Fma, 'renderFractalDf64Fma');
 
+      // Also capture, validate, and execute all 18 fractal-specialized compacted shaders (0..5 x F32/SPLIT/FMA)
+      const beforeSpecCount = capturedWgsl.length;
+      const compactedSpecF32: string[] = [];
+      const compactedSpecSplit: string[] = [];
+      const compactedSpecFma: string[] = [];
+      for (let fid = 0; fid <= 5; fid++) {
+        (engineExports.getRenderFractalF32ForType as (t: number) => unknown)(fid);
+        compactedSpecF32.push(capturedWgsl[capturedWgsl.length - 1]);
+        (engineExports.getRenderFractalDf64ForType as (t: number, fma: boolean) => unknown)(fid, false);
+        compactedSpecSplit.push(capturedWgsl[capturedWgsl.length - 1]);
+        (engineExports.getRenderFractalDf64ForType as (t: number, fma: boolean) => unknown)(fid, true);
+        compactedSpecFma.push(capturedWgsl[capturedWgsl.length - 1]);
+      }
+      expect(capturedWgsl.length - beforeSpecCount).toBe(18);
+      for (let fid = 0; fid <= 5; fid++) {
+        expect(compactedSpecF32[fid].trim().startsWith(`fn renderFractalF32_${fid}(`)).toBe(true);
+        expect(compactedSpecSplit[fid].trim().startsWith(`fn renderFractalDf64_${fid}(`)).toBe(true);
+        expect(compactedSpecFma[fid].trim().startsWith(`fn renderFractalDf64Fma_${fid}(`)).toBe(true);
+        expect(compactedSpecSplit[fid]).not.toMatch(/\bfma\s*\(/);
+        expect(compactedSpecFma[fid]).toMatch(/\bfma\s*\(/);
+        assertNoUnresolvedWgslIdentifiers(compactedSpecF32[fid], `renderFractalF32_${fid}`);
+        assertNoUnresolvedWgslIdentifiers(compactedSpecSplit[fid], `renderFractalDf64_${fid}`);
+        assertNoUnresolvedWgslIdentifiers(compactedSpecFma[fid], `renderFractalDf64Fma_${fid}`);
+        if (fid === 1 || fid === 3 || fid === 5) {
+          expect(compactedSpecF32[fid]).not.toContain('0.999');
+          expect(compactedSpecSplit[fid]).not.toContain('0.999');
+          expect(compactedSpecFma[fid]).not.toContain('0.999');
+        }
+        if (fid === 5) {
+          expect(compactedSpecF32[fid]).not.toContain('1.05');
+          expect(compactedSpecSplit[fid]).not.toContain('1.05');
+          expect(compactedSpecFma[fid]).not.toContain('1.05');
+        }
+
+        const specModF32 = compileWGSLModule(compactedSpecF32[fid], { f32Mode: true });
+        const cfg = FRACTAL_CONFIGS[fid.toString()];
+        const camZ = fid === 4 ? -7.0 : fid === 5 ? -2.2 : -5.0 / cfg.zoom;
+        const oSpec = splitOrigin3([0, 0, camZ], specModF32.vec3);
+        const pxSpec = specModF32[`renderFractalF32_${fid}`](
+          specModF32.vec2(0.5, 0.5), specModF32.vec2(800, 600), fid,
+          oSpec.hi, oSpec.lo, oSpec.sub,
+          1 / cfg.zoom, Math.log2(cfg.zoom), specModF32.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 0,
+          specModF32.vec2(0, 0), 0, 0.0, 0, cfg.defaultInteractiveIterations, cfg.defaultSettledIterations, 1.0,
+          cfg.interactiveSteps, cfg.settledSteps, cfg.defaultInteractiveEpsilon, cfg.defaultSettledEpsilon,
+          0.0, 0.0, 2, specModF32.vec4(1.5, cfg.parameters.param1, cfg.parameters.param2, cfg.parameters.param3),
+          specModF32.vec3(0.8, 0.6, 0.5), specModF32.vec3(0.7, 0.4, 0.2),
+          ...defaultRcArgs(specModF32.vec3, specModF32.vec4)
+        );
+        expect(pxSpec.w).toBe(1.0);
+        expect(pxSpec.every((c: number) => Number.isFinite(c) && c >= 0 && c <= 4)).toBe(true);
+      }
+
       // Compile and execute all 4 compacted shaders in IEEE-754 f32Mode (hits normals + df64Floor + maxIterCap + FMA)
       const modDual = compileWGSLModule(compactDual, { f32Mode: true });
       const modF32 = compileWGSLModule(compactF32, { f32Mode: true });
@@ -3576,6 +3635,550 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         );
         expect(px.every((c: number) => Number.isFinite(c) && c >= 0 && c <= 4)).toBe(true);
         expect(px.w).toBe(1.0);
+      }
+    }, 15000);
+
+    it('specializes F32, DF64 SPLIT, and DF64 FMA shaders per fractal with compiler guards intact and exact parity + Mandelbulb integer/fractional powers', () => {
+      const kernelNames = [
+        'getMandelbulb',
+        'getMengerSponge',
+        'getJulia',
+        'getSierpinski',
+        'getMandelbox',
+        'getApollonian',
+      ];
+      expect(getRenderFractalF32ForType(0)).toBe(getRenderFractalF32ForType(0));
+      expect(getRenderFractalF32ForType(99)).toBe(getRenderFractalF32ForType(0));
+      expect(getRenderFractalDf64ForType(0, false)).toBe(getRenderFractalDf64ForType(0, false));
+      expect(getRenderFractalDf64ForType(0, true)).toBe(getRenderFractalDf64ForType(0, true));
+
+      const deepTargets: Array<{ id: number; pos: [number, number, number]; zoom: number }> = [
+        { id: 0, pos: [0.1, 0.1, -0.9854886466366202], zoom: 1e6 },
+        { id: 1, pos: [-0.7315421429653923, 0.36328085691575723, -0.9434240754588102], zoom: 1e8 },
+        { id: 2, pos: [0.25, 0.15, -0.5393705870205715], zoom: 5e4 },
+        { id: 3, pos: [0.1, 0.1, -0.7745002138943389], zoom: 1e7 },
+        { id: 4, pos: [-2.145892127139073, 0.26019568536178994, -5.9999814847852795], zoom: 5e5 },
+        { id: 5, pos: [0.15, -0.1, -2.132288486113159], zoom: 1e7 },
+      ];
+
+      const {
+        vec2: v2Ref,
+        vec3: v3Ref,
+        vec4: v4Ref,
+        mat3x3: m3Ref,
+        renderFractal: runDual,
+      } = shaderF32;
+
+      for (const { id, pos, zoom } of deepTargets) {
+        const cfg = FRACTAL_CONFIGS[id.toString()];
+        const f32Node = getRenderFractalF32ForType(id);
+        const splitNode = getRenderFractalDf64ForType(id, false);
+        const fmaNode = getRenderFractalDf64ForType(id, true);
+
+        const codeF32 = (f32Node as any).functionNode.code as string;
+        const codeSplit = (splitNode as any).functionNode.code as string;
+        const codeFma = (fmaNode as any).functionNode.code as string;
+
+        expect(codeF32.trim().startsWith(`fn renderFractalF32_${id}(`)).toBe(true);
+        expect(codeSplit.trim().startsWith(`fn renderFractalDf64_${id}(`)).toBe(true);
+        expect(codeFma.trim().startsWith(`fn renderFractalDf64Fma_${id}(`)).toBe(true);
+
+        // Dead kernels & helpers from other fractals are stripped while all fast-math guards stay intact
+        for (let other = 0; other <= 5; other++) {
+          if (other === id) continue;
+          expect(codeF32).not.toContain(kernelNames[other]);
+          expect(codeSplit).not.toContain(kernelNames[other]);
+          expect(codeFma).not.toContain(kernelNames[other]);
+        }
+        if (id !== 0) {
+          expect(codeF32).not.toContain('f32ComplexPowInt');
+        }
+        if (id !== 1) {
+          expect(codeSplit).not.toContain('tfMengerFoldCoord');
+          expect(codeFma).not.toContain('tfMengerFoldCoord');
+        } else {
+          expect(codeSplit).toContain('tfMengerFoldCoord');
+          expect(codeSplit).toContain('dfBarrier(p0.x - trunc(p0.x), g)');
+        }
+        expect(codeF32).toContain('originHi + dfBarrier3(originLo + deltaFrac, zeroMask)');
+        expect(codeF32).toContain('(bitcast<u32>(signedDist) & 0x7f800000u) == 0x7f800000u');
+        expect(codeSplit).not.toMatch(/\bfma\s*\(/);
+        expect(codeSplit).toContain('let al = dfBarrier(a - ah, g)');
+        expect(codeFma).toContain('dfBarrier(fma(a, b, -p), g)');
+
+        // Macro F32 parity vs megakernel renderFractal(precisionMode=0) (unsliced + sliced)
+        const modF32 = compileWGSLModule(codeF32, { f32Mode: true });
+        for (const sliced of [0.0, 1.0]) {
+          const macroCamZ = -5.0 / cfg.zoom;
+          const oRef = splitOrigin3([0, 0, macroCamZ], v3Ref);
+          const oSpec = splitOrigin3([0, 0, macroCamZ], modF32.vec3);
+          const pxRef = runDual(
+            v2Ref(0.5, 0.5), v2Ref(800, 600), id,
+            oRef.hi, oRef.lo, oRef.sub,
+            1 / cfg.zoom, Math.log2(cfg.zoom), m3Ref(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 0,
+            v2Ref(0, 0), 0, 0.0, 0, cfg.defaultInteractiveIterations, cfg.defaultSettledIterations, 1.0,
+            cfg.interactiveSteps, cfg.settledSteps, cfg.defaultInteractiveEpsilon, cfg.defaultSettledEpsilon,
+            sliced, 0.0, 2, v4Ref(1.5, cfg.parameters.param1, cfg.parameters.param2, cfg.parameters.param3),
+            v3Ref(0.8, 0.6, 0.5), v3Ref(0.7, 0.4, 0.2),
+            ...defaultRcArgs(v3Ref, v4Ref)
+          );
+          const pxSpec = modF32[`renderFractalF32_${id}`](
+            modF32.vec2(0.5, 0.5), modF32.vec2(800, 600), id,
+            oSpec.hi, oSpec.lo, oSpec.sub,
+            1 / cfg.zoom, Math.log2(cfg.zoom), modF32.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 0,
+            modF32.vec2(0, 0), 0, 0.0, 0, cfg.defaultInteractiveIterations, cfg.defaultSettledIterations, 1.0,
+            cfg.interactiveSteps, cfg.settledSteps, cfg.defaultInteractiveEpsilon, cfg.defaultSettledEpsilon,
+            sliced, 0.0, 2, modF32.vec4(1.5, cfg.parameters.param1, cfg.parameters.param2, cfg.parameters.param3),
+            modF32.vec3(0.8, 0.6, 0.5), modF32.vec3(0.7, 0.4, 0.2),
+            ...defaultRcArgs(modF32.vec3, modF32.vec4)
+          );
+          for (let ch = 0; ch < 4; ch++) {
+            expect(Math.abs(pxSpec[ch] - pxRef[ch])).toBeLessThan(1e-5);
+          }
+        }
+
+        // Deep DF64 SPLIT & FMA parity vs megakernel renderFractal(precisionMode=1)
+        const deepOrigin: [number, number, number] = [pos[0], pos[1], pos[2] - 5.0 / zoom];
+        const oDeepRef = splitOrigin3(deepOrigin, v3Ref);
+        const pxDeepRef = runDual(
+          v2Ref(0.5, 0.5), v2Ref(800, 600), id,
+          oDeepRef.hi, oDeepRef.lo, oDeepRef.sub,
+          1 / zoom, Math.log2(zoom), m3Ref(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
+          v2Ref(0, 0), 0, 0.0, 0, cfg.defaultInteractiveIterations, cfg.defaultSettledIterations, 1.0,
+          cfg.interactiveSteps, cfg.settledSteps, cfg.defaultInteractiveEpsilon, cfg.defaultSettledEpsilon,
+          id === 1 ? 1.0 : 0.0, 0.0, 2, v4Ref(1.5, cfg.parameters.param1, cfg.parameters.param2, cfg.parameters.param3),
+          v3Ref(0.8, 0.6, 0.5), v3Ref(0.7, 0.4, 0.2),
+          ...defaultRcArgs(v3Ref, v4Ref)
+        );
+        for (const [fnKey, rawCode] of [
+          [`renderFractalDf64_${id}`, codeSplit],
+          [`renderFractalDf64Fma_${id}`, codeFma],
+        ] as const) {
+          const modDf = compileWGSLModule(rawCode, { f32Mode: true });
+          const oDeep = splitOrigin3(deepOrigin, modDf.vec3);
+          const pxDeep = modDf[fnKey](
+            modDf.vec2(0.5, 0.5), modDf.vec2(800, 600), id,
+            oDeep.hi, oDeep.lo, oDeep.sub,
+            1 / zoom, Math.log2(zoom), modDf.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
+            modDf.vec2(0, 0), 0, 0.0, 0, cfg.defaultInteractiveIterations, cfg.defaultSettledIterations, 1.0,
+            cfg.interactiveSteps, cfg.settledSteps, cfg.defaultInteractiveEpsilon, cfg.defaultSettledEpsilon,
+            id === 1 ? 1.0 : 0.0, 0.0, 2, modDf.vec4(1.5, cfg.parameters.param1, cfg.parameters.param2, cfg.parameters.param3),
+            modDf.vec3(0.8, 0.6, 0.5), modDf.vec3(0.7, 0.4, 0.2),
+            ...defaultRcArgs(modDf.vec3, modDf.vec4)
+          );
+          for (let ch = 0; ch < 4; ch++) {
+            expect(Math.abs(pxDeep[ch] - pxDeepRef[ch])).toBeLessThan(1e-5);
+          }
+        }
+      }
+
+      // Mandelbulb integer power=8 unrolled fast path + non-8 integer powers + fractional power vs CPU evalFractalDE64
+      const modBulbF32 = compileWGSLModule((getRenderFractalF32ForType(0) as any).functionNode.code, { f32Mode: true });
+      const modBulbSplit = compileWGSLModule((getRenderFractalDf64ForType(0, false) as any).functionNode.code, { f32Mode: true });
+      const samplePt: [number, number, number] = [0.42, -0.31, -0.78];
+      for (const power of [3.0, 5.0, 6.5, 8.0, 9.0, 12.0, 16.0]) {
+        const cpuDe = evalFractalDE64(0, samplePt, { param1: power, param2: 0.0, param3: 0.0 }, 16);
+        const f32Res = modBulbF32.getMandelbulbF32(
+          modBulbF32.vec3(...samplePt), power, 0.0, 0.0, 16.0, 0.0, 0.0, 64.0
+        );
+        const oPt = splitOrigin3(samplePt, modBulbSplit.vec3);
+        const dfRes = modBulbSplit.getMandelbulbDf64(
+          modBulbSplit.df3(oPt.hi, oPt.lo), power, 0.0, 0.0, 16.0, 0.0, 0.0, 64.0, 0.0
+        );
+        expect(Number.isFinite(f32Res.x)).toBe(true);
+        expect(Number.isFinite(dfRes.x)).toBe(true);
+        expect(Math.abs(f32Res.x - cpuDe)).toBeLessThan(1e-4);
+        expect(Math.abs(dfRes.x - cpuDe)).toBeLessThan(1e-4);
+      }
+    }, 20000);
+
+    it('matches interactive vs settled lighting brightness and determinism across Mandelbulb center grid', () => {
+      const cfg = FRACTAL_CONFIGS['0'];
+      const modBulb = compileWGSLModule((getRenderFractalF32ForType(0) as any).functionNode.code, { f32Mode: true });
+      const { vec2: v2Slim, vec3: v3Slim, vec4: v4Slim, mat3x3: m3Slim, renderFractalF32: runSlim } = shaderSlimF32;
+
+      const zoom = 1.2;
+      const origin: [number, number, number] = [0, 0, -5.0 / zoom];
+      const luma = (px: { x: number; y: number; z: number }) => 0.2126 * px.x + 0.7152 * px.y + 0.0722 * px.z;
+
+      const evalGrid = (
+        runner: (...args: any[]) => any,
+        v2: (...a: any[]) => any,
+        v3: (...a: any[]) => any,
+        v4: (...a: any[]) => any,
+        m3: (...a: any[]) => any,
+        interacting: number,
+        settleTime: number,
+        sampleIndex: number,
+        renderFlags: number,
+      ) => {
+        const o = splitOrigin3(origin, v3);
+        const rc = [...defaultRcArgs(v3, v4).slice(0, 6), renderFlags];
+        const lumas: number[] = [];
+        const pixels: [number, number, number, number][] = [];
+        for (let gy = 0; gy < 5; gy++) {
+          for (let gx = 0; gx < 5; gx++) {
+            const px = runner(
+              v2(0.38 + gx * 0.06, 0.38 + gy * 0.06),
+              v2(420, 640),
+              0,
+              o.hi,
+              o.lo,
+              o.sub,
+              1 / zoom,
+              Math.log2(zoom),
+              m3(1, 0, 0, 0, 1, 0, 0, 0, 1),
+              0.0,
+              0,
+              v2(0, 0),
+              sampleIndex,
+              interacting,
+              0,
+              cfg.defaultInteractiveIterations,
+              cfg.defaultSettledIterations,
+              settleTime,
+              cfg.interactiveSteps,
+              cfg.settledSteps,
+              cfg.defaultInteractiveEpsilon,
+              cfg.defaultSettledEpsilon,
+              0.0,
+              0.0,
+              2,
+              v4(1.5, cfg.parameters.param1, cfg.parameters.param2, cfg.parameters.param3),
+              v3(0.8, 0.6, 0.5),
+              v3(0.7, 0.4, 0.2),
+              ...rc,
+            );
+            pixels.push([px.x, px.y, px.z, px.w]);
+            if (px.w > 0.5) {
+              lumas.push(luma(px));
+            }
+          }
+        }
+        const meanLuma = lumas.reduce((sum, v) => sum + v, 0) / lumas.length;
+        return { lumas, meanLuma, pixels };
+      };
+
+      const specInt0 = evalGrid(modBulb.renderFractalF32_0, modBulb.vec2, modBulb.vec3, modBulb.vec4, modBulb.mat3x3, 1.0, 0.0, 0, 1);
+      const specInt1 = evalGrid(modBulb.renderFractalF32_0, modBulb.vec2, modBulb.vec3, modBulb.vec4, modBulb.mat3x3, 1.0, 0.0, 1, 1);
+      const specInt2 = evalGrid(modBulb.renderFractalF32_0, modBulb.vec2, modBulb.vec3, modBulb.vec4, modBulb.mat3x3, 1.0, 0.0, 2, 1);
+      const specSet = evalGrid(modBulb.renderFractalF32_0, modBulb.vec2, modBulb.vec3, modBulb.vec4, modBulb.mat3x3, 0.0, 1.0, 0, 1);
+      const specAoOff = evalGrid(modBulb.renderFractalF32_0, modBulb.vec2, modBulb.vec3, modBulb.vec4, modBulb.mat3x3, 1.0, 0.0, 0, 2);
+
+      const slimInt = evalGrid(runSlim, v2Slim, v3Slim, v4Slim, m3Slim, 1.0, 0.0, 0, 1);
+      const slimSet = evalGrid(runSlim, v2Slim, v3Slim, v4Slim, m3Slim, 0.0, 1.0, 0, 1);
+
+      expect(specInt0.lumas.length).toBeGreaterThan(10);
+      expect(specSet.lumas.length).toBeGreaterThan(10);
+
+      // No +45% drag washout: interactive brightness stays closely aligned with settled
+      const specRatio = specInt0.meanLuma / specSet.meanLuma;
+      const slimRatio = slimInt.meanLuma / slimSet.meanLuma;
+      expect(specRatio).toBeGreaterThan(0.85);
+      expect(specRatio).toBeLessThan(1.20);
+      expect(slimRatio).toBeGreaterThan(0.85);
+      expect(slimRatio).toBeLessThan(1.20);
+
+      // Zero IGN noise while dragging: sample indices 0, 1, 2 match identically
+      for (let i = 0; i < specInt0.pixels.length; i++) {
+        for (let ch = 0; ch < 4; ch++) {
+          expect(specInt1.pixels[i][ch]).toBe(specInt0.pixels[i][ch]);
+          expect(specInt2.pixels[i][ch]).toBe(specInt0.pixels[i][ch]);
+        }
+      }
+
+      // Interactive deterministic AO engages when bit 0 is set (AO off must be brighter)
+      expect(specAoOff.meanLuma).toBeGreaterThan(specInt0.meanLuma);
+    }, 20000);
+
+    it('enforces bounding-sphere early exit, slicerInv/ViewPeel safety, and Apollonian infinite domain', () => {
+      const { vec2, vec3, vec4, mat3x3, renderFractal: runDual } = shaderF32;
+      const skyRgb: [number, number, number] = [0.11, 0.22, 0.33];
+      const rcWithSky = (flags: number) => [
+        vec4(0.48507125, 0.72760688, -0.48507125, 0.65),
+        vec4(0.22, 0.13, 32.0, 0.12),
+        vec4(1.35, 0.15, 0.06, 0.0),
+        vec4(0.25, 5.5, 0.88, 1.0),
+        vec3(0, 0, 0),
+        vec3(...skyRgb),
+        flags,
+      ];
+      const idMat = mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+      const lookAwayMat = mat3x3(1, 0, 0, 0, 1, 0, 0, 0, -1);
+
+      // Miss rays across all 5 finite fractals (including extreme params, slicerInv, View Peel, and sphere-behind-ray)
+      const missCases: Array<{
+        id: number;
+        cam: [number, number, number];
+        zoom: number;
+        uv: [number, number];
+        rot: any;
+        params: [number, number, number, number];
+        slicer: [number, number, number];
+        flags: number;
+      }> = [
+        { id: 0, cam: [0, 0, -5], zoom: 1.0, uv: [0.02, 0.02], rot: idMat, params: [1.5, 1.5, 1.57, -1.0], slicer: [0, 0, 2], flags: 3 },
+        { id: 0, cam: [0, 0, -5], zoom: 1.0, uv: [0.5, 0.5], rot: lookAwayMat, params: [1.5, 8.0, 0.0, 1.0], slicer: [1, 0, 2], flags: 7 },
+        { id: 1, cam: [0, 0, -5], zoom: 1.0, uv: [0.02, 0.02], rot: idMat, params: [1.5, 3.48, 1.0, 0.0], slicer: [1, 0, 3], flags: 7 },
+        { id: 2, cam: [0, 0, -5], zoom: 1.0, uv: [0.02, 0.02], rot: idMat, params: [1.5, 0.1, -0.8, 0.156], slicer: [1, 0, 2], flags: 7 },
+        { id: 3, cam: [0, 0, -5], zoom: 1.0, uv: [0.02, 0.02], rot: idMat, params: [1.5, 1.75, 0.0, 1.5], slicer: [0, 0, 2], flags: 3 },
+        { id: 4, cam: [0, 0, -40], zoom: 0.125, uv: [0.02, 0.02], rot: idMat, params: [1.5, 1.65, 0.01, 1.65], slicer: [0, 0, 2], flags: 3 },
+      ];
+      for (const mc of missCases) {
+        const cfg = FRACTAL_CONFIGS[mc.id.toString()];
+        const o = splitOrigin3(mc.cam, vec3);
+        const px = runDual(
+          vec2(...mc.uv), vec2(800, 600), mc.id,
+          o.hi, o.lo, o.sub,
+          1 / mc.zoom, Math.log2(mc.zoom), mc.rot, 0.0, 0,
+          vec2(0, 0), 0, 0.0, 0,
+          cfg.defaultInteractiveIterations, cfg.defaultSettledIterations, 1.0,
+          cfg.interactiveSteps, cfg.settledSteps,
+          cfg.defaultInteractiveEpsilon, cfg.defaultSettledEpsilon,
+          mc.slicer[0], mc.slicer[1], mc.slicer[2],
+          vec4(...mc.params), vec3(0.8, 0.6, 0.5), vec3(0.7, 0.4, 0.2),
+          ...rcWithSky(mc.flags),
+        );
+        expect(px.x).toBeCloseTo(skyRgb[0], 5);
+        expect(px.y).toBeCloseTo(skyRgb[1], 5);
+        expect(px.z).toBeCloseTo(skyRgb[2], 5);
+        expect(px.w).toBe(1.0);
+      }
+
+      // Extreme-parameter hit cases remain unclipped across bounding spheres:
+      // Mandelbulb power=1.5, Sierpinski apexStretch=1.5, Mandelbox scale=1.65/minR=0.01
+      const hitCases: Array<{
+        id: number;
+        cam: [number, number, number];
+        zoom: number;
+        params: [number, number, number, number];
+      }> = [
+        { id: 0, cam: [0, 0, -5], zoom: 1.0, params: [1.5, 1.5, 1.57, 0.0] },
+        { id: 0, cam: [0, 0, -5], zoom: 1.0, params: [1.5, 8.0, 0.0, 1.0] },
+        { id: 3, cam: [0, 0, -5], zoom: 1.0, params: [1.5, 1.75, 0.0, 1.5] },
+        { id: 4, cam: [0, 0, -5 / 0.15], zoom: 0.15, params: [1.5, 1.65, 0.01, 1.65] },
+      ];
+      for (const hc of hitCases) {
+        const cfg = FRACTAL_CONFIGS[hc.id.toString()];
+        const o = splitOrigin3(hc.cam, vec3);
+        const px = runDual(
+          vec2(0.5, 0.5), vec2(800, 600), hc.id,
+          o.hi, o.lo, o.sub,
+          1 / hc.zoom, Math.log2(hc.zoom), idMat, 0.0, 0,
+          vec2(0, 0), 0, 0.0, 0,
+          cfg.defaultInteractiveIterations, cfg.defaultSettledIterations, 1.0,
+          cfg.interactiveSteps, cfg.settledSteps,
+          cfg.defaultInteractiveEpsilon, cfg.defaultSettledEpsilon,
+          0.0, 0.0, 2,
+          vec4(...hc.params), vec3(0.8, 0.6, 0.5), vec3(0.7, 0.4, 0.2),
+          ...rcWithSky(3),
+        );
+        expect(px.x + px.y + px.z).not.toBeCloseTo(skyRgb[0] + skyRgb[1] + skyRgb[2], 2);
+      }
+
+      // Apollonian (5) specialized shaders omit bounding-sphere intersection completely
+      const apolF32Code = (getRenderFractalF32ForType(5) as any).functionNode.code as string;
+      const apolDf64Code = (getRenderFractalDf64ForType(5, false) as any).functionNode.code as string;
+      expect(apolF32Code).not.toContain('bsRPadded');
+      expect(apolDf64Code).not.toContain('bsRPadded');
+    }, 15000);
+
+    it('verifies Wave 1 kernel optimizations: Menger early-out, Sierpinski/Mandelbox length parity & cone gating, Julia derivSq, dfBoxFold1, and SPLIT/FMA vector mul', () => {
+      const {
+        vec2,
+        vec3,
+        df3,
+        tf,
+        getMengerSpongeF32,
+        getMengerSpongeTf,
+        getSierpinskiF32,
+        getSierpinskiDf64,
+        getMandelboxDf64,
+        getJuliaF32,
+        getJuliaDf64,
+        hubbardDouadyDist,
+        hubbardDouadyDistWithScale,
+        dfBoxFold1,
+        df3Length,
+        df3MulF32,
+        df3MulDf,
+        tfMulF32,
+      } = shaderF32;
+
+      // 1. Menger monotonic early-out + incremental log2S + gated exp2 across exterior & cone regimes
+      for (const pt of [[0, 0, -2.5], [1 / 3, 1 / 3, 0], [0.85, 0.85, 0.85], [0.35, -0.25, 0.65]] as [number, number, number][]) {
+        const cpuD = evalFractalDE64(1, pt, { param1: 3.48, param2: 1.0, param3: 0.0 }, 10.0);
+        const f32D = getMengerSpongeF32(vec3(...pt), 3.48, 1.0, 0.0, 10.0, 0.0, 0.0, 16.0);
+        const tfD = getMengerSpongeTf(vec3(...pt), vec3(0, 0, 0), vec3(0, 0, 0), vec3(0, 0, 0), 3.48, 1.0, 0.0, 10.0, 0.0, 0.0, 8.0, 0.0);
+        expect(Math.abs(f32D.x - cpuD)).toBeLessThan(1e-4);
+        expect(Math.abs(tfD.x - cpuD)).toBeLessThan(1e-5);
+      }
+      // Menger cone fade spanning below log2HalfKCone, inside (log2HalfKCone, log2KCone), and >= log2KCone
+      for (const coneW of [1e-4, 0.05, 0.35, 2.5]) {
+        const mf = getMengerSpongeF32(vec3(0.75, 0.75, 0.75), 3.0, 1.0, 0.0, 14.0, 0.0, coneW, 8.0);
+        const mt = getMengerSpongeTf(vec3(0.75, 0.75, 0.75), vec3(0, 0, 0), vec3(0, 0, 0), vec3(0, 0, 0), 3.0, 1.0, 0.0, 14.0, 0.0, coneW, 8.0, 0.0);
+        expect(Number.isFinite(mf.x) && mf.y >= 0 && mf.y <= 1).toBe(true);
+        expect(Number.isFinite(mt.x) && mt.y >= 0 && mt.y <= 1).toBe(true);
+      }
+
+      // 2. Sierpinski & Mandelbox: length(z.hi + z.lo) matches df3Length within < 1e-6, plus blendW == 0 cone termination
+      for (const sampleVec of [
+        [0.42, -0.31, 0.58],
+        [18.2, -12.4, 9.7],
+        [-3.125, 2.75, -1.5],
+      ] as [number, number, number][]) {
+        const o = splitOrigin3(sampleVec, vec3);
+        const d3 = df3(o.hi, o.lo);
+        const lenDf = df3Length(d3, 0);
+        const lenFast = Math.hypot(
+          Math.fround(o.hi.x + o.lo.x),
+          Math.fround(o.hi.y + o.lo.y),
+          Math.fround(o.hi.z + o.lo.z),
+        );
+        expect(Math.abs(lenFast - (lenDf.x + lenDf.y)) / Math.max(1e-12, lenDf.x + lenDf.y)).toBeLessThan(1e-6);
+      }
+      // Sierpinski bandpass & cone cutoff (blendW == 0 and blendW in (0, 1))
+      for (const coneW of [1e-4, 0.002, 0.05, 0.25]) {
+        const sf = getSierpinskiF32(vec3(0.5, 0.5, 0.5), 1.75, 0.35, 1.25, 24.0, 2.0, coneW, 4.0);
+        const sd = getSierpinskiDf64(df3(vec3(0.5, 0.5, 0.5), vec3(0, 0, 0)), 1.75, 0.35, 1.25, 24.0, 2.0, coneW, 4.0, 0.0);
+        expect(Math.abs(sf.x - sd.x)).toBeLessThan(1e-4);
+        expect(Math.abs(sf.y - sd.y)).toBeLessThan(1e-3);
+      }
+      const mbxZeroBlend = getMandelboxDf64(df3(vec3(0.5, 0.3, -0.4), vec3(0, 0, 0)), 2.0, 0.135, 1.0, 26.0, 0.0, 0.08, 24.0, 0.0);
+      expect(Number.isFinite(mbxZeroBlend.x) && mbxZeroBlend.x >= 0).toBe(true);
+
+      // 3. dfBoxFold1 collapsed branch parity across <-1, [-1, 1], >1, and ±1.0 ± lo boundaries
+      for (const [hi, lo] of [
+        [1.5, 1e-8],
+        [1.0, 1e-7],
+        [1.0, -1e-7],
+        [0.42, -2e-8],
+        [-1.0, 1e-7],
+        [-1.0, -1e-7],
+        [-1.75, -3e-8],
+      ]) {
+        const fh = Math.fround(hi);
+        const fl = Math.fround(lo);
+        const folded = dfBoxFold1(vec2(fh, fl), 0.0);
+        const v = fh + fl;
+        const expected = v > 1.0 ? 2.0 - v : v < -1.0 ? -2.0 - v : v;
+        expect(Math.abs((folded.x + folded.y) - expected)).toBeLessThan(1e-12);
+      }
+
+      // 4. Julia F32 derivSq & hubbardDouadyDistWithScale parity
+      expect(
+        hubbardDouadyDistWithScale(1.35, 0.0, 12.0, 0.0, 1.35, 3.0, Math.pow(2, 3.0), 0.4, 0.15, 2.2, 2.05, 0),
+      ).toBe(hubbardDouadyDist(1.35, 0.0, 12.0, 0.0, 1.35, 3.0, 0.4, 0.15, 2.2, 2.05, 0));
+      expect(
+        hubbardDouadyDistWithScale(1.35, 0.0, 12.0, 60.0, 1.35, 10.0, Math.pow(2, 10.0), 0.4, 0.15, 2.2, 2.05, 0),
+      ).toBe(hubbardDouadyDist(1.35, 0.0, 12.0, 60.0, 1.35, 10.0, 0.4, 0.15, 2.2, 2.05, 0));
+      const jCritF32 = getJuliaF32(vec3(0, 0, 0), vec3(0, 0, 0), 40.0, 0.0, 0.0, 256.0);
+      expect(Number.isFinite(jCritF32.x) && jCritF32.x <= -1.99).toBe(true);
+      const jDeepF32 = getJuliaF32(vec3(-1.01, -0.09, 0.0), vec3(-0.8, 0.156, 0.1), 160.0, Math.log2(1e4), 0.0, 256.0);
+      const jDeepDf = getJuliaDf64(df3(vec3(-1.01, -0.09, 0.0), vec3(0, 0, 0)), vec3(-0.8, 0.156, 0.1), 160.0, Math.log2(1e4), 0.0, 96.0, 0.0);
+      expect(Math.abs(jDeepF32.x - jDeepDf.x)).toBeLessThan(Math.max(1e-2, Math.abs(jDeepDf.x) * 5e-3));
+
+      // 5. Hoisted SPLIT vs FMA parity for df3MulF32, df3MulDf, and tfMulF32
+      const modFma = compileWGSLModule((getRenderFractalDf64(true) as any).functionNode.code, { f32Mode: true });
+      const va = [1.234567890123, -0.987654321098, 3.141592653589] as [number, number, number];
+      const oa = splitOrigin3(va, vec3);
+      const oaf = splitOrigin3(va, modFma.vec3);
+      const [bh, bl] = split3Limbs(Math.E);
+      const mulF32Split = df3MulF32(df3(oa.hi, oa.lo), bh, 0);
+      const mulF32Fma = modFma.df3MulF32(modFma.df3(oaf.hi, oaf.lo), bh, 0);
+      const mulDfSplit = df3MulDf(df3(oa.hi, oa.lo), vec2(bh, bl), 0);
+      const mulDfFma = modFma.df3MulDf(modFma.df3(oaf.hi, oaf.lo), modFma.vec2(bh, bl), 0);
+      for (let ax = 0; ax < 3; ax++) {
+        expect(Math.abs((mulF32Split.hi[ax] + mulF32Split.lo[ax]) - (mulF32Fma.hi[ax] + mulF32Fma.lo[ax]))).toBeLessThan(1e-13);
+        expect(Math.abs((mulDfSplit.hi[ax] + mulDfSplit.lo[ax]) - (mulDfFma.hi[ax] + mulDfFma.lo[ax]))).toBeLessThan(1e-13);
+      }
+      const tfSplit = tfMulF32(tf(oa.hi.x, oa.lo.x, oa.sub.x), Math.fround(3.48), 0);
+      const tfFma = modFma.tfMulF32(modFma.tf(oaf.hi.x, oaf.lo.x, oaf.sub.x), Math.fround(3.48), 0);
+      expect(Math.abs((tfSplit.x + tfSplit.y + tfSplit.z) - (tfFma.x + tfFma.y + tfFma.z))).toBeLessThan(1e-13);
+    }, 15000);
+
+    it('verifies 1-axis Menger TF72 slicer, VGPR variable elimination, and per-fractal dead WGSL helper pruning', () => {
+      const { vec2, vec3, vec4, mat3x3, renderFractal: runDual } = shaderF32;
+
+      // 1. Menger TF72 1-axis slicer at 1e10x across all 3 axes and slicerInv modes
+      const zoom = 1e10;
+      const mengerCam: [number, number, number] = [-0.7315421429653923, 0.36328085691575723, -0.9434240754588102 - 5.0 / zoom];
+      const modMengerSplit = compileWGSLModule((getRenderFractalDf64ForType(1, false) as any).functionNode.code, { f32Mode: true });
+      for (const axis of [0, 1, 2]) {
+        for (const flags of [3, 7]) {
+          const oDual = splitOrigin3(mengerCam, vec3);
+          const oSpec = splitOrigin3(mengerCam, modMengerSplit.vec3);
+          const pxDual = runDual(
+            vec2(0.5, 0.5), vec2(800, 600), 1,
+            oDual.hi, oDual.lo, oDual.sub,
+            1 / zoom, Math.log2(zoom), mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
+            vec2(0, 0), 0, 0.0, 0, 10, 14, 1.0, 80, 240, 0.0005, 0.0001,
+            1.0, -0.943424, axis, vec4(1.5, 3.48, 1.0, 0.0), vec3(0.35, 0.56, 0.57), vec3(0.1, 0.48, 0.74),
+            ...defaultRcArgs(vec3, vec4).slice(0, 6), flags,
+          );
+          const pxSpec = modMengerSplit.renderFractalDf64_1(
+            modMengerSplit.vec2(0.5, 0.5), modMengerSplit.vec2(800, 600), 1,
+            oSpec.hi, oSpec.lo, oSpec.sub,
+            1 / zoom, Math.log2(zoom), modMengerSplit.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), 0.0, 1,
+            modMengerSplit.vec2(0, 0), 0, 0.0, 0, 10, 14, 1.0, 80, 240, 0.0005, 0.0001,
+            1.0, -0.943424, axis, modMengerSplit.vec4(1.5, 3.48, 1.0, 0.0), modMengerSplit.vec3(0.35, 0.56, 0.57), modMengerSplit.vec3(0.1, 0.48, 0.74),
+            ...defaultRcArgs(modMengerSplit.vec3, modMengerSplit.vec4).slice(0, 6), flags,
+          );
+          for (let ch = 0; ch < 4; ch++) {
+            expect(Math.abs(pxSpec[ch] - pxDual[ch])).toBeLessThan(1e-5);
+          }
+        }
+      }
+
+      // 2. Removed redundant VGPR variables across all shaders
+      for (const src of [wgslCode, wgslF32Code, wgslDf64Code]) {
+        for (const removedVar of ['stepIdx', 'hasValidLastDist', 'isHit', 'lastIterFloat', 'bestIterFloat', 'var d1:', 'var d2:', 'var d3:', 'var d4:']) {
+          expect(src).not.toContain(removedVar);
+        }
+      }
+
+      // 3. Per-fractal dead helper & stepper specialization pruning
+      for (let id = 0; id <= 5; id++) {
+        const f32Code = (getRenderFractalF32ForType(id) as any).functionNode.code as string;
+        const df64Code = (getRenderFractalDf64ForType(id, false) as any).functionNode.code as string;
+
+        if (id === 1 || id === 3 || id === 4 || id === 5) {
+          expect(f32Code).not.toContain('hubbardDouadyDist');
+          expect(df64Code).not.toContain('hubbardDouadyDist');
+        } else {
+          expect(f32Code).toContain('hubbardDouadyDist');
+          expect(df64Code).toContain('hubbardDouadyDist');
+        }
+
+        if (id === 1 || id === 2 || id === 4) {
+          expect(df64Code).not.toContain('dfSinCos');
+        } else {
+          expect(df64Code).toContain('dfSinCos');
+        }
+
+        if (id !== 0) {
+          expect(df64Code).not.toContain('dfComplexPowInt');
+          expect(df64Code).not.toContain('dfAtan2');
+          expect(df64Code).not.toContain('dfExp');
+          expect(df64Code).not.toContain('dfLog(');
+        }
+
+        if (id === 1) {
+          expect(df64Code).not.toContain('makePointDf');
+        } else {
+          expect(df64Code).toContain('makePointDf');
+        }
+
+        if (id === 1 || id === 3 || id === 5) {
+          expect(f32Code).not.toContain('localLip');
+          expect(df64Code).not.toContain('localLip');
+        }
+        if (id === 5) {
+          expect(f32Code).not.toContain('wasOverRelaxed');
+          expect(df64Code).not.toContain('wasOverRelaxed');
+          expect(f32Code).not.toContain('relaxCooldown');
+          expect(df64Code).not.toContain('relaxCooldown');
+        }
       }
     }, 15000);
   });

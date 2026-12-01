@@ -76,7 +76,7 @@ interface StudioDockProps {
  * Bottom studio dock bar, toast/gesture notices, and hosted popover panels
  * (World Gallery, Cross-Section Slicer, Sculpt Form/Color/Light/Atmos).
  */
-export const StudioDock: React.FC<StudioDockProps> = ({
+export const StudioDock: React.FC<StudioDockProps> = React.memo(({
   dockOverlayRef,
   fractalType,
   parameters,
@@ -283,4 +283,4 @@ export const StudioDock: React.FC<StudioDockProps> = ({
       </div>
     </div>
   </div>
-);
+));

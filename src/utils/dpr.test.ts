@@ -220,5 +220,29 @@ describe('dpr helpers', () => {
       expect(calculateTargetDpr(412, 915, 3.5, false, 0.52, deepMobileHigh, 0.375)).toBe(0.375);
       expect(calculateTargetDpr(412, 915, 3.5, false, 0.56, deepMobileHigh, 0.375)).toBe(0.5);
     });
+
+    it('reaches the 0.375x emergency interactive DPR rung on mobile-high and mobile-low f32 budgets with upward hysteresis while keeping settled minDpr === 1', () => {
+      const mobileHighBudget = getGpuTierConfig('mobile-high').dprBudget;
+      const mobileLowBudget = getGpuTierConfig('mobile-low').dprBudget;
+
+      // High-DPI phone (412x915 @ 3.5x): maxDpr = 1.5 (mobile-high) / 1.25 (mobile-low), interactive minDpr = 0.375, settled minDpr = 1
+      expect(getDprBounds(412, 915, 3.5, false, mobileHighBudget)).toEqual({ minDpr: 0.375, maxDpr: 1.5 });
+      expect(getDprBounds(412, 915, 3.5, true, mobileHighBudget)).toEqual({ minDpr: 1, maxDpr: 2.25 });
+      expect(getDprBounds(412, 915, 3.5, false, mobileLowBudget)).toEqual({ minDpr: 0.375, maxDpr: 1.25 });
+      expect(getDprBounds(412, 915, 3.5, true, mobileLowBudget)).toEqual({ minDpr: 1, maxDpr: 1.75 });
+
+      // Immediate downward step 0.50 -> 0.375 on both mobile tiers
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.25, mobileHighBudget, 0.5)).toBe(0.375);
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.3, mobileLowBudget, 0.5)).toBe(0.375);
+
+      // Upward hysteresis holds 0.375 until rawDpr - 0.05 >= 0.50 (rawDpr >= 0.55)
+      // mobile-high (maxDpr = 1.5): scale 0.36 -> rawDpr 0.54 (< 0.55) holds 0.375; scale 0.37 -> rawDpr 0.555 (>= 0.55) steps to 0.50
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.36, mobileHighBudget, 0.375)).toBe(0.375);
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.37, mobileHighBudget, 0.375)).toBe(0.5);
+
+      // mobile-low (maxDpr = 1.25): scale 0.43 -> rawDpr 0.5375 (< 0.55) holds 0.375; scale 0.445 -> rawDpr 0.55625 (>= 0.55) steps to 0.50
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.43, mobileLowBudget, 0.375)).toBe(0.375);
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.445, mobileLowBudget, 0.375)).toBe(0.5);
+    });
   });
 });

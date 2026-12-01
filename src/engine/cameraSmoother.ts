@@ -80,14 +80,84 @@ const tempDpPerp = new THREE.Vector3();
 const tempCross = new THREE.Vector3();
 const tempPivot = new THREE.Vector3();
 const tempRel = new THREE.Vector3();
+const ZERO_VEC3 = new THREE.Vector3(0, 0, 0);
+
+function normalizeQuatInto(q: THREE.Quaternion, out: THREE.Quaternion): THREE.Quaternion {
+  const len = Math.hypot(q.x, q.y, q.z, q.w);
+  if (!Number.isFinite(len) || len === 0) {
+    return out.set(0, 0, 0, 1);
+  }
+  return out.set(q.x / len, q.y / len, q.z / len, q.w / len);
+}
 
 /** Normalizes a quaternion safely, falling back to identity when zero/non-finite. */
 export function normalizeQuat(q: THREE.Quaternion): THREE.Quaternion {
-  const len = Math.hypot(q.x, q.y, q.z, q.w);
-  if (!Number.isFinite(len) || len === 0) {
-    return new THREE.Quaternion(0, 0, 0, 1);
+  return normalizeQuatInto(q, new THREE.Quaternion());
+}
+
+function resolveTargetCameraInto(
+  p: CameraTargetInput,
+  fallbackPos: Vec3Tuple | undefined,
+  outCam: {
+    position: Vec3Tuple;
+    focusDist: number;
+    rotation: THREE.Quaternion;
+  },
+): {
+  position: Vec3Tuple;
+  focusDist: number;
+  rotation: THREE.Quaternion;
+} {
+  normalizeQuatInto(p.rotation, outCam.rotation);
+  const hasValidCanonicalPos =
+    Array.isArray(p.cameraPosition) &&
+    p.cameraPosition.length === 3 &&
+    Number.isFinite(p.cameraPosition[0]) &&
+    Number.isFinite(p.cameraPosition[1]) &&
+    Number.isFinite(p.cameraPosition[2]);
+  const hasValidFocusDist = typeof p.focusDist === 'number' && Number.isFinite(p.focusDist);
+
+  if (hasValidCanonicalPos && hasValidFocusDist) {
+    outCam.position[0] = p.cameraPosition![0];
+    outCam.position[1] = p.cameraPosition![1];
+    outCam.position[2] = p.cameraPosition![2];
+    outCam.focusDist = Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, p.focusDist!));
+    return outCam;
   }
-  return new THREE.Quaternion(q.x / len, q.y / len, q.z / len, q.w / len);
+  const safeOffset =
+    p.offset &&
+    Number.isFinite(p.offset.x) &&
+    Number.isFinite(p.offset.y) &&
+    Number.isFinite(p.offset.z)
+      ? p.offset
+      : ZERO_VEC3;
+  const safeZoom =
+    typeof p.zoom === 'number' && Number.isFinite(p.zoom) && p.zoom > 0 ? p.zoom : 1.0;
+  const legacyCam = legacyToCamera({
+    zoom: safeZoom,
+    offset: safeOffset,
+    rotation: outCam.rotation,
+  });
+  if (
+    fallbackPos &&
+    Array.isArray(p.cameraPosition) &&
+    Number.isFinite(fallbackPos[0]) &&
+    Number.isFinite(fallbackPos[1]) &&
+    Number.isFinite(fallbackPos[2])
+  ) {
+    outCam.position[0] = fallbackPos[0];
+    outCam.position[1] = fallbackPos[1];
+    outCam.position[2] = fallbackPos[2];
+    outCam.focusDist = hasValidFocusDist
+      ? Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, p.focusDist!))
+      : legacyCam.focusDist;
+    return outCam;
+  }
+  outCam.position[0] = legacyCam.position[0];
+  outCam.position[1] = legacyCam.position[1];
+  outCam.position[2] = legacyCam.position[2];
+  outCam.focusDist = legacyCam.focusDist;
+  return outCam;
 }
 
 /**
@@ -102,52 +172,11 @@ export function resolveTargetCamera(
   focusDist: number;
   rotation: THREE.Quaternion;
 } {
-  const unitRot = normalizeQuat(p.rotation);
-  const hasValidCanonicalPos =
-    Array.isArray(p.cameraPosition) &&
-    p.cameraPosition.length === 3 &&
-    Number.isFinite(p.cameraPosition[0]) &&
-    Number.isFinite(p.cameraPosition[1]) &&
-    Number.isFinite(p.cameraPosition[2]);
-  const hasValidFocusDist = typeof p.focusDist === 'number' && Number.isFinite(p.focusDist);
-
-  if (hasValidCanonicalPos && hasValidFocusDist) {
-    return {
-      position: [p.cameraPosition![0], p.cameraPosition![1], p.cameraPosition![2]],
-      focusDist: Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, p.focusDist!)),
-      rotation: unitRot,
-    };
-  }
-  const safeOffset =
-    p.offset &&
-    Number.isFinite(p.offset.x) &&
-    Number.isFinite(p.offset.y) &&
-    Number.isFinite(p.offset.z)
-      ? p.offset
-      : new THREE.Vector3(0, 0, 0);
-  const safeZoom =
-    typeof p.zoom === 'number' && Number.isFinite(p.zoom) && p.zoom > 0 ? p.zoom : 1.0;
-  const legacyCam = legacyToCamera({
-    zoom: safeZoom,
-    offset: safeOffset,
-    rotation: unitRot,
+  return resolveTargetCameraInto(p, fallbackPos, {
+    position: [0, 0, 0],
+    focusDist: 1,
+    rotation: new THREE.Quaternion(),
   });
-  if (
-    fallbackPos &&
-    Array.isArray(p.cameraPosition) &&
-    Number.isFinite(fallbackPos[0]) &&
-    Number.isFinite(fallbackPos[1]) &&
-    Number.isFinite(fallbackPos[2])
-  ) {
-    return {
-      position: [fallbackPos[0], fallbackPos[1], fallbackPos[2]],
-      focusDist: hasValidFocusDist
-        ? Math.max(MIN_FOCUS_DIST, Math.min(MAX_FOCUS_DIST, p.focusDist!))
-        : legacyCam.focusDist,
-      rotation: unitRot,
-    };
-  }
-  return legacyCam;
 }
 
 function resolveSafeFocalLength(focalLength: unknown): number {
@@ -183,6 +212,16 @@ export class CameraSmoother {
   disableArcUntilConverged = false;
   isStillSmoothing = false;
 
+  private readonly targetCamScratch = {
+    position: [0, 0, 0] as Vec3Tuple,
+    focusDist: 1,
+    rotation: new THREE.Quaternion(),
+  };
+  private readonly preparedScratch: CameraPreparedStep;
+  private readonly advancedFrameScratch: CameraAdvancedFrame;
+  private readonly lastLimbPos: Vec3Tuple = [Number.NaN, Number.NaN, Number.NaN];
+  private cachedLimbs: ThreeLimbVec3 | null = null;
+
   constructor(initial: CameraStepInput) {
     const cam = resolveTargetCamera(initial);
     this.smoothedPosition = [...cam.position];
@@ -198,6 +237,37 @@ export class CameraSmoother {
     this.lastRenderedFractalType = initial.fractalType;
     this.lastHandledJumpId = initial.cameraJumpId ?? 0;
     this.lastHandledWallSlideId = initial.wallSlideId ?? 0;
+
+    this.preparedScratch = {
+      targetCam: this.targetCamScratch,
+      targetFocalLength: this.smoothedFocalLength,
+      posConverged: true,
+      posDist: 0,
+      relPosDiff: 0,
+      logScaleDiff: 0,
+      rotDiff: 0,
+      focalConverged: true,
+      isStillSmoothing: false,
+    };
+    const initLimbs = splitVec3To3Limbs(this.smoothedPosition);
+    this.lastLimbPos[0] = this.smoothedPosition[0];
+    this.lastLimbPos[1] = this.smoothedPosition[1];
+    this.lastLimbPos[2] = this.smoothedPosition[2];
+    this.cachedLimbs = initLimbs;
+    this.advancedFrameScratch = {
+      position: this.smoothedPosition,
+      focusDist: this.smoothedFocusDist,
+      rotation: this.smoothedRotation,
+      focalLength: this.smoothedFocalLength,
+      limbs: initLimbs,
+      zoomVal: 5.0 / Math.max(MIN_FOCUS_DIST, this.smoothedFocusDist),
+      rawMode: this.precisionMode,
+      prevRawMode: this.precisionMode,
+      rawPrecisionChanged: false,
+      precisionDemand: 1,
+      df64Changed: false,
+      isDf64Now: this.precisionMode === 1,
+    };
   }
 
   /**
@@ -205,7 +275,7 @@ export class CameraSmoother {
    * approach BEFORE computing frame dt so direct-vs-settled branching matches current convergence.
    */
   prepareFrame(input: CameraStepInput): CameraPreparedStep {
-    const targetCam = resolveTargetCamera(input, this.smoothedPosition);
+    const targetCam = resolveTargetCameraInto(input, this.smoothedPosition, this.targetCamScratch);
 
     if (this.lastRenderedFractalType !== input.fractalType) {
       this.lastRenderedFractalType = input.fractalType;
@@ -283,17 +353,17 @@ export class CameraSmoother {
       !focalConverged;
     this.isStillSmoothing = isStillSmoothing;
 
-    return {
-      targetCam,
-      targetFocalLength,
-      posConverged,
-      posDist,
-      relPosDiff,
-      logScaleDiff,
-      rotDiff,
-      focalConverged,
-      isStillSmoothing,
-    };
+    const prep = this.preparedScratch;
+    prep.targetCam = targetCam;
+    prep.targetFocalLength = targetFocalLength;
+    prep.posConverged = posConverged;
+    prep.posDist = posDist;
+    prep.relPosDiff = relPosDiff;
+    prep.logScaleDiff = logScaleDiff;
+    prep.rotDiff = rotDiff;
+    prep.focalConverged = focalConverged;
+    prep.isStillSmoothing = isStillSmoothing;
+    return prep;
   }
 
   /**
@@ -461,7 +531,19 @@ export class CameraSmoother {
 
     const effectiveFocusDist = Math.max(MIN_FOCUS_DIST, this.smoothedFocusDist);
     const zoomVal = 5.0 / effectiveFocusDist;
-    const limbs = splitVec3To3Limbs(curPos);
+    let limbs = this.cachedLimbs;
+    if (
+      !limbs ||
+      curPos[0] !== this.lastLimbPos[0] ||
+      curPos[1] !== this.lastLimbPos[1] ||
+      curPos[2] !== this.lastLimbPos[2]
+    ) {
+      limbs = splitVec3To3Limbs(curPos);
+      this.lastLimbPos[0] = curPos[0];
+      this.lastLimbPos[1] = curPos[1];
+      this.lastLimbPos[2] = curPos[2];
+      this.cachedLimbs = limbs;
+    }
 
     const prevRawMode = this.precisionMode;
     const rawMode = computePrecisionMode(curPos, zoomVal, prevRawMode);
@@ -480,19 +562,19 @@ export class CameraSmoother {
     );
     const precisionDemand = zoomVal * Math.max(1.0, maxAbsOrigin);
 
-    return {
-      position: curPos,
-      focusDist: effectiveFocusDist,
-      rotation: this.smoothedRotation,
-      focalLength: this.smoothedFocalLength,
-      limbs,
-      zoomVal,
-      rawMode,
-      prevRawMode,
-      rawPrecisionChanged,
-      precisionDemand,
-      df64Changed,
-      isDf64Now,
-    };
+    const out = this.advancedFrameScratch;
+    out.position = curPos;
+    out.focusDist = effectiveFocusDist;
+    out.rotation = this.smoothedRotation;
+    out.focalLength = this.smoothedFocalLength;
+    out.limbs = limbs;
+    out.zoomVal = zoomVal;
+    out.rawMode = rawMode;
+    out.prevRawMode = prevRawMode;
+    out.rawPrecisionChanged = rawPrecisionChanged;
+    out.precisionDemand = precisionDemand;
+    out.df64Changed = df64Changed;
+    out.isDf64Now = isDf64Now;
+    return out;
   }
 }

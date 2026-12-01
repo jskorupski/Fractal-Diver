@@ -20,12 +20,12 @@ import {
   smoothstep01,
   toVec3Tuple,
 } from '../../math/precision';
-import { evalApollonian64 } from './apollonian';
-import { evalJulia64 } from './julia';
-import { evalMandelbox64 } from './mandelbox';
-import { evalMandelbulb64 } from './mandelbulb';
-import { evalMengerSponge64 } from './menger';
-import { evalSierpinski64 } from './sierpinski';
+import { createApollonianEvaluator64, evalApollonian64 } from './apollonian';
+import { createJuliaEvaluator64, evalJulia64 } from './julia';
+import { createMandelboxEvaluator64, evalMandelbox64 } from './mandelbox';
+import { createMandelbulbEvaluator64, evalMandelbulb64 } from './mandelbulb';
+import { createMengerEvaluator64, evalMengerSponge64 } from './menger';
+import { createSierpinskiEvaluator64, evalSierpinski64 } from './sierpinski';
 
 export {
   evalApollonian64,
@@ -35,6 +35,16 @@ export {
   evalMengerSponge64,
   evalSierpinski64,
 };
+
+export interface PreparedFractalDE64 {
+  readonly type: number;
+  readonly p1: number;
+  readonly maxCpuIters: number;
+  readonly itersPerOctave: number;
+  readonly slicerEnabled: boolean;
+  eval(px: number, py: number, pz: number, iterations: number): number;
+  evalClearance(px: number, py: number, pz: number, iterations: number): number;
+}
 
 /**
  * Continuous iteration growth slope per zoom octave for each fractal type.
@@ -200,6 +210,83 @@ export function evalFractalDE64Scalars(
   }
 
   return d;
+}
+
+type ScalarFractalCoreFn = (px: number, py: number, pz: number, n: number, sf: number) => number;
+
+function createFractalCoreEvaluator(
+  type: number,
+  fp1: number,
+  fp2: number,
+  fp3: number,
+): ScalarFractalCoreFn {
+  if (!isValidFractalId(type)) {
+    return () => 10.0;
+  }
+  const slug = getFractalDefinition(type).slug;
+  switch (slug) {
+    case 'mandelbulb':
+      return createMandelbulbEvaluator64(fp1, fp2, fp3);
+    case 'menger':
+      return createMengerEvaluator64(fp1, fp2, fp3);
+    case 'julia':
+      return createJuliaEvaluator64(fp2, fp3, fp1);
+    case 'sierpinski':
+      return createSierpinskiEvaluator64(fp1, fp2, fp3);
+    case 'mandelbox':
+      return createMandelboxEvaluator64(fp1, fp2, fp3);
+    case 'apollonian':
+      return createApollonianEvaluator64(fp1, fp2, fp3);
+  }
+}
+
+/**
+ * Precomputes quantized parameters, iteration ceilings, fractal dispatch, and parameter trig
+ * once across batched CPU DE queries (`probeRay64`, clearance gradients, wall-slide loops).
+ */
+export function prepareFractalDE64(
+  type: number,
+  params: FractalProbeParams,
+  slicer: SlicerProbeConfig = DEFAULT_SLICER,
+): PreparedFractalDE64 {
+  const valid = isValidFractalId(type);
+  const fallback = valid ? getFractalDefinition(type).defaults.parameters : undefined;
+  const fp1 = Math.fround(params?.param1 ?? fallback?.param1 ?? 1.0);
+  const fp2 = Math.fround(params?.param2 ?? fallback?.param2 ?? 0.0);
+  const fp3 = Math.fround(params?.param3 ?? fallback?.param3 ?? 0.0);
+  const slicerEnabled = Boolean(slicer?.enabled);
+  const fSlicerOffset = Math.fround(slicer?.offset ?? 0);
+  const slicerAxis = slicer?.axis ?? 2;
+  const viewPlane = slicer?.viewPlane;
+  const maxCpuIters = getMaxCpuIters(type, fp1);
+  const itersPerOctave = getItersPerOctave(type, fp1);
+  const coreEval = createFractalCoreEvaluator(type, fp1, fp2, fp3);
+
+  const evalSigned = (px: number, py: number, pz: number, iterations: number): number => {
+    const safeIter = Number.isNaN(iterations) ? 1.0 : iterations;
+    const clampedIter = Math.max(1.0, Math.min(maxCpuIters, safeIter));
+    const n = Math.max(1, Math.floor(clampedIter));
+    const sf = smoothstep01(clampedIter - n);
+    let d = coreEval(px, py, pz, n, sf);
+    if (slicerEnabled) {
+      const planeDist = evalSlicerSignedPlane(px, py, pz, fSlicerOffset, slicerAxis, viewPlane);
+      d = Math.max(d, -planeDist);
+    }
+    return d;
+  };
+
+  return {
+    type,
+    p1: fp1,
+    maxCpuIters,
+    itersPerOctave,
+    slicerEnabled,
+    eval: evalSigned,
+    evalClearance: (px: number, py: number, pz: number, iterations: number): number => {
+      const d = evalSigned(px, py, pz, iterations);
+      return slicerEnabled ? d : Math.abs(d);
+    },
+  };
 }
 
 /**

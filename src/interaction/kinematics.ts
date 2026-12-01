@@ -17,6 +17,7 @@ import {
 import { applyClearanceCushion } from '../camera/clearance';
 import { computeDiveTarget, computeRecenteredPullback } from '../camera/navigation';
 import {
+  type SlideOrbitCache,
   resolveOrbitSession as defaultResolveOrbitSession,
   rotateCameraHorizonStabilized,
   slideOrbitStepWithinClearance,
@@ -34,6 +35,7 @@ import {
   type SlicerProbeConfig,
   type Vec3Tuple,
   getCameraBasis,
+  getCameraForward,
   readCameraState,
   writeSyncedCamera,
 } from '../camera/state';
@@ -253,21 +255,20 @@ export function stepPowersOfTenZoom({
         zTarget = Math.max(MIN_FOCUS_DIST, dTarget);
       } else {
         let bestCrossDist = Infinity;
-        const unitRot = cam.rotation.clone().normalize();
         for (const [ox, oy] of [
           [0.24, 0],
           [-0.24, 0],
           [0, 0.24],
           [0, -0.24],
         ] as const) {
-          const crossDir = new THREE.Vector3(ox, oy, focalLength)
-            .normalize()
-            .applyQuaternion(unitRot)
-            .normalize();
+          const vx = basis.right.x * ox + basis.up.x * oy + basis.forward.x * focalLength;
+          const vy = basis.right.y * ox + basis.up.y * oy + basis.forward.y * focalLength;
+          const vz = basis.right.z * ox + basis.up.z * oy + basis.forward.z * focalLength;
+          const inv = 1.0 / Math.hypot(vx, vy, vz);
           const crossHit = probeRay(
             fractalType,
             C,
-            [crossDir.x, crossDir.y, crossDir.z],
+            [vx * inv, vy * inv, vz * inv],
             D,
             params,
             baseIterations,
@@ -362,26 +363,34 @@ export function stepPowersOfTenZoom({
       }
     }
 
+    let posAdjusted = false;
     if (
       rawDEAtEye > 0 &&
       !(slicer.enabled && slicer.axis === 3) &&
       ((!hit.hit && Math.abs(deCand) < 0.05 * D && dLocal > 0.05 * D) ||
         (Math.abs(deCand) < 0.06 * DNext && dLocal > 0.06 * DNext))
     ) {
-      stepDist = Math.min(stepDist, (!hit.hit ? 0.5 : 0.65) * dLocal);
-      cx = C[0] + moveDir.x * stepDist;
-      cy = C[1] + moveDir.y * stepDist;
-      cz = C[2] + moveDir.z * stepDist;
+      const clampedStep = Math.min(stepDist, (!hit.hit ? 0.5 : 0.65) * dLocal);
+      if (clampedStep !== stepDist) {
+        stepDist = clampedStep;
+        cx = C[0] + moveDir.x * stepDist;
+        cy = C[1] + moveDir.y * stepDist;
+        cz = C[2] + moveDir.z * stepDist;
+        posAdjusted = true;
+      }
     }
 
     if (slicer.enabled && slicer.axis !== 3) {
-      const checkDE = evalFractalDE64(
-        fractalType,
-        [cx, cy, cz],
-        params,
-        candIter,
-        slicer,
-      );
+      const checkDE =
+        !posAdjusted && candSlicer === slicer
+          ? deCand
+          : evalFractalDE64(
+              fractalType,
+              [cx, cy, cz],
+              params,
+              candIter,
+              slicer,
+            );
       if (checkDE <= 0.0) {
         stepDist = dLocal > 0.0 ? Math.min(stepDist, 0.5 * dLocal) : 0.0;
         cx = C[0] + moveDir.x * stepDist;
@@ -500,9 +509,9 @@ export function stepDepthLockedPan({
   const baseIterations =
     adaptiveIterations ?? def.perfProfile.quality.defaultSettledIterations;
 
+  const basis = getCameraBasis(cam.rotation);
   let nextPanDepth = panDepth;
   if (nextPanDepth === null) {
-    const basis = getCameraBasis(cam.rotation);
     const dRay = projectScreenToRay(
       pointerX,
       pointerY,
@@ -551,7 +560,7 @@ export function stepDepthLockedPan({
 
   const Hcss = Math.max(1, viewport.height);
   const stepPerPx = nextPanDepth / (focalLength * Hcss);
-  const { right, up } = getCameraBasis(cam.rotation);
+  const { right, up } = basis;
 
   const candidatePos: Vec3Tuple = [
     cam.position[0] + right.x * (-dx * stepPerPx) + up.x * (dy * stepPerPx),
@@ -600,7 +609,7 @@ export interface StickyOrbitRecord {
  */
 export function createStickyOrbitRecord(
   session: OrbitSessionResult | null,
-  cam: CameraState64,
+  cam: Pick<CameraState64, 'position' | 'focusDist'>,
   params?: FractalProbeParams,
   rawSlicer?: SlicerProbeConfig,
 ): StickyOrbitRecord | null {
@@ -676,8 +685,8 @@ export function canReuseStickyOrbitSession(
   if (Math.abs(dist - sticky.session.pivotDist) > 0.65 * Math.max(cam.focusDist, sticky.session.pivotDist)) {
     return false;
   }
-  const { forward } = getCameraBasis(cam.rotation);
-  const align = (relX * forward.x + relY * forward.y + relZ * forward.z) / dist;
+  const fwd = getCameraForward(cam.rotation);
+  const align = (relX * fwd[0] + relY * fwd[1] + relZ * fwd[2]) / dist;
   return align >= 0.75;
 }
 
@@ -792,13 +801,15 @@ export function stepContextAwareOrbit({
 
   const prevIdeal: Vec3Tuple = session.idealPosition ?? cam.position;
   let nextIdealPos: Vec3Tuple;
+  let cachedNextFwd: Vec3Tuple | null = null;
   if (session.mode === 'cavity') {
-    const prevFwd = getCameraBasis(cam.rotation).forward;
-    const nextFwd = getCameraBasis(nextRot).forward;
+    const prevFwd = getCameraForward(cam.rotation);
+    const nextFwd = getCameraForward(nextRot);
+    cachedNextFwd = nextFwd;
     nextIdealPos = [
-      prevIdeal[0] + session.pivotDist * (prevFwd.x - nextFwd.x),
-      prevIdeal[1] + session.pivotDist * (prevFwd.y - nextFwd.y),
-      prevIdeal[2] + session.pivotDist * (prevFwd.z - nextFwd.z),
+      prevIdeal[0] + session.pivotDist * (prevFwd[0] - nextFwd[0]),
+      prevIdeal[1] + session.pivotDist * (prevFwd[1] - nextFwd[1]),
+      prevIdeal[2] + session.pivotDist * (prevFwd[2] - nextFwd[2]),
     ];
   } else {
     const anchor = session.anchor;
@@ -842,6 +853,7 @@ export function stepContextAwareOrbit({
   if (!useWallSlide) {
     nextPos = nextIdealPos;
   } else if (errDist > eps && stepLen > 1e-30) {
+    const slideCache: SlideOrbitCache = {};
     const recoverFrac = Math.min(1.0, (0.90 * stepLen) / errDist);
     const candRecovered: Vec3Tuple = [
       cam.position[0] + stepX + errX * recoverFrac,
@@ -858,6 +870,7 @@ export function stepContextAwareOrbit({
       baseIterations,
       slicer,
       focalLength,
+      slideCache,
     );
     const progRec =
       ((slidRecovered[0] - cam.position[0]) * stepX +
@@ -880,6 +893,7 @@ export function stepContextAwareOrbit({
         baseIterations,
         slicer,
         focalLength,
+        slideCache,
       );
       const progLocal =
         ((slidLocal[0] - cam.position[0]) * stepX +
@@ -916,13 +930,13 @@ export function stepContextAwareOrbit({
   if (useWallSlide) {
     const maxRecoverDist = Math.min(0.65 * session.pivotDist, 0.85 * cam.focusDist);
     if (postErr > maxRecoverDist) {
-      const nextFwd = getCameraBasis(nextRot).forward;
+      const nextFwd = cachedNextFwd ?? getCameraForward(nextRot);
       nextSession = {
         ...session,
         anchor: [
-          nextPos[0] + nextFwd.x * session.pivotDist,
-          nextPos[1] + nextFwd.y * session.pivotDist,
-          nextPos[2] + nextFwd.z * session.pivotDist,
+          nextPos[0] + nextFwd[0] * session.pivotDist,
+          nextPos[1] + nextFwd[1] * session.pivotDist,
+          nextPos[2] + nextFwd[2] * session.pivotDist,
         ],
         idealPosition: nextPos,
       };
@@ -1004,6 +1018,9 @@ export function resolveDiveWithInterior({
     focalLength,
   );
   if (!dive) return null;
+  if (dive.isInside !== undefined) {
+    return { dive, isInside: dive.isInside };
+  }
   const postOrbit = resolveOrbit(
     fractalType,
     dive.cam,
@@ -1011,6 +1028,7 @@ export function resolveDiveWithInterior({
     baseIterations,
     slicer,
     focalLength,
+    { isInsideOnly: true },
   );
   return { dive, isInside: postOrbit.isInside };
 }

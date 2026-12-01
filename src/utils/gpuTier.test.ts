@@ -68,7 +68,11 @@ describe('gpuTier detection', () => {
     expect(mac6.id).toBe('mobile-high');
     expect(mac6.maxTileCount).toBe(32);
     expect(mac6.useFloat32Accum).toBe(false);
+    expect(mac6.dprBudget.minLargeViewportInteractiveDpr).toBe(0.375);
+    expect(getGpuTierConfig('mobile-high').dprBudget.minLargeViewportInteractiveDpr).toBe(0.375);
     expect(getGpuTierConfig('mobile-low').maxTileCount).toBe(32);
+    expect(getGpuTierConfig('mobile-low').dprBudget.minLargeViewportInteractiveDpr).toBe(0.375);
+    expect(getGpuTierConfig('desktop-high').dprBudget.minLargeViewportInteractiveDpr).toBe(0.5);
 
     // Desktop adapter without enabled device float32-filterable -> desktop-high with HalfFloatType (useFloat32Accum = false)
     const noFloat32DeviceRenderer = {

@@ -84,9 +84,9 @@ Fractal Diver requires **WebGPU** hardware acceleration:
 
 Fractal Diver is built with **WebGPU**, **Three.js Shading Language (TSL / WGSL)**, **React 19**, and **TypeScript**:
 
-- **Multi-Precision GPU Raymarching**: Smoothly transitions from fast single-precision raymarching at overview scales to compiler-hardened emulated double- and triple-precision arithmetic for crisp deep exploration up to ten trillion times magnification across desktop and mobile GPUs.
-- **Adaptive Performance & Zero-Idle Refinement**: Dynamically scales interactive render resolution and raymarching detail for smooth responsiveness on phones and desktops, progressively refines settled frames cleanly across tiles with a subtle refinement indicator on slower passes, and halts background GPU work (**0% idle usage**) once converged.
-- **Responsive Navigation Physics**: Mirrors all six fractal formulas in full 64-bit precision on the CPU for instant surface picking, geometry-aware orbiting, and smooth collision-cushioned flight without waiting on GPU readbacks.
+- **Multi-Precision GPU Raymarching**: Smoothly transitions from fast single-precision raymarching at overview scales to compiler-hardened emulated double- and triple-precision arithmetic for crisp deep exploration up to ten trillion times magnification across desktop and mobile GPUs, compiling specialized per-fractal WGSL shaders with dead-helper pruning and finite-domain bounding-sphere sky skips.
+- **Adaptive Performance & Zero-Idle Refinement**: Dynamically scales interactive render resolution and raymarching detail for smooth responsiveness on phones and desktops, lazily compiles deep-zoom pipelines and optional dialogs on demand, progressively paces settled frames across horizontal tiles with a subtle refinement indicator on slower passes, and halts background GPU work (**0% idle usage**) once converged.
+- **Responsive Navigation Physics**: Mirrors all six fractal formulas in precompiled 64-bit precision on the CPU for instant surface picking, geometry-aware orbiting, and smooth collision-cushioned flight without waiting on GPU readbacks.
 
 To explore how the fractal distance estimators, precision arithmetic, GPU tiering, and camera physics work under the hood, start with our technical guides: **[Fractal Math & Rendering](docs/FRACTAL_MATH_AND_RENDERING.md)** and **[GPU Performance & Camera Physics](docs/GPU_PERFORMANCE_AND_CAMERA.md)**.
 

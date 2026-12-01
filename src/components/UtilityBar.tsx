@@ -41,7 +41,7 @@ interface UtilityBarProps {
 const NAV_BTN_CLS = 'fd-focus fd-icon-btn min-w-11 min-h-11 sm:min-w-9 sm:min-h-9';
 
 /** Top-right utility dock (Share, Wallpaper, Help, More menu) and clean-view restore pill. */
-export const UtilityBar: React.FC<UtilityBarProps> = ({
+export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
   topRightRef,
   shareButtonRef,
   moreButtonRef,
@@ -255,4 +255,4 @@ export const UtilityBar: React.FC<UtilityBarProps> = ({
       )}
     </div>
   </>
-);
+));

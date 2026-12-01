@@ -10,8 +10,7 @@ import {
   type SlicerViewPlane,
   type Vec3Tuple,
   clampFocusDist,
-  getCameraBasis,
-  normalizeQuaternion,
+  getCameraForward,
   toFiniteVec3Tuple,
 } from './state';
 
@@ -38,15 +37,14 @@ export function resolveSlicerForCamera(
   if (!slicer?.enabled || slicer.axis !== 3) {
     return slicer ?? DEFAULT_SLICER;
   }
-  const unitRot = normalizeQuaternion(cam.rotation);
-  const { forward } = getCameraBasis(unitRot);
+  const forward = getCameraForward(cam.rotation);
   return {
     enabled: true,
     offset: slicer.offset,
     axis: 3,
     viewPlane: {
       origin: toFiniteVec3Tuple(cam.position),
-      forward: [forward.x, forward.y, forward.z],
+      forward,
       depth: getViewPeelDepthFrac(slicer.offset, cam.focusDist),
     },
   };

@@ -67,6 +67,41 @@ export function useGlobalShortcuts({
   handleToggleSlicerPopover,
   handleWheel,
 }: UseGlobalShortcutsOptions): void {
+  const {
+    viewHistoryRef,
+    redoHistoryRef,
+    handleStepBack,
+    handleStepForward,
+    resetView,
+    handleSelectFractal,
+  } = views;
+  const {
+    moreButtonRef,
+    worldPickerOpen,
+    paramsEnabled,
+    slicerExpanded,
+    overflowOpen,
+    uiHidden,
+    closeOverlays,
+    setUiHidden,
+    setOverflowOpen,
+    setHelpOpen,
+    setDebugExpanded,
+    handleToggleSculptPopover,
+  } = overlays;
+  const { startCameraTransition } = timing;
+  const {
+    navMode,
+    setNavMode,
+    stopFlyHold,
+    handleZoomInOneLevel,
+    handleSurfaceOneLevel,
+    toggleNavMode,
+    handleSurfaceToOverview,
+    handleMoveStep,
+    handleRollStep,
+  } = nav;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isCapturingRef.current) {
@@ -92,22 +127,22 @@ export function useGlobalShortcuts({
       if (e.key === 'Escape') {
         if (document.querySelector('dialog[open]')) return;
         if (
-          overlays.worldPickerOpen ||
-          overlays.paramsEnabled ||
-          overlays.slicerExpanded ||
-          overlays.overflowOpen ||
-          overlays.uiHidden
+          worldPickerOpen ||
+          paramsEnabled ||
+          slicerExpanded ||
+          overflowOpen ||
+          uiHidden
         ) {
           e.preventDefault();
-          const hadOverflow = overlays.overflowOpen;
-          overlays.closeOverlays();
-          overlays.setUiHidden(false);
-          if (hadOverflow) overlays.moreButtonRef.current?.focus();
-        } else if (nav.navMode === 'fly') {
+          const hadOverflow = overflowOpen;
+          closeOverlays();
+          setUiHidden(false);
+          if (hadOverflow) moreButtonRef.current?.focus();
+        } else if (navMode === 'fly') {
           e.preventDefault();
-          nav.stopFlyHold();
-          timing.startCameraTransition();
-          nav.setNavMode('inspect');
+          stopFlyHold();
+          startCameraTransition();
+          setNavMode('inspect');
         }
         return;
       }
@@ -115,8 +150,8 @@ export function useGlobalShortcuts({
       if (e.key === '?' && plain) {
         if (e.repeat) return;
         e.preventDefault();
-        overlays.setOverflowOpen(false);
-        overlays.setHelpOpen((prev) => !prev);
+        setOverflowOpen(false);
+        setHelpOpen((prev) => !prev);
         return;
       }
       if (document.querySelector('dialog[open]')) return;
@@ -133,70 +168,101 @@ export function useGlobalShortcuts({
         (plain && !e.shiftKey && e.key === 'Backspace') ||
         (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key === 'ArrowLeft')
       ) {
-        if (views.viewHistoryRef.current.length > 0) once(views.handleStepBack);
+        if (viewHistoryRef.current.length > 0) once(handleStepBack);
       } else if (
         (mod && e.shiftKey && k === 'z') ||
         (mod && !e.shiftKey && k === 'y') ||
         (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key === 'ArrowRight')
       ) {
-        if (views.redoHistoryRef.current.length > 0) once(views.handleStepForward);
+        if (redoHistoryRef.current.length > 0) once(handleStepForward);
       } else if (k === 'd' && e.altKey && !e.metaKey && !e.ctrlKey) {
         once(() => {
-          overlays.setOverflowOpen(false);
-          overlays.setDebugExpanded((p) => !p);
+          setOverflowOpen(false);
+          setDebugExpanded((p) => !p);
         });
       } else if (plain && e.shiftKey && k === 'r') {
-        once(views.resetView);
+        once(resetView);
       } else if (plain && (e.key === '+' || (!e.shiftKey && (e.key === '=' || e.key === ']')))) {
-        once(nav.handleZoomInOneLevel);
+        once(handleZoomInOneLevel);
       } else if (plain && !e.shiftKey) {
         if (e.key >= '1' && e.key <= '6') {
-          once(() => views.handleSelectFractal(Number(e.key) - 1));
+          once(() => handleSelectFractal(Number(e.key) - 1));
         } else if (k === 'x') {
           once(() => {
-            overlays.setUiHidden(false);
+            setUiHidden(false);
             handleToggleSlicerPopover();
           });
         } else if (k === 'p') {
           once(() => {
-            overlays.setUiHidden(false);
-            overlays.handleToggleSculptPopover();
+            setUiHidden(false);
+            handleToggleSculptPopover();
           });
         } else if (k === 'h') {
           once(() => {
-            overlays.closeOverlays();
-            overlays.setUiHidden((p) => !p);
+            closeOverlays();
+            setUiHidden((p) => !p);
           });
         } else if (e.key === '-' || e.key === '[') {
-          once(() => nav.handleSurfaceOneLevel());
+          once(() => handleSurfaceOneLevel());
         } else if (k === 'm') {
-          once(nav.toggleNavMode);
+          once(toggleNavMode);
         } else if (k === 'f' || e.key === '0') {
-          once(nav.handleSurfaceToOverview);
+          once(handleSurfaceToOverview);
         } else if (k === 'w' || e.key === 'ArrowUp') {
           e.preventDefault();
-          nav.handleMoveStep('fly', 1, e.repeat);
+          handleMoveStep('fly', 1, e.repeat);
         } else if (k === 's' || e.key === 'ArrowDown') {
           e.preventDefault();
-          nav.handleMoveStep('fly', -1, e.repeat);
+          handleMoveStep('fly', -1, e.repeat);
         } else if (k === 'a' || e.key === 'ArrowLeft') {
           e.preventDefault();
-          nav.handleMoveStep('strafe', -1, e.repeat);
+          handleMoveStep('strafe', -1, e.repeat);
         } else if (k === 'd' || e.key === 'ArrowRight') {
           e.preventDefault();
-          nav.handleMoveStep('strafe', 1, e.repeat);
+          handleMoveStep('strafe', 1, e.repeat);
         } else if (k === 'q') {
           e.preventDefault();
-          nav.handleRollStep(1, e.repeat);
+          handleRollStep(1, e.repeat);
         } else if (k === 'e') {
           e.preventDefault();
-          nav.handleRollStep(-1, e.repeat);
+          handleRollStep(-1, e.repeat);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleSlicerPopover, isCapturingRef, nav, overlays, timing, views]);
+  }, [
+    closeOverlays,
+    handleMoveStep,
+    handleRollStep,
+    handleSelectFractal,
+    handleStepBack,
+    handleStepForward,
+    handleSurfaceOneLevel,
+    handleSurfaceToOverview,
+    handleToggleSculptPopover,
+    handleToggleSlicerPopover,
+    handleZoomInOneLevel,
+    isCapturingRef,
+    moreButtonRef,
+    navMode,
+    overflowOpen,
+    paramsEnabled,
+    redoHistoryRef,
+    resetView,
+    setDebugExpanded,
+    setHelpOpen,
+    setNavMode,
+    setOverflowOpen,
+    setUiHidden,
+    slicerExpanded,
+    startCameraTransition,
+    stopFlyHold,
+    toggleNavMode,
+    uiHidden,
+    viewHistoryRef,
+    worldPickerOpen,
+  ]);
 
   useEffect(() => {
     const container = containerRef.current;

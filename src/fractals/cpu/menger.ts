@@ -3,21 +3,16 @@
  * SPDX-License-Identifier: MIT
  */
 
-/**
- * Pure float64 Menger Sponge Distance Estimator matching the WGSL shader math.
- */
-export function evalMengerSponge64(
+function evalMengerSponge64Core(
   px: number,
   py: number,
   pz: number,
-  scale: number,
-  carve: number,
-  phaseShift: number,
   n: number,
   sf: number,
+  safeScale: number,
+  effCarve: number,
+  phaseShift: number,
 ): number {
-  const safeScale = Math.max(1.0, scale);
-  const effCarve = Math.max(0.0, Math.min(carve, Math.max(0.5, safeScale - 2.0)));
   let d = Math.max(Math.abs(px), Math.abs(py), Math.abs(pz)) - 1.0;
   let s = 1.0;
 
@@ -49,4 +44,36 @@ export function evalMengerSponge64(
   }
 
   return d;
+}
+
+/**
+ * Precomputes parameter constants for repeated Menger Sponge DE evaluations.
+ */
+export function createMengerEvaluator64(
+  scale: number,
+  carve: number,
+  phaseShift: number,
+): (px: number, py: number, pz: number, n: number, sf: number) => number {
+  const safeScale = Math.max(1.0, scale);
+  const effCarve = Math.max(0.0, Math.min(carve, Math.max(0.5, safeScale - 2.0)));
+  return (px, py, pz, n, sf) =>
+    evalMengerSponge64Core(px, py, pz, n, sf, safeScale, effCarve, phaseShift);
+}
+
+/**
+ * Pure float64 Menger Sponge Distance Estimator matching the WGSL shader math.
+ */
+export function evalMengerSponge64(
+  px: number,
+  py: number,
+  pz: number,
+  scale: number,
+  carve: number,
+  phaseShift: number,
+  n: number,
+  sf: number,
+): number {
+  const safeScale = Math.max(1.0, scale);
+  const effCarve = Math.max(0.0, Math.min(carve, Math.max(0.5, safeScale - 2.0)));
+  return evalMengerSponge64Core(px, py, pz, n, sf, safeScale, effCarve, phaseShift);
 }

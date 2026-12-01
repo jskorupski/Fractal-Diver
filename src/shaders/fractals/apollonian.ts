@@ -19,17 +19,32 @@ export const APOLLONIAN_SHADER: FractalShaderModule = {
   itersPerOctaveWgsl: `return 0.75;`,
   df64IterCapWgsl: `maxIterCap = mix(clamp(12.0 + uniformLog2Zoom * 0.8, 28.0, 48.0), 56.0, effectiveSettle);`,
   baseOmegaWgsl: `0.72 / (1.0 + 0.65 * abs(uniformParameters.z) + 0.55 * abs(uniformParameters.w))`,
+  f32RayPrecompWgsl: `var apCT: f32 = 1.0;
+        var apST: f32 = 0.0;
+        if (abs(uniformParameters.z) > 1e-6) {
+          apCT = cos(uniformParameters.z);
+          apST = sin(uniformParameters.z);
+        }
+        preA = vec4<f32>(apCT, apST, 0.5 + 0.5 * uniformParameters.w, max(0.05, abs(uniformParameters.y)));`,
+  df64RayPrecompWgsl: `if (abs(uniformParameters.z) > 1e-6) {
+          preA = dfSinCos(vec2<f32>(uniformParameters.z, 0.0), zeroMask);
+        } else {
+          preA = vec4<f32>(0.0, 0.0, 1.0, 0.0);
+        }
+        preB = vec4<f32>(dfBarrier(0.5 + 0.5 * uniformParameters.w, zeroMask), max(0.05, abs(uniformParameters.y)), 0.0, 0.0);`,
   f32DispatchCallWgsl: `getApollonianF32(pt, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kCone)`,
   df64DispatchCallWgsl: `getApollonianDf64(ptDf, params.y, params.z, params.w, iterFloat, log2Zoom, coneWorld, kConeDf, zeroMask)`,
+  f32RayDispatchCallWgsl: `getApollonianF32Ray(pt, params.z, params.w, iterFloat, log2Zoom, zoomScale, preA)`,
+  df64RayDispatchCallWgsl: `getApollonianDf64Ray(ptDf, params.z, params.w, iterFloat, log2Zoom, zoomScale, preA, preB, zeroMask)`,
   f32KernelWgsl: `
-  fn getApollonianF32(point: vec3<f32>, scale: f32, twist: f32, cellShift: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32) -> vec2<f32> {
-    let safeScale = max(0.05, abs(scale));
+  fn getApollonianF32Ray(point: vec3<f32>, twist: f32, cellShift: f32, iterFloat: f32, log2Zoom: f32, zoomScale: f32, preA: vec4<f32>) -> vec2<f32> {
     let hasTwist = abs(twist) > 1e-6;
     let hasShift = abs(cellShift) > 1e-6;
     let canPeriod2 = !hasTwist && !hasShift;
-    let cT = cos(twist);
-    let sT = sin(twist);
-    let hSh = 0.5 + 0.5 * cellShift;
+    let cT = preA.x;
+    let sT = preA.y;
+    let hSh = preA.z;
+    let safeScale = preA.w;
     var z = point;
     var scaleFactor: f32 = 1.0;
     var scaleLog2: f32 = 0.0;
@@ -94,30 +109,45 @@ export const APOLLONIAN_SHADER: FractalShaderModule = {
       }
     }
 
-    let dCurr = 0.25 * abs(z.y) / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
+    let currZoomScale = select(exp2(log2Zoom - scaleLog2), zoomScale, scaleLog2 == 0.0);
+    let dCurr = 0.25 * abs(z.y) / max(1e-30, scaleFactor) * currZoomScale;
     let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) * 1.5, 0.0, 1.0);
     if (hasBlend) {
-      let dPrev = 0.25 * abs(prevZy) / max(1e-30, prevScale) * exp2(log2Zoom - prevScaleLog2);
+      let prevZoomScale = select(exp2(log2Zoom - prevScaleLog2), zoomScale, prevScaleLog2 == 0.0);
+      let dPrev = 0.25 * abs(prevZy) / max(1e-30, prevScale) * prevZoomScale;
       let trapPrev = clamp(sqrt(max(0.0, prevTrap)) * 1.5, 0.0, 1.0);
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
     }
     return vec2<f32>(dCurr, trapCurr);
   }
+
+  fn getApollonianF32(point: vec3<f32>, scale: f32, twist: f32, cellShift: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32) -> vec2<f32> {
+    var cT: f32 = 1.0;
+    var sT: f32 = 0.0;
+    if (abs(twist) > 1e-6) {
+      cT = cos(twist);
+      sT = sin(twist);
+    }
+    return getApollonianF32Ray(
+      point,
+      twist,
+      cellShift,
+      iterFloat,
+      log2Zoom,
+      exp2(log2Zoom),
+      vec4<f32>(cT, sT, 0.5 + 0.5 * cellShift, max(0.05, abs(scale)))
+    );
+  }
 `,
   df64KernelWgsl: `
-  fn getApollonianDf64(pt: df3, scale: f32, twist: f32, cellShift: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32, g: u32) -> vec2<f32> {
-    let safeScale = max(0.05, abs(scale));
+  fn getApollonianDf64Ray(pt: df3, twist: f32, cellShift: f32, iterFloat: f32, log2Zoom: f32, zoomScale: f32, preA: vec4<f32>, preB: vec4<f32>, g: u32) -> vec2<f32> {
     let hasTwist = abs(twist) > 1e-6;
     let hasShift = abs(cellShift) > 1e-6;
     let canPeriod2 = !hasTwist && !hasShift;
-    var cTDf = vec2<f32>(1.0, 0.0);
-    var sTDf = vec2<f32>(0.0, 0.0);
-    if (hasTwist) {
-      let sc = dfSinCos(vec2<f32>(twist, 0.0), g);
-      sTDf = vec2<f32>(sc.x, sc.y);
-      cTDf = vec2<f32>(sc.z, sc.w);
-    }
-    let hSh = dfBarrier(0.5 + 0.5 * cellShift, g);
+    let sTDf = vec2<f32>(preA.x, preA.y);
+    let cTDf = vec2<f32>(preA.z, preA.w);
+    let hSh = preB.x;
+    let safeScale = preB.y;
     var z = pt;
     var scaleFactor: f32 = 1.0;
     var scaleLog2: f32 = 0.0;
@@ -196,14 +226,34 @@ export const APOLLONIAN_SHADER: FractalShaderModule = {
       }
     }
 
-    let dCurr = 0.25 * abs(z.hi.y + z.lo.y) / max(1e-30, scaleFactor) * exp2(log2Zoom - scaleLog2);
+    let currZoomScale = select(exp2(log2Zoom - scaleLog2), zoomScale, scaleLog2 == 0.0);
+    let dCurr = 0.25 * abs(z.hi.y + z.lo.y) / max(1e-30, scaleFactor) * currZoomScale;
     let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) * 1.5, 0.0, 1.0);
     if (hasBlend) {
-      let dPrev = 0.25 * abs(prevZy.x + prevZy.y) / max(1e-30, prevScale) * exp2(log2Zoom - prevScaleLog2);
+      let prevZoomScale = select(exp2(log2Zoom - prevScaleLog2), zoomScale, prevScaleLog2 == 0.0);
+      let dPrev = 0.25 * abs(prevZy.x + prevZy.y) / max(1e-30, prevScale) * prevZoomScale;
       let trapPrev = clamp(sqrt(max(0.0, prevTrap)) * 1.5, 0.0, 1.0);
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
     }
     return vec2<f32>(dCurr, trapCurr);
+  }
+
+  fn getApollonianDf64(pt: df3, scale: f32, twist: f32, cellShift: f32, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kCone: f32, g: u32) -> vec2<f32> {
+    var scTilt = vec4<f32>(0.0, 0.0, 1.0, 0.0);
+    if (abs(twist) > 1e-6) {
+      scTilt = dfSinCos(vec2<f32>(twist, 0.0), g);
+    }
+    return getApollonianDf64Ray(
+      pt,
+      twist,
+      cellShift,
+      iterFloat,
+      log2Zoom,
+      exp2(log2Zoom),
+      scTilt,
+      vec4<f32>(dfBarrier(0.5 + 0.5 * cellShift, g), max(0.05, abs(scale)), 0.0, 0.0),
+      g
+    );
   }
 `,
 };

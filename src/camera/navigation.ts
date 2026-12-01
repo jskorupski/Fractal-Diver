@@ -43,6 +43,7 @@ import {
   type Vec3Tuple,
   clampFocusDist,
   getCameraBasis,
+  getCameraForward,
   normalizeQuaternion,
   toFiniteVec3Tuple,
   toVec3Tuple,
@@ -206,6 +207,7 @@ export function computeDiveTarget(
         return {
           cam: deepCand.cam,
           kind: 'phase',
+          isInside: true,
         };
       }
     }
@@ -298,7 +300,15 @@ export function computeStepInsideTarget(
   const focalLength = options.focalLength ?? cam.focalLength ?? INSPECT_FOCAL_LENGTH;
   const homeD = getHomeFocusDist(type);
   const unsliced: SlicerProbeConfig = { ...slicer, enabled: false };
-  const curSession = resolveOrbitSession(type, cam, params, baseIterations, slicer, focalLength);
+  const curSession = resolveOrbitSession(
+    type,
+    cam,
+    params,
+    baseIterations,
+    slicer,
+    focalLength,
+    { isInsideOnly: true },
+  );
 
   const { right, up } = getCameraBasis(unitRot);
   const candidateRays: Vec3Tuple[] = [[rx, ry, rz]];
@@ -518,11 +528,12 @@ export function computeFlyStep(
             baseIterations,
             rawSlicer,
             focalLength,
+            { isInsideOnly: true },
           ).isInside;
 
   let hitFwd: ReturnType<typeof probeRay64> | null = null;
   let hitTravel: ReturnType<typeof probeRay64> | null = null;
-  if (!isViewPeel) {
+  if (!isViewPeel && (directionSign > 0 || D < homeD)) {
     hitFwd = probeRay64(
       type,
       C,
@@ -533,6 +544,8 @@ export function computeFlyStep(
       slicer,
       { maxSteps: 144, focalLength },
     );
+  }
+  if (!isViewPeel) {
     hitTravel =
       directionSign > 0
         ? hitFwd
@@ -658,6 +671,7 @@ export function computeFlyStep(
         baseIterations,
         rawSlicer,
         focalLength,
+        { isInsideOnly: true },
       ).isInside;
     }
     if (nextSlicer.enabled) return false;
@@ -819,11 +833,11 @@ export function computeRecenteredPullback(
   }
 
   const unitRot = normalizeQuaternion(rotation);
-  const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(unitRot);
+  const [fx, fy, fz] = getCameraForward(unitRot);
   const macroOrigin = getMacroOrigin(slicer);
-  const lx = rawPos[0] + forward.x * nextFocusDist - macroOrigin[0];
-  const ly = rawPos[1] + forward.y * nextFocusDist - macroOrigin[1];
-  const lz = rawPos[2] + forward.z * nextFocusDist - macroOrigin[2];
+  const lx = rawPos[0] + fx * nextFocusDist - macroOrigin[0];
+  const ly = rawPos[1] + fy * nextFocusDist - macroOrigin[1];
+  const lz = rawPos[2] + fz * nextFocusDist - macroOrigin[2];
 
   const logStart = Math.log(0.10 * homeFocusDist);
   const logEnd = Math.log(1.05 * homeFocusDist);
@@ -842,9 +856,9 @@ export function computeRecenteredPullback(
 
   const keep = 1.0 - alpha;
   const candPos: Vec3Tuple = [
-    macroOrigin[0] + lx * keep - forward.x * nextFocusDist,
-    macroOrigin[1] + ly * keep - forward.y * nextFocusDist,
-    macroOrigin[2] + lz * keep - forward.z * nextFocusDist,
+    macroOrigin[0] + lx * keep - fx * nextFocusDist,
+    macroOrigin[1] + ly * keep - fy * nextFocusDist,
+    macroOrigin[2] + lz * keep - fz * nextFocusDist,
   ];
   if (
     !Number.isFinite(candPos[0]) ||
@@ -896,16 +910,16 @@ export function computeSurfaceTarget(
   }
 
   const unitRot = normalizeQuaternion(cam.rotation);
-  const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(unitRot);
+  const [fx, fy, fz] = getCameraForward(unitRot);
   const homeD = getHomeFocusDist(type);
   const finite = isFiniteFractal(type);
   const C = cam.position;
   const macroOrigin = getMacroOrigin(slicer);
   const tryCentered = (targetD: number): CameraState64 | null => {
     const pos: Vec3Tuple = [
-      macroOrigin[0] - forward.x * targetD,
-      macroOrigin[1] - forward.y * targetD,
-      macroOrigin[2] - forward.z * targetD,
+      macroOrigin[0] - fx * targetD,
+      macroOrigin[1] - fy * targetD,
+      macroOrigin[2] - fz * targetD,
     ];
     return evalCameraClearance64(
       type,
@@ -923,9 +937,9 @@ export function computeSurfaceTarget(
   };
   const stepPullback = (DNext: number): CameraState64 => {
     const rawPos: Vec3Tuple = [
-      C[0] - forward.x * (DNext - D),
-      C[1] - forward.y * (DNext - D),
-      C[2] - forward.z * (DNext - D),
+      C[0] - fx * (DNext - D),
+      C[1] - fy * (DNext - D),
+      C[2] - fz * (DNext - D),
     ];
     const nextPos = computeRecenteredPullback(
       type,
@@ -952,9 +966,9 @@ export function computeSurfaceTarget(
   }
 
   const lookOffsetMag = Math.hypot(
-    C[0] + forward.x * D - macroOrigin[0],
-    C[1] + forward.y * D - macroOrigin[1],
-    C[2] + forward.z * D - macroOrigin[2],
+    C[0] + fx * D - macroOrigin[0],
+    C[1] + fy * D - macroOrigin[1],
+    C[2] + fz * D - macroOrigin[2],
   );
   if (finite && D <= homeD * 1.15 && lookOffsetMag > 0.15 * D) {
     const centered = tryCentered(Math.min(maxOutD, Math.max(homeD, D)));
@@ -1248,6 +1262,7 @@ export function computeStrafeStep(
         baseIterations,
         rawSlicer,
         focalLength,
+        { isInsideOnly: true },
       ).isInside;
   return {
     cam: { position: nextPos, rotation: unitRot, focusDist: D },
@@ -1341,6 +1356,7 @@ export function computeExitInteriorTarget(
       baseIterations,
       slicer,
       focalLength,
+      { isInsideOnly: true },
     );
     if (!sess.isInside && clear >= 0.02 * candD) {
       return { cam: { position: candPos, rotation: unitRot, focusDist: candD } };
@@ -1503,14 +1519,14 @@ export function computeOverviewTarget(
 ): CameraState64 | null {
   const D = clampFocusDist(cam.focusDist);
   const unitRot = normalizeQuaternion(cam.rotation);
-  const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(unitRot);
+  const [fx, fy, fz] = getCameraForward(unitRot);
   const homeD = getHomeFocusDist(type);
   const finite = isFiniteFractal(type);
   const macroOrigin = getMacroOrigin(slicer);
 
-  const lx = cam.position[0] + forward.x * D;
-  const ly = cam.position[1] + forward.y * D;
-  const lz = cam.position[2] + forward.z * D;
+  const lx = cam.position[0] + fx * D;
+  const ly = cam.position[1] + fy * D;
+  const lz = cam.position[2] + fz * D;
   const lookDist = Math.hypot(
     lx - macroOrigin[0],
     ly - macroOrigin[1],
@@ -1524,9 +1540,9 @@ export function computeOverviewTarget(
   if (finite) {
     return {
       position: [
-        macroOrigin[0] - forward.x * homeD,
-        macroOrigin[1] - forward.y * homeD,
-        macroOrigin[2] - forward.z * homeD,
+        macroOrigin[0] - fx * homeD,
+        macroOrigin[1] - fy * homeD,
+        macroOrigin[2] - fz * homeD,
       ],
       rotation: unitRot,
       focusDist: homeD,
@@ -1535,9 +1551,9 @@ export function computeOverviewTarget(
 
   return {
     position: [
-      lx - forward.x * homeD,
-      ly - forward.y * homeD,
-      lz - forward.z * homeD,
+      lx - fx * homeD,
+      ly - fy * homeD,
+      lz - fz * homeD,
     ],
     rotation: unitRot,
     focusDist: homeD,

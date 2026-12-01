@@ -13,8 +13,7 @@ export function buildSlicerOriginBlock(regime: ShaderRegime): string {
   const sMaskExpr = `let sMask = select(select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), uniformSlicerAxis == 1), vec3<f32>(1.0, 0.0, 0.0), uniformSlicerAxis == 0);
       let dirAxis = select(select(rayDirection.z, rayDirection.y, uniformSlicerAxis == 1), rayDirection.x, uniformSlicerAxis == 0);
       let origHiAxis = select(select(uniformOriginHi.z, uniformOriginHi.y, uniformSlicerAxis == 1), uniformOriginHi.x, uniformSlicerAxis == 0);
-      let origLoAxis = select(select(uniformOriginLo.z, uniformOriginLo.y, uniformSlicerAxis == 1), uniformOriginLo.x, uniformSlicerAxis == 0);
-      let zeroMask = bitcast<u32>(abs(uniformZeroGuard));`;
+      let origLoAxis = select(select(uniformOriginLo.z, uniformOriginLo.y, uniformSlicerAxis == 1), uniformOriginLo.x, uniformSlicerAxis == 0);`;
   if (regime === 'f32') {
     return `${sMaskExpr}
       let origAxisFrac = dfBarrier(origHiAxis - uniformSlicerOffset, zeroMask) + origLoAxis;`;
@@ -94,19 +93,25 @@ export const WGSL_SLICER_HIT_PLANE_CHECK = `if (uniformSlicerEnabled > 0.5) {
           }`;
 
 /**
- * Generates the per-sample DE evaluation block with View Peel empty-halfspace skip
- * and post-DE CSG intersection.
+ * Generates the per-sample DE evaluation block with View Peel and World X/Y/Z
+ * empty-halfspace skip and post-DE CSG intersection.
  */
-export function buildSlicerEvalBlock(fractalDataFnName: string): string {
+export function buildSlicerEvalBlock(fractalDataRayFnName: string): string {
   return `var data = vec2<f32>(10.0, 0.0);
-      var peelWorld: f32 = 0.0;
-      if (isViewPeel) {
-        peelWorld = (dot(evalDelta, camForward) * zoomScale - peelDepthWorld) * slicerSign;
+      var planeWorld: f32 = 0.0;
+      if (uniformSlicerEnabled > 0.5 && phase != 6) {
+        planeWorld = select(
+          (sliceOrigAxisFrac + sliceDirAxis * (totalDist * uniformWorldScale)) * zoomScale,
+          (dot(evalDelta, camForward) * zoomScale - peelDepthWorld) * slicerSign,
+          isViewPeel
+        );
       }
-      if (isViewPeel && phase == 0 && -peelWorld > threshold * 2.0) {
-        data = vec2<f32>(-peelWorld, 0.0);
+      if (isViewPeel && phase == 0 && -planeWorld > threshold * 2.0) {
+        data = vec2<f32>(-planeWorld, 0.0);
+      } else if (uniformSlicerEnabled > 0.5 && !isViewPeel && phase == 0 && -planeWorld > threshold * 4.0) {
+        data = vec2<f32>(max(threshold * 1.5, -planeWorld - threshold * 1.5), 0.0);
       } else {
-        data = ${fractalDataFnName}(
+        data = ${fractalDataRayFnName}(
           uniformOriginHi,
           uniformOriginLo,
           uniformOriginSub,
@@ -120,24 +125,30 @@ export function buildSlicerEvalBlock(fractalDataFnName: string): string {
           uniformSlicerOffset,
           uniformSlicerAxis,
           uniformLog2Zoom,
-          uniformZeroGuard,
-          uniformPrecisionMode
+          zeroMask,
+          uniformPrecisionMode,
+          zoomScale,
+          rayKVal,
+          preA,
+          preB,
+          preC,
+          preD
         );
         if (isViewPeel && phase != 6) {
-          data.x = max(data.x, -peelWorld);
+          data.x = max(data.x, -planeWorld);
         }
       }`;
 }
 
-/** World-axis CSG post-DE clipping snippet for `getFractalDataF32`. */
+/** World-axis CSG post-DE clipping snippet for `getFractalDataF32*`. */
 export const WGSL_SLICER_CSG_F32 = `if (abs(slicerEnabled) > 0.5) {
       let sSign = select(-1.0, 1.0, slicerEnabled > 0.0);
       let axisCoord = select(select(pt.z, pt.y, slicerAxis == 1), pt.x, slicerAxis == 0);
-      let planeWorld = (axisCoord - slicerOffset) * exp2(log2Zoom) * sSign;
+      let planeWorld = (axisCoord - slicerOffset) * zoomScale * sSign;
       data.x = max(data.x, -planeWorld);
     }`;
 
-/** World-axis CSG post-DE clipping snippet for `getFractalDataDf64`. */
+/** World-axis CSG post-DE clipping snippet for `getFractalDataDf64*`. */
 export const WGSL_SLICER_CSG_DF64 = `if (abs(slicerEnabled) > 0.5) {
       let sSign = select(-1.0, 1.0, slicerEnabled > 0.0);
       let axisCoord = vec2<f32>(
@@ -145,6 +156,21 @@ export const WGSL_SLICER_CSG_DF64 = `if (abs(slicerEnabled) > 0.5) {
         select(select(ptDf.lo.z, ptDf.lo.y, slicerAxis == 1), ptDf.lo.x, slicerAxis == 0)
       );
       let planeFrac = dfSubF32(axisCoord, slicerOffset, zeroMask);
-      let planeWorld = (planeFrac.x + planeFrac.y) * exp2(log2Zoom) * sSign;
+      let planeWorld = (planeFrac.x + planeFrac.y) * zoomScale * sSign;
+      data.x = max(data.x, -planeWorld);
+    }`;
+
+/** 1-axis world CSG post-DE clipping snippet for triple-float (`tf`) fractals without full 3-axis `makePointDf`. */
+export const WGSL_SLICER_CSG_TF_1AXIS = `if (abs(slicerEnabled) > 0.5) {
+      let sSign = select(-1.0, 1.0, slicerEnabled > 0.0);
+      let oHiA = select(select(originHi.z, originHi.y, slicerAxis == 1), originHi.x, slicerAxis == 0);
+      let oLoA = select(select(originLo.z, originLo.y, slicerAxis == 1), originLo.x, slicerAxis == 0);
+      let oSubA = select(select(originSub.z, originSub.y, slicerAxis == 1), originSub.x, slicerAxis == 0);
+      let dFracA = select(select(deltaFrac.z, deltaFrac.y, slicerAxis == 1), deltaFrac.x, slicerAxis == 0);
+      let subDeltaA = dfTwoSum(oSubA, dFracA, zeroMask);
+      let loPartA = dfAddF32(subDeltaA, oLoA, zeroMask);
+      let axisCoord = dfAddF32(loPartA, oHiA, zeroMask);
+      let planeFrac = dfSubF32(axisCoord, slicerOffset, zeroMask);
+      let planeWorld = (planeFrac.x + planeFrac.y) * zoomScale * sSign;
       data.x = max(data.x, -planeWorld);
     }`;

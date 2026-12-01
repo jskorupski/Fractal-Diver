@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { useRef, useEffect, useState, TouchEvent as ReactTouchEvent } from 'react';
+import { memo, useRef, useEffect, useState, TouchEvent as ReactTouchEvent } from 'react';
 import type { Df64KernelMode, GpuTierConfig } from '../utils/gpuTier';
 import type { FrameTimeSliceMeta } from '../hooks/usePerformanceAdaptation';
 import {
@@ -34,7 +34,7 @@ interface FractalCanvasProps
  * the WebGPU renderer lifecycle, camera smoothing, ping-pong accumulation, and
  * ordered resource disposal to `FractalRenderSession`.
  */
-export default function FractalCanvas(props: FractalCanvasProps) {
+const FractalCanvas = memo(function FractalCanvas(props: FractalCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -204,7 +204,7 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       }
     }, 2500);
     return () => clearTimeout(timer);
-  }, [session, isReady, props.isSettledQualityLocked, props.isVisible]);
+  }, [session, isReady, props.isSettledQualityLocked, props.isVisible, props.fractalType]);
 
   return (
     <div ref={containerRef} className="w-full h-full bg-black relative">
@@ -233,4 +233,6 @@ export default function FractalCanvas(props: FractalCanvasProps) {
       )}
     </div>
   );
-}
+});
+
+export default FractalCanvas;

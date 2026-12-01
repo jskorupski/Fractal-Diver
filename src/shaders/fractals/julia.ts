@@ -16,25 +16,29 @@ export const JULIA_SHADER: FractalShaderModule = {
   slug: def.slug,
   def,
   usesTripleFloatOrigin: def.capabilities.usesTripleFloatOrigin,
+  boundRadiusWgsl: `2.3`,
   itersPerOctaveWgsl: `return 10.0;`,
   df64IterCapWgsl: `maxIterCap = mix(clamp(192.0 + uniformLog2Zoom * 10.0, 280.0, 560.0), 560.0, effectiveSettle);`,
   minLipWgsl: `0.38`,
   f32DispatchCallWgsl: `getJuliaF32(pt, vec3<f32>(params.z, params.w, params.y), iterFloat, log2Zoom, coneWorld, kEscape)`,
   df64DispatchCallWgsl: `getJuliaDf64(ptDf, vec3<f32>(params.z, params.w, params.y), iterFloat, log2Zoom, coneWorld, kEscapeDf, zeroMask)`,
+  f32RayDispatchCallWgsl: `getJuliaF32Ray(pt, vec3<f32>(params.z, params.w, params.y), iterFloat, log2Zoom, zoomScale, coneWorld, rayKVal)`,
+  df64RayDispatchCallWgsl: `getJuliaDf64Ray(ptDf, vec3<f32>(params.z, params.w, params.y), iterFloat, log2Zoom, zoomScale, coneWorld, rayKVal, zeroMask)`,
   f32KernelWgsl: `
-  fn getJuliaF32(point: vec3<f32>, constant: vec3<f32>, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32) -> vec2<f32> {
+  fn getJuliaF32Ray(point: vec3<f32>, constant: vec3<f32>, iterFloat: f32, log2Zoom: f32, zoomScale: f32, coneWorld: f32, log2KEscape: f32) -> vec2<f32> {
     var z = point;
     var zx2 = z.x * z.x;
     var zy2 = z.y * z.y;
     var zz2 = z.z * z.z;
     var r2 = zx2 + zy2 + zz2;
-    var derivative: f32 = 1.0;
+    var derivSq: f32 = 1.0;
     var derivLog2: f32 = 0.0;
     var orbitTrap = r2;
 
     let n = i32(floor(iterFloat));
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
     let pLen = length(point);
+    let log2ConeWorld = select(0.0, log2(max(1e-30, coneWorld)), coneWorld > 0.0);
 
     var hasBlend = false;
     var dPrev = 0.0;
@@ -44,23 +48,23 @@ export const JULIA_SHADER: FractalShaderModule = {
     for (var i: i32 = 0; i < 392; i = i + 1) {
       if (r2 > 16.0) { break; }
       if (coneWorld > 0.0 && i >= 2 && r2 > 4.0) {
-        let log2DerivWorld = log2(max(1e-30, derivative)) + derivLog2 - log2Zoom;
-        if (log2DerivWorld + log2(coneWorld) > log2(max(1e-6, kEscape))) { break; }
+        let log2DerivWorld = 0.5 * log2(max(1e-36, derivSq)) + derivLog2 - log2Zoom;
+        if (log2DerivWorld + log2ConeWorld > log2KEscape) { break; }
       }
       if (i == n) {
         if (sf < 1e-5) { break; }
-        dPrev = hubbardDouadyDist(sqrt(r2), 0.0, derivative, derivLog2, pLen, log2Zoom, 0.5, 0.2, 2.0, 1.8, 0u);
+        dPrev = hubbardDouadyDistWithScale(sqrt(r2), 0.0, sqrt(derivSq), derivLog2, pLen, log2Zoom, zoomScale, 0.5, 0.2, 2.0, 1.8, 0u);
         trapPrev = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
         hasBlend = true;
         blendW = sf;
       }
 
-      if (derivative > 1e18) {
-        derivative = derivative * POW2_NEG60;
-        derivLog2 = derivLog2 + 60.0;
+      if (derivSq > 1e18) {
+        derivSq = derivSq * POW2_NEG60;
+        derivLog2 = derivLog2 + 30.0;
       }
 
-      derivative = max(1e-20, 2.0 * sqrt(r2) * derivative);
+      derivSq = select(max(1e-36, 4.0 * r2 * derivSq), 1e-36, r2 < 1e-36);
       let twoZx = 2.0 * z.x;
       z = vec3<f32>(
         zx2 - zy2 - zz2,
@@ -76,16 +80,28 @@ export const JULIA_SHADER: FractalShaderModule = {
       if (i == n) { break; }
     }
 
-    let dCurr = hubbardDouadyDist(sqrt(r2), 0.0, derivative, derivLog2, pLen, log2Zoom, 0.5, 0.2, 2.0, 1.8, 0u);
+    let dCurr = hubbardDouadyDistWithScale(sqrt(r2), 0.0, sqrt(derivSq), derivLog2, pLen, log2Zoom, zoomScale, 0.5, 0.2, 2.0, 1.8, 0u);
     let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
     if (hasBlend) {
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
     }
     return vec2<f32>(dCurr, trapCurr);
   }
+
+  fn getJuliaF32(point: vec3<f32>, constant: vec3<f32>, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32) -> vec2<f32> {
+    return getJuliaF32Ray(
+      point,
+      constant,
+      iterFloat,
+      log2Zoom,
+      exp2(log2Zoom),
+      coneWorld,
+      log2(max(1e-6, kEscape))
+    );
+  }
 `,
   df64KernelWgsl: `
-  fn getJuliaDf64(pt: df3, constant: vec3<f32>, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32, g: u32) -> vec2<f32> {
+  fn getJuliaDf64Ray(pt: df3, constant: vec3<f32>, iterFloat: f32, log2Zoom: f32, zoomScale: f32, coneWorld: f32, log2KEscape: f32, g: u32) -> vec2<f32> {
     var zx = vec2<f32>(pt.hi.x, pt.lo.x);
     var zy = vec2<f32>(pt.hi.y, pt.lo.y);
     var zz = vec2<f32>(pt.hi.z, pt.lo.z);
@@ -100,6 +116,7 @@ export const JULIA_SHADER: FractalShaderModule = {
     let n = i32(floor(iterFloat));
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
     let pLen = length(pt.hi);
+    let log2ConeWorld = select(0.0, log2(max(1e-30, coneWorld)), coneWorld > 0.0);
 
     var hasBlend = false;
     var dPrev = 0.0;
@@ -110,12 +127,12 @@ export const JULIA_SHADER: FractalShaderModule = {
       if (r2Approx > 16.0) { break; }
       if (coneWorld > 0.0 && i >= 2 && r2Approx > 4.0) {
         let log2DerivWorld = log2(max(1e-30, derivative)) + derivLog2 - log2Zoom;
-        if (log2DerivWorld + log2(coneWorld) > log2(max(1e-6, kEscape))) { break; }
+        if (log2DerivWorld + log2ConeWorld > log2KEscape) { break; }
       }
       if (i == n) {
         if (sf < 1e-5) { break; }
         let prevRDf = dfSqrt(dfAdd(dfAdd(zx2, zy2, g), zz2, g), g);
-        dPrev = hubbardDouadyDist(prevRDf.x, prevRDf.y, derivative, derivLog2, pLen, log2Zoom, 0.5, 0.2, 2.0, 1.8, g);
+        dPrev = hubbardDouadyDistWithScale(prevRDf.x, prevRDf.y, derivative, derivLog2, pLen, log2Zoom, zoomScale, 0.5, 0.2, 2.0, 1.8, g);
         trapPrev = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
         hasBlend = true;
         blendW = sf;
@@ -143,12 +160,25 @@ export const JULIA_SHADER: FractalShaderModule = {
     }
 
     let rDf = dfSqrt(dfAdd(dfAdd(zx2, zy2, g), zz2, g), g);
-    let dCurr = hubbardDouadyDist(rDf.x, rDf.y, derivative, derivLog2, pLen, log2Zoom, 0.5, 0.2, 2.0, 1.8, g);
+    let dCurr = hubbardDouadyDistWithScale(rDf.x, rDf.y, derivative, derivLog2, pLen, log2Zoom, zoomScale, 0.5, 0.2, 2.0, 1.8, g);
     let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
     if (hasBlend) {
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
     }
     return vec2<f32>(dCurr, trapCurr);
+  }
+
+  fn getJuliaDf64(pt: df3, constant: vec3<f32>, iterFloat: f32, log2Zoom: f32, coneWorld: f32, kEscape: f32, g: u32) -> vec2<f32> {
+    return getJuliaDf64Ray(
+      pt,
+      constant,
+      iterFloat,
+      log2Zoom,
+      exp2(log2Zoom),
+      coneWorld,
+      log2(max(1e-6, kEscape)),
+      g
+    );
   }
 `,
 };

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { AnchorReticleHandle } from '../components/AnchorReticle';
 import {
@@ -449,9 +449,9 @@ export function useCameraNavigation({
   const canSurface = focusDist < getMaxFocusDist(fractalType) * (1 - 1e-6);
   const isAtPrecisionLimit = focusDist <= getPrecisionMinFocusDist(fractalType, position) * 1.05;
   const apolHomeD = getHomeFocusDist(fractalType);
-  const canOverview = isUiFaded
-    ? canOverviewRef.current
-    : finiteWorld
+  const canOverview = useMemo(() => {
+    if (isUiFaded) return canOverviewRef.current;
+    const next = finiteWorld
       ? Boolean(computeOverviewTarget(fractalType, { position, focusDist, rotation }, slicer))
       : Math.abs(focusDist - apolHomeD) > 0.02 * apolHomeD ||
         (slicer.enabled &&
@@ -461,30 +461,52 @@ export function useCameraNavigation({
             const ax = slicer.axis === 0 || slicer.axis === 1 ? slicer.axis : 2;
             return (ax === 0 ? fwd.x : ax === 1 ? fwd.y : fwd.z) <= 0.25;
           })());
-  if (!isUiFaded) {
-    canOverviewRef.current = canOverview;
-  }
+    canOverviewRef.current = next;
+    return next;
+  }, [isUiFaded, finiteWorld, fractalType, position, focusDist, rotation, slicer, apolHomeD]);
 
-  return {
-    navMode,
-    setNavMode,
-    navModeRef,
-    flyHoldDir,
-    isFlyHolding,
-    bindLastActualMoveTimeRef,
-    handleReticleCue,
-    handleZoomInOneLevel,
-    handleSurfaceOneLevel,
-    handleSurfaceOneLevelClick,
-    handleSurfaceToOverview,
-    handleMoveStep,
-    stopFlyHold,
-    toggleNavMode,
-    handleFlyPointerDown,
-    handleFlyClick,
-    handleRollStep,
-    canSurface,
-    canOverview,
-    isAtPrecisionLimit,
-  };
+  return useMemo(
+    () => ({
+      navMode,
+      setNavMode,
+      navModeRef,
+      flyHoldDir,
+      isFlyHolding,
+      bindLastActualMoveTimeRef,
+      handleReticleCue,
+      handleZoomInOneLevel,
+      handleSurfaceOneLevel,
+      handleSurfaceOneLevelClick,
+      handleSurfaceToOverview,
+      handleMoveStep,
+      stopFlyHold,
+      toggleNavMode,
+      handleFlyPointerDown,
+      handleFlyClick,
+      handleRollStep,
+      canSurface,
+      canOverview,
+      isAtPrecisionLimit,
+    }),
+    [
+      navMode,
+      flyHoldDir,
+      isFlyHolding,
+      bindLastActualMoveTimeRef,
+      handleReticleCue,
+      handleZoomInOneLevel,
+      handleSurfaceOneLevel,
+      handleSurfaceOneLevelClick,
+      handleSurfaceToOverview,
+      handleMoveStep,
+      stopFlyHold,
+      toggleNavMode,
+      handleFlyPointerDown,
+      handleFlyClick,
+      handleRollStep,
+      canSurface,
+      canOverview,
+      isAtPrecisionLimit,
+    ],
+  );
 }

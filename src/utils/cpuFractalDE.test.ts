@@ -6,6 +6,8 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { FRACTAL_CONFIGS, FRACTAL_PARAM_SPECS } from '../constants/fractals';
+import { prepareFractalDE64 } from '../fractals/cpu';
+import { splitVec3To3LimbsInto, type ThreeLimbVec3 } from '../math/precision';
 import {
   MIN_FOCUS_DIST,
   MAX_FOCUS_DIST,
@@ -2307,6 +2309,68 @@ describe('cpuFractalDE', () => {
         focalLength: flyFocal,
       })!;
       expect(reverseAway.cam.focusDist).toBeGreaterThanOrEqual(tightD);
+    });
+
+    it('matches prepared evaluator (prepareFractalDE64), zero-alloc splitVec3To3LimbsInto, and isInsideOnly resolveOrbitSession parity', () => {
+      // 1. splitVec3To3LimbsInto matches splitVec3To3Limbs without reallocating caller buffer
+      const buf: ThreeLimbVec3 = { hi: [0, 0, 0], lo: [0, 0, 0], sub: [0, 0, 0] };
+      const sampleVec = new THREE.Vector3(-0.4123456789012345, 0.9876543210987654, 14.123456789012345);
+      const ret = splitVec3To3LimbsInto(sampleVec, buf);
+      expect(ret).toBe(buf);
+      expect(buf).toEqual(splitVec3To3Limbs(sampleVec));
+
+      // 2. prepareFractalDE64 matches evalFractalDE64 bit-for-bit across all 6 fractals & fractional iterations
+      for (let type = 0; type <= 5; type++) {
+        const cfg = FRACTAL_CONFIGS[type.toString()];
+        const pts: [number, number, number][] = [
+          [0.31, -0.27, -0.45],
+          [3.1, -1.8, 2.2],
+        ];
+        const prep = prepareFractalDE64(type, cfg.parameters, cfg.slicer);
+        for (const p of pts) {
+          for (const it of [cfg.defaultInteractiveIterations, cfg.defaultInteractiveIterations + 0.43]) {
+            expect(prep.eval(p[0], p[1], p[2], it)).toBeCloseTo(
+              evalFractalDE64(type, p, cfg.parameters, it, cfg.slicer),
+              14,
+            );
+          }
+        }
+      }
+
+      // 3. resolveOrbitSession(..., { isInsideOnly: true }) matches .isInside & .eyeClearance of full probe
+      const bulbCfg = FRACTAL_CONFIGS['0'];
+      const mengerCfg = FRACTAL_CONFIGS['1'];
+      const testCases: Array<{ type: number; cam: CameraState64; params: any; iters: number; slicer: any }> = [
+        {
+          type: 0,
+          cam: { position: [0, 0, -4.16], rotation: new THREE.Quaternion(), focusDist: 4.16 },
+          params: bulbCfg.parameters,
+          iters: bulbCfg.defaultInteractiveIterations,
+          slicer: bulbCfg.slicer,
+        },
+        {
+          type: 0,
+          cam: { position: [0, 0, -0.5], rotation: new THREE.Quaternion(), focusDist: 1.0 },
+          params: bulbCfg.parameters,
+          iters: bulbCfg.defaultInteractiveIterations,
+          slicer: bulbCfg.slicer,
+        },
+        {
+          type: 1,
+          cam: { position: [0, 0, 0], rotation: new THREE.Quaternion(), focusDist: 2.0 },
+          params: mengerCfg.parameters,
+          iters: mengerCfg.defaultInteractiveIterations,
+          slicer: mengerCfg.slicer,
+        },
+      ];
+      for (const tc of testCases) {
+        const full = resolveOrbitSession(tc.type, tc.cam, tc.params, tc.iters, tc.slicer);
+        const fast = resolveOrbitSession(tc.type, tc.cam, tc.params, tc.iters, tc.slicer, undefined, {
+          isInsideOnly: true,
+        });
+        expect(fast.isInside).toBe(full.isInside);
+        expect(fast.eyeClearance).toBe(full.eyeClearance);
+      }
     });
   });
 });

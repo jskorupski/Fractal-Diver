@@ -136,6 +136,7 @@ export interface OrbitSessionResult {
 export interface DiveTargetResult {
   cam: CameraState64;
   kind: 'dive' | 'phase';
+  isInside?: boolean;
 }
 
 export interface StepInsideOptions {
@@ -194,15 +195,65 @@ export function normalizeQuaternion(q: THREE.Quaternion): THREE.Quaternion {
 }
 
 /**
+ * Extracts normalized camera forward (+Z) vector components with zero Three.js object allocations.
+ */
+export function getCameraForward(rotation: THREE.Quaternion): Vec3Tuple {
+  const len = Math.hypot(rotation.x, rotation.y, rotation.z, rotation.w);
+  if (!Number.isFinite(len) || len === 0) {
+    return [0, 0, 1];
+  }
+  const qx = rotation.x / len;
+  const qy = rotation.y / len;
+  const qz = rotation.z / len;
+  const qw = rotation.w / len;
+  return [
+    2.0 * (qx * qz + qy * qw),
+    2.0 * (qy * qz - qx * qw),
+    1.0 - 2.0 * (qx * qx + qy * qy),
+  ];
+}
+
+/**
+ * Extracts normalized camera up-Y (`up.y`) scalar without allocating vectors or quaternions.
+ */
+export function getCameraUpY(rotation: THREE.Quaternion): number {
+  const len2 =
+    rotation.x * rotation.x +
+    rotation.y * rotation.y +
+    rotation.z * rotation.z +
+    rotation.w * rotation.w;
+  if (!Number.isFinite(len2) || len2 === 0) {
+    return 1.0;
+  }
+  return 1.0 - (2.0 * (rotation.x * rotation.x + rotation.z * rotation.z)) / len2;
+}
+
+/**
  * Extracts orthonormal camera right (+X), up (+Y), and forward (+Z) basis vectors
  * in fractal space from a normalized camera orientation quaternion.
  */
 export function getCameraBasis(rotation: THREE.Quaternion): CameraBasis {
   const unitRot = normalizeQuaternion(rotation);
+  const qx = unitRot.x;
+  const qy = unitRot.y;
+  const qz = unitRot.z;
+  const qw = unitRot.w;
   return {
-    right: new THREE.Vector3(1, 0, 0).applyQuaternion(unitRot),
-    up: new THREE.Vector3(0, 1, 0).applyQuaternion(unitRot),
-    forward: new THREE.Vector3(0, 0, 1).applyQuaternion(unitRot),
+    right: new THREE.Vector3(
+      1.0 - 2.0 * (qy * qy + qz * qz),
+      2.0 * (qx * qy + qz * qw),
+      2.0 * (qx * qz - qy * qw),
+    ),
+    up: new THREE.Vector3(
+      2.0 * (qx * qy - qz * qw),
+      1.0 - 2.0 * (qx * qx + qz * qz),
+      2.0 * (qy * qz + qx * qw),
+    ),
+    forward: new THREE.Vector3(
+      2.0 * (qx * qz + qy * qw),
+      2.0 * (qy * qz - qx * qw),
+      1.0 - 2.0 * (qx * qx + qy * qy),
+    ),
   };
 }
 
@@ -214,12 +265,18 @@ export function cameraToLegacy(cam: CameraState64): LegacyCameraView {
   const unitRot = normalizeQuaternion(cam.rotation);
   const focusDist = clampFocusDist(cam.focusDist);
   const zoom = 5.0 / focusDist;
-  const { forward } = getCameraBasis(unitRot);
+  const qx = unitRot.x;
+  const qy = unitRot.y;
+  const qz = unitRot.z;
+  const qw = unitRot.w;
+  const fx = 2.0 * (qx * qz + qy * qw);
+  const fy = 2.0 * (qy * qz - qx * qw);
+  const fz = 1.0 - 2.0 * (qx * qx + qy * qy);
   const pos = toFiniteVec3Tuple(cam.position);
   const offset = new THREE.Vector3(
-    pos[0] + forward.x * focusDist,
-    pos[1] + forward.y * focusDist,
-    pos[2] + forward.z * focusDist,
+    pos[0] + fx * focusDist,
+    pos[1] + fy * focusDist,
+    pos[2] + fz * focusDist,
   );
   return {
     zoom,
@@ -240,13 +297,19 @@ export function legacyToCamera(view: {
   const unitRot = normalizeQuaternion(view.rotation);
   const safeZoom = clampZoom(view.zoom);
   const focusDist = clampFocusDist(5.0 / safeZoom);
-  const { forward } = getCameraBasis(unitRot);
+  const qx = unitRot.x;
+  const qy = unitRot.y;
+  const qz = unitRot.z;
+  const qw = unitRot.w;
+  const fx = 2.0 * (qx * qz + qy * qw);
+  const fy = 2.0 * (qy * qz - qx * qw);
+  const fz = 1.0 - 2.0 * (qx * qx + qy * qy);
   const [ox, oy, oz] = toFiniteVec3Tuple(view.offset);
   return {
     position: [
-      ox - forward.x * focusDist,
-      oy - forward.y * focusDist,
-      oz - forward.z * focusDist,
+      ox - fx * focusDist,
+      oy - fy * focusDist,
+      oz - fz * focusDist,
     ],
     rotation: unitRot,
     focusDist,
@@ -346,13 +409,13 @@ export function applyCameraUpdate(
     // coordinates & MIN_FOCUS_DIST: (pos + oldFwd * oldD) - newFwd * nextD === pos + (oldFwd * oldD - newFwd * nextD).
     const nextFocusDist =
       updates.zoom !== undefined ? clampFocusDist(5.0 / clampZoom(updates.zoom)) : baseCam.focusDist;
-    const oldFwd = getCameraBasis(baseCam.rotation).forward;
-    const newFwd = getCameraBasis(nextRot).forward;
+    const oldFwd = getCameraForward(baseCam.rotation);
+    const newFwd = getCameraForward(nextRot);
     const nextCam: CameraState64 = {
       position: [
-        baseCam.position[0] + (oldFwd.x * baseCam.focusDist - newFwd.x * nextFocusDist),
-        baseCam.position[1] + (oldFwd.y * baseCam.focusDist - newFwd.y * nextFocusDist),
-        baseCam.position[2] + (oldFwd.z * baseCam.focusDist - newFwd.z * nextFocusDist),
+        baseCam.position[0] + (oldFwd[0] * baseCam.focusDist - newFwd[0] * nextFocusDist),
+        baseCam.position[1] + (oldFwd[1] * baseCam.focusDist - newFwd[1] * nextFocusDist),
+        baseCam.position[2] + (oldFwd[2] * baseCam.focusDist - newFwd[2] * nextFocusDist),
       ],
       rotation: nextRot,
       focusDist: nextFocusDist,
@@ -387,6 +450,47 @@ export function applyCameraUpdate(
   };
 }
 
+interface SyncedCameraSnapshot {
+  px: number;
+  py: number;
+  pz: number;
+  focusDist: number;
+  zoom: number;
+  ox: number;
+  oy: number;
+  oz: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+}
+
+const SYNCED_CAMERA_CACHE = new WeakMap<object, SyncedCameraSnapshot>();
+
+function recordSyncedSnapshot(
+  view: object,
+  pos: readonly [number, number, number],
+  focusDist: number,
+  zoom: number,
+  offset: THREE.Vector3,
+  rot: THREE.Quaternion,
+): void {
+  SYNCED_CAMERA_CACHE.set(view, {
+    px: pos[0],
+    py: pos[1],
+    pz: pos[2],
+    focusDist,
+    zoom,
+    ox: offset.x,
+    oy: offset.y,
+    oz: offset.z,
+    qx: rot.x,
+    qy: rot.y,
+    qz: rot.z,
+    qw: rot.w,
+  });
+}
+
 /**
  * Extracts canonical `CameraState64` from any view object, seamlessly reconciling
  * external legacy (`zoom`/`offset`) mutations against canonical (`position`/`focusDist`).
@@ -403,44 +507,90 @@ export function readCameraState(current: any): CameraState64 {
     Number.isFinite(current.focusDist) &&
     current.rotation
   ) {
+    const cached = SYNCED_CAMERA_CACHE.get(current);
+    const px = current.position[0] as number;
+    const py = current.position[1] as number;
+    const pz = current.position[2] as number;
     const r = current.rotation as THREE.Quaternion;
+    if (
+      cached &&
+      px === cached.px &&
+      py === cached.py &&
+      pz === cached.pz &&
+      current.focusDist === cached.focusDist &&
+      current.zoom === cached.zoom &&
+      current.offset &&
+      current.offset.x === cached.ox &&
+      current.offset.y === cached.oy &&
+      current.offset.z === cached.oz &&
+      r.x === cached.qx &&
+      r.y === cached.qy &&
+      r.z === cached.qz &&
+      r.w === cached.qw
+    ) {
+      return {
+        position: [px, py, pz],
+        rotation: new THREE.Quaternion(cached.qx, cached.qy, cached.qz, cached.qw),
+        focusDist: cached.focusDist,
+      };
+    }
+
     const len = Math.hypot(r.x, r.y, r.z, r.w);
-    const normRot =
-      Number.isFinite(len) && len > 0
-        ? new THREE.Quaternion(r.x / len, r.y / len, r.z / len, r.w / len)
-        : new THREE.Quaternion(0, 0, 0, 1);
+    const hasUnitLen = Number.isFinite(len) && len > 0;
+    const qx = hasUnitLen ? r.x / len : 0;
+    const qy = hasUnitLen ? r.y / len : 0;
+    const qz = hasUnitLen ? r.z / len : 0;
+    const qw = hasUnitLen ? r.w / len : 1;
     const clampedFocusDist = Math.max(
       MIN_FOCUS_DIST,
       Math.min(MAX_FOCUS_DIST, current.focusDist),
     );
-    const canonical: CameraState64 = {
-      position: [current.position[0], current.position[1], current.position[2]],
-      rotation: normRot,
-      focusDist: clampedFocusDist,
-    };
 
     // Detect external legacy mutations (e.g., resetView/setView overwriting zoom/offset
     // without updating position/focusDist) and re-derive canonical state seamlessly.
     if (typeof current.zoom === 'number' && Number.isFinite(current.zoom) && current.offset) {
-      const expected = cameraToLegacy(canonical);
+      const expectedZoom = 5.0 / clampedFocusDist;
       const zoomRelErr =
-        Math.abs(current.zoom - expected.zoom) / Math.max(1e-30, expected.zoom);
+        Math.abs(current.zoom - expectedZoom) / Math.max(1e-30, expectedZoom);
+      const fx = 2.0 * (qx * qz + qy * qw);
+      const fy = 2.0 * (qy * qz - qx * qw);
+      const fz = 1.0 - 2.0 * (qx * qx + qy * qy);
+      const expOx = px + fx * clampedFocusDist;
+      const expOy = py + fy * clampedFocusDist;
+      const expOz = pz + fz * clampedFocusDist;
       const offsetScale = Math.max(
         1.0,
         clampedFocusDist,
-        expected.offset.length(),
+        Math.hypot(expOx, expOy, expOz),
       );
-      const offsetErr = expected.offset.distanceTo(current.offset) / offsetScale;
+      const offsetErr =
+        Math.hypot(
+          expOx - current.offset.x,
+          expOy - current.offset.y,
+          expOz - current.offset.z,
+        ) / offsetScale;
       if (zoomRelErr > 1e-12 || offsetErr > 1e-12) {
         return legacyToCamera({
           zoom: current.zoom,
           offset: current.offset,
-          rotation: normRot,
+          rotation: new THREE.Quaternion(qx, qy, qz, qw),
         });
       }
+      recordSyncedSnapshot(
+        current,
+        [px, py, pz],
+        clampedFocusDist,
+        current.zoom,
+        current.offset,
+        new THREE.Quaternion(qx, qy, qz, qw),
+      );
     }
 
-    return canonical;
+    return {
+      position: [px, py, pz],
+      rotation: new THREE.Quaternion(qx, qy, qz, qw),
+      focusDist: clampedFocusDist,
+    };
   }
   const safeZoom =
     typeof current?.zoom === 'number' && Number.isFinite(current.zoom) && current.zoom > 0
@@ -470,7 +620,7 @@ export function writeSyncedCamera<T extends Record<string, any>>(
   nextCam: CameraState64,
 ): T & SyncedCameraView {
   const legacy = cameraToLegacy(nextCam);
-  return {
+  const synced = {
     ...current,
     position: nextCam.position,
     focusDist: nextCam.focusDist,
@@ -478,4 +628,13 @@ export function writeSyncedCamera<T extends Record<string, any>>(
     zoom: legacy.zoom,
     offset: legacy.offset,
   };
+  recordSyncedSnapshot(
+    synced,
+    nextCam.position,
+    nextCam.focusDist,
+    legacy.zoom,
+    legacy.offset,
+    legacy.rotation,
+  );
+  return synced;
 }

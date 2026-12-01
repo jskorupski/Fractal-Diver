@@ -54,7 +54,9 @@ self.addEventListener('install', (event) => {
       await Promise.all(
         APP_SHELL_URLS.map(async (url) => {
           try {
-            const res = await fetch(url, { cache: 'no-cache' });
+            const res = await fetch(url, {
+              cache: url.startsWith('/assets/') ? 'default' : 'no-cache',
+            });
             if (!res?.ok) {
               if (isCriticalShellUrl(url)) {
                 throw new Error(`Critical precache failed (${res?.status ?? 'no-response'}): ${url}`);

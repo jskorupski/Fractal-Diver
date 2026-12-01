@@ -257,11 +257,17 @@ export function isDefaultRenderConfig(cfg: RenderConfig): boolean {
   return renderConfigEquals(cfg, DEFAULT_RENDER_CONFIG);
 }
 
+const diffRenderConfigCache = new WeakMap<RenderConfig, RenderConfigDiff>();
+
 /**
  * Returns only the non-default nested keys of `cfg` relative to `DEFAULT_RENDER_CONFIG`
  * for compact sparse V2 URL encoding.
  */
 export function diffRenderConfig(cfg: RenderConfig): RenderConfigDiff {
+  if (cfg && typeof cfg === 'object') {
+    const cached = diffRenderConfigCache.get(cfg);
+    if (cached) return cached;
+  }
   const norm = clampRenderConfig(cfg);
   const diff: RenderConfigDiff = {};
 
@@ -301,5 +307,8 @@ export function diffRenderConfig(cfg: RenderConfig): RenderConfigDiff {
   if (norm.flags.slicerInvert !== defF.slicerInvert) flagsDiff.slicerInvert = norm.flags.slicerInvert;
   if (Object.keys(flagsDiff).length > 0) diff.flags = flagsDiff;
 
+  if (cfg && typeof cfg === 'object') {
+    diffRenderConfigCache.set(cfg, diff);
+  }
   return diff;
 }

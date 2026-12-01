@@ -6,9 +6,11 @@
 import * as THREE from 'three';
 import { getFractalDefinition, isValidFractalId } from '../fractals/catalog';
 import {
+  type PreparedFractalDE64,
   computeEyeIterFloat,
   evalFractalDE64,
   getHomeFocusDist,
+  prepareFractalDE64,
 } from '../fractals/cpu';
 import { getUlpFloor, medianNumber, smoothstep01 } from '../math/precision';
 import { computeClearanceGradient } from './clearance';
@@ -100,6 +102,13 @@ export function rotateCameraHorizonStabilized(
   return unitRot.multiply(deltaRotX).premultiply(deltaRotY).normalize();
 }
 
+export interface SlideOrbitCache {
+  prepared?: PreparedFractalDE64;
+  rawPrev?: number;
+  grad?: Vec3Tuple;
+  gradH?: number;
+}
+
 /**
  * Slides an orbital camera displacement smoothly along cavity or hole walls with a $C^1$ soft
  * wall-glide cushion and hard near-clip safety bisection so continuous 360-degree interior
@@ -115,6 +124,7 @@ export function slideOrbitStepWithinClearance(
   baseIterations: number,
   slicer: SlicerProbeConfig = DEFAULT_SLICER,
   focalLength = INSPECT_FOCAL_LENGTH,
+  slideCache?: SlideOrbitCache,
 ): Vec3Tuple {
   const D = clampFocusDist(focusDist);
   const dCx = candidatePos[0] - prevPos[0];
@@ -132,13 +142,22 @@ export function slideOrbitStepWithinClearance(
     return candidatePos;
   }
 
-  const p1 = params?.param1 ?? def?.defaults.parameters.param1 ?? 1.0;
-  const eyeIter = computeEyeIterFloat(type, D, baseIterations, p1, focalLength);
-  const rawPrev = evalFractalDE64(type, prevPos, params, eyeIter, slicer);
+  const prepared = slideCache?.prepared ?? prepareFractalDE64(type, params, slicer);
+  if (slideCache) {
+    slideCache.prepared = prepared;
+  }
+  const eyeIter = computeEyeIterFloat(type, D, baseIterations, prepared.p1, focalLength);
+  const rawPrev =
+    slideCache?.rawPrev !== undefined
+      ? slideCache.rawPrev
+      : prepared.eval(prevPos[0], prevPos[1], prevPos[2], eyeIter);
+  if (slideCache && slideCache.rawPrev === undefined) {
+    slideCache.rawPrev = rawPrev;
+  }
   if (!Number.isFinite(rawPrev)) {
     return candidatePos;
   }
-  const slicerEnabled = Boolean(slicer?.enabled);
+  const slicerEnabled = prepared.slicerEnabled;
   const isHollowShell = def?.capabilities.shellType === 'hollow-signed';
   const isHollowNeg = !slicerEnabled && isHollowShell && rawPrev < 0;
   const cCur = slicerEnabled ? rawPrev : Math.abs(rawPrev);
@@ -161,6 +180,9 @@ export function slideOrbitStepWithinClearance(
     Math.max(rHard + minSoftStep, Math.min(0.90 * cRef, rHard + minSoftStep * 1.5)),
   );
 
+  const px0 = prevPos[0];
+  const py0 = prevPos[1];
+  const pz0 = prevPos[2];
   const subSamples = Math.max(
     1,
     Math.min(8, Math.ceil(stepLen / Math.max(0.5 * Math.max(0, cCur), 0.04 * D))),
@@ -168,12 +190,7 @@ export function slideOrbitStepWithinClearance(
   let fastSafe = true;
   for (let k = 1; k <= subSamples; k++) {
     const tk = k / subSamples;
-    const pk: Vec3Tuple = [
-      prevPos[0] + dCx * tk,
-      prevPos[1] + dCy * tk,
-      prevPos[2] + dCz * tk,
-    ];
-    const rawK = evalFractalDE64(type, pk, params, eyeIter, slicer);
+    const rawK = prepared.eval(px0 + dCx * tk, py0 + dCy * tk, pz0 + dCz * tk, eyeIter);
     const clearK = slicerEnabled ? rawK : Math.abs(rawK);
     if (!Number.isFinite(clearK) || clearK < rSoft || (!slicerEnabled && rawPrev * rawK < 0)) {
       fastSafe = false;
@@ -185,19 +202,32 @@ export function slideOrbitStepWithinClearance(
   }
 
   const h = Math.max(ulpFloor, 0.015 * D);
-  const [gx, gy, gz] = computeClearanceGradient(
-    type,
-    prevPos,
-    D,
-    params,
-    baseIterations,
-    slicer,
-    h,
-    0.40,
-    focalLength,
-  );
+  let grad: Vec3Tuple;
+  if (slideCache?.grad && slideCache.gradH === h) {
+    grad = slideCache.grad;
+  } else {
+    grad = computeClearanceGradient(
+      type,
+      prevPos,
+      D,
+      params,
+      baseIterations,
+      slicer,
+      h,
+      0.40,
+      focalLength,
+      prepared,
+    );
+    if (slideCache) {
+      slideCache.grad = grad;
+      slideCache.gradH = h;
+    }
+  }
+  const [gx, gy, gz] = grad;
   const gNorm = Math.hypot(gx, gy, gz);
-  let slideStep: Vec3Tuple = [dCx, dCy, dCz];
+  let sx = dCx;
+  let sy = dCy;
+  let sz = dCz;
   let stepModified = false;
   if (Number.isFinite(gNorm) && gNorm > 1e-20) {
     const nx = gx / gNorm;
@@ -208,16 +238,14 @@ export function slideOrbitStepWithinClearance(
       const w = smoothstep01((cCur - rHard) / Math.max(1e-30, rSoft - rHard));
       const removeFrac = 1.0 - w;
       const biasPush = cCur <= hardCap ? stepLen * 0.05 : 0.0;
-      slideStep = [
-        dCx - removeFrac * vn * nx + biasPush * nx,
-        dCy - removeFrac * vn * ny + biasPush * ny,
-        dCz - removeFrac * vn * nz + biasPush * nz,
-      ];
+      sx = dCx - removeFrac * vn * nx + biasPush * nx;
+      sy = dCy - removeFrac * vn * ny + biasPush * ny;
+      sz = dCz - removeFrac * vn * nz + biasPush * nz;
       stepModified = true;
     }
   }
 
-  const slideLen = Math.hypot(slideStep[0], slideStep[1], slideStep[2]);
+  const slideLen = Math.hypot(sx, sy, sz);
   if (!Number.isFinite(slideLen) || slideLen <= 1e-30) {
     return prevPos;
   }
@@ -230,12 +258,7 @@ export function slideOrbitStepWithinClearance(
     );
     for (let k = 1; k <= segSub; k++) {
       const tk = (t * k) / segSub;
-      const pk: Vec3Tuple = [
-        prevPos[0] + slideStep[0] * tk,
-        prevPos[1] + slideStep[1] * tk,
-        prevPos[2] + slideStep[2] * tk,
-      ];
-      const rawK = evalFractalDE64(type, pk, params, eyeIter, slicer);
+      const rawK = prepared.eval(px0 + sx * tk, py0 + sy * tk, pz0 + sz * tk, eyeIter);
       const clearK = slicerEnabled ? rawK : Math.abs(rawK);
       if (!Number.isFinite(clearK) || clearK < rHard || (!slicerEnabled && rawPrev * rawK < 0)) {
         return false;
@@ -246,7 +269,7 @@ export function slideOrbitStepWithinClearance(
 
   if (isStepSafe(1.0)) {
     return stepModified
-      ? [prevPos[0] + slideStep[0], prevPos[1] + slideStep[1], prevPos[2] + slideStep[2]]
+      ? [px0 + sx, py0 + sy, pz0 + sz]
       : candidatePos;
   }
 
@@ -263,11 +286,7 @@ export function slideOrbitStepWithinClearance(
   if (lo <= 0) {
     return prevPos;
   }
-  return [
-    prevPos[0] + slideStep[0] * lo,
-    prevPos[1] + slideStep[1] * lo,
-    prevPos[2] + slideStep[2] * lo,
-  ];
+  return [px0 + sx * lo, py0 + sy * lo, pz0 + sz * lo];
 }
 
 /**
@@ -282,7 +301,9 @@ export function resolveOrbitSession(
   baseIterations: number,
   rawSlicer: SlicerProbeConfig = DEFAULT_SLICER,
   focalLength = cam.focalLength ?? INSPECT_FOCAL_LENGTH,
+  options?: { isInsideOnly?: boolean },
 ): OrbitSessionResult {
+  const isInsideOnly = Boolean(options?.isInsideOnly);
   const slicer = resolveSlicerForCamera(rawSlicer, cam);
   const D = clampFocusDist(cam.focusDist);
   const C: Vec3Tuple = [cam.position[0], cam.position[1], cam.position[2]];
@@ -296,6 +317,18 @@ export function resolveOrbitSession(
   const c0 = slicer.enabled ? Math.max(0.0, rawDEAtEye) : Math.abs(rawDEAtEye);
   const isHollowShell = def?.capabilities.shellType === 'hollow-signed';
   const insideHollowShell = !slicer.enabled && isHollowShell && rawDEAtEye < -1e-5 * D;
+  if (isInsideOnly && insideHollowShell) {
+    return {
+      mode: 'look',
+      anchor: C,
+      isInside: true,
+      pivotDist: 0,
+      refDepth: D,
+      nearDepth: D,
+      eyeClearance: c0,
+      macroWeight: 0,
+    };
+  }
 
   const forwardTuple: Vec3Tuple = [forward.x, forward.y, forward.z];
   const centerHit = probeRay64(type, C, forwardTuple, D, params, baseIterations, slicer, {
@@ -329,7 +362,7 @@ export function resolveOrbitSession(
   );
 
   const surroundHits: number[] = [];
-  if (backHit.hit) {
+  if (!isInsideOnly && backHit.hit) {
     surroundHits.push(backHit.dist);
   }
 
@@ -350,7 +383,7 @@ export function resolveOrbitSession(
     const dh = probeRay64(type, C, dir, D, params, baseIterations, slicer, enclosureOpts);
     if (dh.hit) {
       diagHits.push(dh.dist);
-      surroundHits.push(dh.dist);
+      if (!isInsideOnly) surroundHits.push(dh.dist);
       if (dh.dist <= 0.9 * D) diagHitsUnder09D++;
       if (dh.dist <= 0.65 * D) diagHitsUnder065D++;
       if (dh.dist <= distLimit) diagHitsUnderLimit++;
@@ -384,7 +417,7 @@ export function resolveOrbitSession(
       const ch = probeRay64(type, C, cardDirs[ci], D, params, baseIterations, slicer, cardOpts);
       if (ch.hit) {
         ringHits.push(ch.dist);
-        surroundHits.push(ch.dist);
+        if (!isInsideOnly) surroundHits.push(ch.dist);
         if (ci === 0) hasPosX = true;
         else if (ci === 1) hasNegX = true;
         else if (ci === 2) hasPosY = true;
@@ -437,11 +470,26 @@ export function resolveOrbitSession(
       }
     }
     if (octHits.length >= 6 || (octHits.length >= 5 && centerHit.hit)) {
-      for (let oi = 0; oi < octHits.length; oi++) {
-        surroundHits.push(octHits[oi]);
+      if (!isInsideOnly) {
+        for (let oi = 0; oi < octHits.length; oi++) {
+          surroundHits.push(octHits[oi]);
+        }
       }
       enclosed = true;
     }
+  }
+
+  if (isInsideOnly) {
+    return {
+      mode: enclosed ? 'look' : 'surface',
+      anchor: C,
+      isInside: enclosed,
+      pivotDist: 0,
+      refDepth: D,
+      nearDepth: D,
+      eyeClearance: c0,
+      macroWeight: 0,
+    };
   }
 
   const probeFramingRing = (): { dRim: number; ringHits: number[] } => {
@@ -452,11 +500,14 @@ export function resolveOrbitSession(
     };
     const innerHits: number[] = [];
     for (const [ox, oy] of FRAMING_INNER_OFFSETS) {
-      const dir = new THREE.Vector3(ox, oy, 1.5).normalize().applyQuaternion(unitRot).normalize();
+      const vx = right.x * ox + up.x * oy + forward.x * 1.5;
+      const vy = right.y * ox + up.y * oy + forward.y * 1.5;
+      const vz = right.z * ox + up.z * oy + forward.z * 1.5;
+      const inv = 1.0 / Math.hypot(vx, vy, vz);
       const h = probeRay64(
         type,
         C,
-        [dir.x, dir.y, dir.z],
+        [vx * inv, vy * inv, vz * inv],
         D,
         params,
         baseIterations,
@@ -470,11 +521,14 @@ export function resolveOrbitSession(
     const allHits = [...innerHits];
     if (!centerHit.hit && innerHits.length < 2) {
       for (const [ox, oy] of FRAMING_OUTER_OFFSETS) {
-        const dir = new THREE.Vector3(ox, oy, 1.5).normalize().applyQuaternion(unitRot).normalize();
+        const vx = right.x * ox + up.x * oy + forward.x * 1.5;
+        const vy = right.y * ox + up.y * oy + forward.y * 1.5;
+        const vz = right.z * ox + up.z * oy + forward.z * 1.5;
+        const inv = 1.0 / Math.hypot(vx, vy, vz);
         const h = probeRay64(
           type,
           C,
-          [dir.x, dir.y, dir.z],
+          [vx * inv, vy * inv, vz * inv],
           D,
           params,
           baseIterations,
@@ -560,17 +614,23 @@ export function resolveOrbitSession(
   }
 
   let crossHitDist = Infinity;
-  let crossBestDir: THREE.Vector3 | null = null;
+  let crossBestDirX = forward.x;
+  let crossBestDirY = forward.y;
+  let crossBestDirZ = forward.z;
+  let hasCrossBest = false;
   if (!centerHit.hit && !Number.isFinite(dRim)) {
     for (const [ox, oy] of CROSS_RAY_OFFSETS) {
-      const dir = new THREE.Vector3(ox, oy, 1.5)
-        .normalize()
-        .applyQuaternion(unitRot)
-        .normalize();
+      const vx = right.x * ox + up.x * oy + forward.x * 1.5;
+      const vy = right.y * ox + up.y * oy + forward.y * 1.5;
+      const vz = right.z * ox + up.z * oy + forward.z * 1.5;
+      const inv = 1.0 / Math.hypot(vx, vy, vz);
+      const dx = vx * inv;
+      const dy = vy * inv;
+      const dz = vz * inv;
       const h = probeRay64(
         type,
         C,
-        [dir.x, dir.y, dir.z],
+        [dx, dy, dz],
         D,
         params,
         baseIterations,
@@ -579,7 +639,10 @@ export function resolveOrbitSession(
       );
       if (h.hit && h.dist < crossHitDist) {
         crossHitDist = h.dist;
-        crossBestDir = dir;
+        crossBestDirX = dx;
+        crossBestDirY = dy;
+        crossBestDirZ = dz;
+        hasCrossBest = true;
       }
     }
   }
@@ -597,12 +660,13 @@ export function resolveOrbitSession(
     rSurface = Math.min(rSurface, Math.max(0.25 * D, 1.5 * medianDiagDist));
   }
 
-  const anchorDir =
-    !centerHit.hit && !Number.isFinite(dRim) && crossBestDir !== null ? crossBestDir : forward;
+  const anchorDirX = hasCrossBest ? crossBestDirX : forward.x;
+  const anchorDirY = hasCrossBest ? crossBestDirY : forward.y;
+  const anchorDirZ = hasCrossBest ? crossBestDirZ : forward.z;
   const surfaceAnchor: Vec3Tuple = [
-    C[0] + anchorDir.x * rSurface,
-    C[1] + anchorDir.y * rSurface,
-    C[2] + anchorDir.z * rSurface,
+    C[0] + anchorDirX * rSurface,
+    C[1] + anchorDirY * rSurface,
+    C[2] + anchorDirZ * rSurface,
   ];
 
   let wMacro = 0.0;

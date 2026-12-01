@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
 interface UseHudOverlaysOptions {
   isInteracting: boolean;
@@ -134,38 +134,60 @@ export function useHudOverlays({ isInteracting }: UseHudOverlaysOptions) {
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [worldPickerOpen, paramsEnabled, slicerExpanded, overflowOpen]);
 
-  return {
-    paramsEnabled,
-    setParamsEnabled,
-    slicerExpanded,
-    setSlicerExpanded,
-    worldPickerOpen,
-    setWorldPickerOpen,
-    overflowOpen,
-    setOverflowOpen,
-    uiHidden,
-    setUiHidden,
-    debugExpanded,
-    setDebugExpanded,
-    helpOpen,
-    setHelpOpen,
-    navNotice,
-    whisperDismissed,
-    worldListboxId,
-    worldTriggerRef,
-    worldInitialFocusRef,
-    worldOpenedViaSpaceRef,
-    moreButtonRef,
-    topRightRef,
-    dockOverlayRef,
-    panelsRef,
-    showNavNotice,
-    dismissWhisper,
-    closeOverlays,
-    handleToggleSculptPopover,
-    handleToggleWorldPicker,
-    handleOpenWorldPickerWithFocus,
-    handleCloseHelp,
-    handleCloseDebug,
-  };
+  return useMemo(
+    () => ({
+      paramsEnabled,
+      setParamsEnabled,
+      slicerExpanded,
+      setSlicerExpanded,
+      worldPickerOpen,
+      setWorldPickerOpen,
+      overflowOpen,
+      setOverflowOpen,
+      uiHidden,
+      setUiHidden,
+      debugExpanded,
+      setDebugExpanded,
+      helpOpen,
+      setHelpOpen,
+      navNotice,
+      whisperDismissed,
+      worldListboxId,
+      worldTriggerRef,
+      worldInitialFocusRef,
+      worldOpenedViaSpaceRef,
+      moreButtonRef,
+      topRightRef,
+      dockOverlayRef,
+      panelsRef,
+      showNavNotice,
+      dismissWhisper,
+      closeOverlays,
+      handleToggleSculptPopover,
+      handleToggleWorldPicker,
+      handleOpenWorldPickerWithFocus,
+      handleCloseHelp,
+      handleCloseDebug,
+    }),
+    [
+      paramsEnabled,
+      slicerExpanded,
+      worldPickerOpen,
+      overflowOpen,
+      uiHidden,
+      debugExpanded,
+      helpOpen,
+      navNotice,
+      whisperDismissed,
+      worldListboxId,
+      showNavNotice,
+      dismissWhisper,
+      closeOverlays,
+      handleToggleSculptPopover,
+      handleToggleWorldPicker,
+      handleOpenWorldPickerWithFocus,
+      handleCloseHelp,
+      handleCloseDebug,
+    ],
+  );
 }

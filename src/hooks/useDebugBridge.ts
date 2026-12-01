@@ -64,38 +64,72 @@ interface UseDebugBridgeOptions {
  * visual probes, perf probes, and integration tests.
  */
 export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBridgeOptions): void {
+  const {
+    fractalTypeRef,
+    fractalViewsRef,
+    viewHistoryRef,
+    redoHistoryRef,
+    setViewHistory,
+    setRedoHistory,
+    setFractalType,
+    setFractalViews,
+    setIsInsideFractal,
+    isInsideFractalRef,
+    setCameraJumpId,
+    patchFractalView,
+    syncInsideForView,
+  } = views;
+  const {
+    isSettledQualityLockedRef,
+    settleTimeRef,
+    renderCountRef,
+    fpsRef,
+    setIsSettledQualityLocked,
+    startCameraTransition,
+    resetTilesAndRef,
+  } = timing;
+  const { dprRef, viewportSizeRef } = viewport;
+  const {
+    panelsRef,
+    setParamsEnabled,
+    setSlicerExpanded,
+    setWorldPickerOpen,
+    setOverflowOpen,
+    setDebugExpanded,
+  } = overlays;
+
   useEffect(() => {
     const applyFractalType = (nextType: number, syncPanelAndInside = true) => {
       if (!isValidFractalType(nextType)) return;
-      views.fractalTypeRef.current = nextType;
-      timing.startCameraTransition();
-      views.setFractalType(nextType);
+      fractalTypeRef.current = nextType;
+      startCameraTransition();
+      setFractalType(nextType);
       if (syncPanelAndInside) {
-        const targetView = views.fractalViewsRef.current[nextType];
-        overlays.setSlicerExpanded(false);
-        overlays.setWorldPickerOpen(false);
+        const targetView = fractalViewsRef.current[nextType];
+        setSlicerExpanded(false);
+        setWorldPickerOpen(false);
         if (targetView) {
-          views.syncInsideForView(nextType, targetView, targetView.parameters, targetView.slicer);
+          syncInsideForView(nextType, targetView, targetView.parameters, targetView.slicer);
         } else {
-          views.isInsideFractalRef.current = false;
-          views.setIsInsideFractal(false);
+          isInsideFractalRef.current = false;
+          setIsInsideFractal(false);
         }
       }
     };
 
     const bridge: FractalDiverDebugBridge = {
       getState: () => {
-        const activeType = views.fractalTypeRef.current;
-        const activeView = views.fractalViewsRef.current[activeType];
+        const activeType = fractalTypeRef.current;
+        const activeView = fractalViewsRef.current[activeType];
         return {
           fractalType: activeType,
-          isSettledQualityLocked: timing.isSettledQualityLockedRef.current,
-          settleTime: timing.settleTimeRef.current,
-          renderCount: timing.renderCountRef.current,
-          fps: timing.fpsRef.current,
-          dpr: viewport.dprRef.current,
-          viewportSize: { ...viewport.viewportSizeRef.current },
-          panels: { ...overlays.panelsRef.current },
+          isSettledQualityLocked: isSettledQualityLockedRef.current,
+          settleTime: settleTimeRef.current,
+          renderCount: renderCountRef.current,
+          fps: fpsRef.current,
+          dpr: dprRef.current,
+          viewportSize: { ...viewportSizeRef.current },
+          panels: { ...panelsRef.current },
           renderConfig: activeView ? clampRenderConfig(activeView.renderConfig) : null,
           view: activeView ? buildDebugViewSnapshot(activeView) : null,
         };
@@ -103,9 +137,9 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
       setFractalType: (nextType: number) => applyFractalType(nextType, true),
       setView: (updates) => {
         const targetType =
-          updates.fractalType !== undefined ? updates.fractalType : views.fractalTypeRef.current;
+          updates.fractalType !== undefined ? updates.fractalType : fractalTypeRef.current;
         if (!isValidFractalType(targetType)) return;
-        const curSnap = views.fractalViewsRef.current[targetType];
+        const curSnap = fractalViewsRef.current[targetType];
         if (!curSnap) return;
 
         const sanitized = sanitizeDebugViewUpdates(targetType, curSnap, updates);
@@ -113,16 +147,16 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
 
         if (updates.fractalType !== undefined) {
           applyFractalType(targetType, false);
-          overlays.setSlicerExpanded(false);
-          overlays.setWorldPickerOpen(false);
+          setSlicerExpanded(false);
+          setWorldPickerOpen(false);
         } else if (hasCamUpdate) {
-          timing.startCameraTransition();
+          startCameraTransition();
         } else {
-          timing.settleTimeRef.current = 0;
-          timing.setIsSettledQualityLocked(false);
+          settleTimeRef.current = 0;
+          setIsSettledQualityLocked(false);
         }
         if (hasCamUpdate) {
-          views.setCameraJumpId((n) => n + 1);
+          setCameraJumpId((n) => n + 1);
         }
 
         if (hasCamUpdate || sanitized.slicer || sanitized.parameters || sanitized.renderConfig) {
@@ -134,8 +168,8 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
             slicer: sanitized.slicer ?? curSnap.slicer,
             renderConfig: sanitized.renderConfig ?? curSnap.renderConfig,
           };
-          views.syncInsideForView(targetType, nextView, nextView.parameters, nextView.slicer);
-          views.patchFractalView(targetType, (cur) =>
+          syncInsideForView(targetType, nextView, nextView.parameters, nextView.slicer);
+          patchFractalView(targetType, (cur) =>
             cur === curSnap
               ? nextView
               : (() => {
@@ -150,64 +184,64 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
                 })(),
           );
         } else if (updates.fractalType !== undefined) {
-          views.syncInsideForView(targetType, curSnap, curSnap.parameters, curSnap.slicer);
+          syncInsideForView(targetType, curSnap, curSnap.parameters, curSnap.slicer);
         }
       },
       setPanels: (panels) => {
         if (panels.paramsEnabled !== undefined) {
-          overlays.setParamsEnabled(panels.paramsEnabled);
+          setParamsEnabled(panels.paramsEnabled);
           if (panels.paramsEnabled) {
-            overlays.setSlicerExpanded(false);
-            overlays.setWorldPickerOpen(false);
-            overlays.setOverflowOpen(false);
+            setSlicerExpanded(false);
+            setWorldPickerOpen(false);
+            setOverflowOpen(false);
           }
         }
         if (panels.slicerExpanded !== undefined) {
-          overlays.setSlicerExpanded(panels.slicerExpanded);
+          setSlicerExpanded(panels.slicerExpanded);
           if (panels.slicerExpanded) {
-            overlays.setParamsEnabled(false);
-            overlays.setWorldPickerOpen(false);
-            overlays.setOverflowOpen(false);
+            setParamsEnabled(false);
+            setWorldPickerOpen(false);
+            setOverflowOpen(false);
           }
         }
-        if (panels.debugExpanded !== undefined) overlays.setDebugExpanded(panels.debugExpanded);
+        if (panels.debugExpanded !== undefined) setDebugExpanded(panels.debugExpanded);
       },
       resetView: (type) => {
-        const targetType = type !== undefined ? type : views.fractalTypeRef.current;
+        const targetType = type !== undefined ? type : fractalTypeRef.current;
         if (!isValidFractalType(targetType)) return;
         const configKey = targetType.toString();
         const defaultView = buildDefaultViewState(configKey);
-        views.viewHistoryRef.current = [];
-        views.setViewHistory([]);
-        views.redoHistoryRef.current = [];
-        views.setRedoHistory([]);
-        views.setIsInsideFractal(false);
-        timing.resetTilesAndRef();
-        views.setCameraJumpId((n) => n + 1);
+        viewHistoryRef.current = [];
+        setViewHistory([]);
+        redoHistoryRef.current = [];
+        setRedoHistory([]);
+        setIsInsideFractal(false);
+        resetTilesAndRef();
+        setCameraJumpId((n) => n + 1);
         applyFractalType(targetType, false);
-        overlays.setSlicerExpanded(false);
-        overlays.setWorldPickerOpen(false);
-        views.fractalViewsRef.current = {
-          ...views.fractalViewsRef.current,
+        setSlicerExpanded(false);
+        setWorldPickerOpen(false);
+        fractalViewsRef.current = {
+          ...fractalViewsRef.current,
           [targetType]: defaultView,
         };
-        views.setFractalViews((prev) => {
+        setFractalViews((prev) => {
           const next = { ...prev, [targetType]: defaultView };
-          views.fractalViewsRef.current = next;
+          fractalViewsRef.current = next;
           return next;
         });
       },
       getRenderConfig: () => {
-        const activeView = views.fractalViewsRef.current[views.fractalTypeRef.current];
+        const activeView = fractalViewsRef.current[fractalTypeRef.current];
         return activeView ? clampRenderConfig(activeView.renderConfig) : null;
       },
       setRenderConfig: (updates: RenderConfigInput) => {
-        const targetType = views.fractalTypeRef.current;
-        const curSnap = views.fractalViewsRef.current[targetType];
+        const targetType = fractalTypeRef.current;
+        const curSnap = fractalViewsRef.current[targetType];
         if (!curSnap) return;
-        timing.settleTimeRef.current = 0;
-        timing.setIsSettledQualityLocked(false);
-        views.patchFractalView(targetType, (cur) => ({
+        settleTimeRef.current = 0;
+        setIsSettledQualityLocked(false);
+        patchFractalView(targetType, (cur) => ({
           ...cur,
           renderConfig: mergeRenderConfig(cur.renderConfig, updates),
         }));
@@ -220,5 +254,34 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
         delete window.__FRACTAL_DIVER_DEBUG__;
       }
     };
-  }, [overlays, timing, views, viewport]);
+  }, [
+    dprRef,
+    fpsRef,
+    fractalTypeRef,
+    fractalViewsRef,
+    isInsideFractalRef,
+    isSettledQualityLockedRef,
+    panelsRef,
+    patchFractalView,
+    redoHistoryRef,
+    renderCountRef,
+    resetTilesAndRef,
+    setCameraJumpId,
+    setDebugExpanded,
+    setFractalType,
+    setFractalViews,
+    setIsInsideFractal,
+    setIsSettledQualityLocked,
+    setOverflowOpen,
+    setParamsEnabled,
+    setRedoHistory,
+    setSlicerExpanded,
+    setViewHistory,
+    setWorldPickerOpen,
+    settleTimeRef,
+    startCameraTransition,
+    syncInsideForView,
+    viewHistoryRef,
+    viewportSizeRef,
+  ]);
 }

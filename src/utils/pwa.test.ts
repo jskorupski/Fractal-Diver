@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   registerPwaServiceWorker,
@@ -284,5 +286,105 @@ describe('PWA silent Service Worker lifecycle (src/utils/pwa.ts)', () => {
 
     setPwaReloadHooks(null);
     cleanup();
+  });
+
+  it('defers SW registration to requestIdleCallback when available and cancels it on cleanup', async () => {
+    const { register } = setupMockSw({ readyState: 'loading' });
+    let idleCb: IdleRequestCallback | null = null;
+    const reqIdle = vi.fn((cb: IdleRequestCallback) => {
+      idleCb = cb;
+      return 42;
+    });
+    const cancelIdle = vi.fn();
+    Object.defineProperty(window, 'requestIdleCallback', {
+      value: reqIdle,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(window, 'cancelIdleCallback', {
+      value: cancelIdle,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const cleanup = registerPwaServiceWorker({ isDev: false, port: '443' });
+      window.dispatchEvent(new Event('load'));
+      expect(reqIdle).toHaveBeenCalledTimes(1);
+      expect(register).not.toHaveBeenCalled();
+
+      idleCb!({ didTimeout: false, timeRemaining: () => 50 });
+      await vi.runAllTicks();
+      expect(register).toHaveBeenCalledTimes(1);
+      cleanup();
+
+      // Cleanup before idle fires cancels pending idle registration
+      const { register: register2 } = setupMockSw({ readyState: 'complete' });
+      const cleanup2 = registerPwaServiceWorker({ isDev: false, port: '443' });
+      expect(reqIdle).toHaveBeenCalledTimes(2);
+      cleanup2();
+      expect(cancelIdle).toHaveBeenCalledWith(42);
+      expect(register2).not.toHaveBeenCalled();
+    } finally {
+      delete (window as unknown as Record<string, unknown>).requestIdleCallback;
+      delete (window as unknown as Record<string, unknown>).cancelIdleCallback;
+    }
+  });
+
+  it('precaches hashed /assets/* URLs with cache: "default" and "/" & "/manifest.webmanifest" with cache: "no-cache" in public/sw.js', async () => {
+    const swPath = path.resolve(__dirname, '../../public/sw.js');
+    const rawSw = fs.readFileSync(swPath, 'utf8');
+    // Inject a hashed /assets/* bundle URL just as pwaAutoVersionPlugin does during production builds
+    const stampedSw = rawSw.replace(
+      /const APP_SHELL_URLS = \[\r?\n/,
+      "const APP_SHELL_URLS = [\n  '/assets/index-HASH1234.js',\n",
+    );
+
+    const stores = new Map<string, Map<string, Response>>();
+    const cachesMock = {
+      open: vi.fn(async (name: string) => {
+        if (!stores.has(name)) stores.set(name, new Map());
+        const map = stores.get(name)!;
+        return {
+          match: async (req: string) => map.get(req),
+          put: async (req: string, res: Response) => {
+            map.set(req, res);
+          },
+        };
+      }),
+      keys: vi.fn(async () => Array.from(stores.keys())),
+      delete: vi.fn(async (name: string) => stores.delete(name)),
+    };
+
+    const listeners = new Map<string, Array<(event: unknown) => void>>();
+    const selfMock = {
+      location: { origin: 'https://fractal.skorupski.org', port: '443' },
+      skipWaiting: vi.fn().mockResolvedValue(undefined),
+      clients: { claim: vi.fn().mockResolvedValue(undefined) },
+      addEventListener: (type: string, cb: (event: unknown) => void) => {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type)!.push(cb);
+      },
+    };
+    const fetchMock = vi.fn(async (url: string) => new Response(`ok:${url}`, { status: 200 }));
+
+    new Function('self', 'caches', 'fetch', 'Response', 'Headers', 'URL', stampedSw)(
+      selfMock,
+      cachesMock,
+      fetchMock,
+      Response,
+      Headers,
+      URL,
+    );
+
+    const promises: Promise<unknown>[] = [];
+    for (const cb of listeners.get('install') ?? []) {
+      cb({ waitUntil: (p: Promise<unknown>) => promises.push(p) });
+    }
+    await Promise.all(promises);
+
+    expect(fetchMock).toHaveBeenCalledWith('/assets/index-HASH1234.js', { cache: 'default' });
+    expect(fetchMock).toHaveBeenCalledWith('/', { cache: 'no-cache' });
+    expect(fetchMock).toHaveBeenCalledWith('/manifest.webmanifest', { cache: 'no-cache' });
   });
 });

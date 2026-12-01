@@ -17,13 +17,18 @@ export interface FractalShaderModule {
   slug: FractalSlug;
   def: FractalDefinition;
   usesTripleFloatOrigin: boolean;
+  boundRadiusWgsl?: string;
   itersPerOctaveWgsl: string;
   df64IterCapWgsl: string;
   preMinLipWgsl?: string;
   minLipWgsl?: string;
   baseOmegaWgsl?: string;
+  f32RayPrecompWgsl?: string;
+  df64RayPrecompWgsl?: string;
   f32KernelWgsl: string;
   df64KernelWgsl: string;
   f32DispatchCallWgsl: string;
   df64DispatchCallWgsl: string;
+  f32RayDispatchCallWgsl: string;
+  df64RayDispatchCallWgsl: string;
 }

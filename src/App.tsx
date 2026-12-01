@@ -3,16 +3,19 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { useCallback, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import FractalCanvas from './components/FractalCanvas';
 import { AnchorReticle, type AnchorReticleHandle } from './components/AnchorReticle';
 import { CameraRail } from './components/CameraRail';
-import DebugPanel from './components/DebugPanel';
-import { HelpDialog } from './components/HelpDialog';
 import { InteractionInstructions } from './components/InteractionInstructions';
 import { StudioDock } from './components/StudioDock';
 import { UtilityBar } from './components/UtilityBar';
 import { WallpaperOverlay } from './components/WallpaperOverlay';
+
+const DebugPanel = lazy(() => import('./components/DebugPanel'));
+const HelpDialog = lazy(() =>
+  import('./components/HelpDialog').then((m) => ({ default: m.HelpDialog })),
+);
 import { useCameraNavigation } from './hooks/useCameraNavigation';
 import { useDebugBridge } from './hooks/useDebugBridge';
 import { useFractalInteraction } from './hooks/useFractalInteraction';
@@ -54,14 +57,24 @@ export default function App() {
   const { isDragging, setIsDragging, draggingParam, setDraggingParam } = useGlobalDragCleanup({
     onDragEndRef,
   });
+  const isDraggingRef = useRef<boolean>(isDragging);
+  isDraggingRef.current = isDragging;
 
   const timing = useFrameTiming({ isDragging });
   const overlays = useHudOverlays({ isInteracting: timing.isInteracting });
+  const [helpMounted, setHelpMounted] = useState(false);
+  const [debugMounted, setDebugMounted] = useState(false);
+  useEffect(() => {
+    if (overlays.helpOpen && !helpMounted) setHelpMounted(true);
+  }, [overlays.helpOpen, helpMounted]);
+  useEffect(() => {
+    if (overlays.debugExpanded && !debugMounted) setDebugMounted(true);
+  }, [overlays.debugExpanded, debugMounted]);
 
   const handleFractalChangedOverlays = useCallback(() => {
     overlays.setSlicerExpanded(false);
     overlays.setWorldPickerOpen(false);
-  }, [overlays]);
+  }, [overlays.setSlicerExpanded, overlays.setWorldPickerOpen]);
 
   const views = useFractalViews({
     bootView,
@@ -85,6 +98,7 @@ export default function App() {
     minInteractiveScale: viewport.minInteractiveScale,
     minSettledScale: viewport.minSettledScale,
     maxInteractiveDpr: viewport.interactiveDprBounds.maxDpr,
+    cameraJumpId: views.cameraJumpId,
     ...(tierInfo
       ? {
           tierId: tierInfo.id,
@@ -192,6 +206,7 @@ export default function App() {
     interactiveEpsilon: adaptation.interactiveEpsilon,
     settledEpsilon: adaptation.settledEpsilon,
     targetFocalLength,
+    useFma: df64Kernel === 'fma',
   });
 
   useViewPersistence({
@@ -203,27 +218,142 @@ export default function App() {
     restoreDecodedView: views.restoreDecodedView,
   });
 
+  const { closeOverlays, setSlicerExpanded, setWorldPickerOpen, setOverflowOpen, setHelpOpen, setDebugExpanded, setUiHidden, handleOpenWorldPickerWithFocus } = overlays;
+  const {
+    fractalTypeRef,
+    fractalViewsRef,
+    interactiveIterationsRef,
+    updateCurrentView,
+    syncInsideForView,
+  } = views;
+  const { handleCopyShareLink } = share;
+  const { handleScreenshot } = wallpaper;
+
   const handleToggleSlicerPopover = useCallback(() => {
-    overlays.closeOverlays('slicer');
-    overlays.setSlicerExpanded((wasOpen) => {
+    closeOverlays('slicer');
+    setSlicerExpanded((wasOpen) => {
       const nextOpen = !wasOpen;
       if (nextOpen) {
-        const curType = views.fractalTypeRef.current;
-        const curView = views.fractalViewsRef.current[curType];
+        const curType = fractalTypeRef.current;
+        const curView = fractalViewsRef.current[curType];
         if (curView && !curView.slicer.enabled) {
-          views.updateCurrentView({ slicer: { enabled: true } });
-          views.syncInsideForView(
+          updateCurrentView({ slicer: { enabled: true } });
+          syncInsideForView(
             curType,
             curView,
             curView.parameters,
             { ...curView.slicer, enabled: true },
-            views.interactiveIterationsRef.current,
+            interactiveIterationsRef.current,
           );
         }
       }
       return nextOpen;
     });
-  }, [overlays, views]);
+  }, [closeOverlays, fractalTypeRef, fractalViewsRef, interactiveIterationsRef, setSlicerExpanded, syncInsideForView, updateCurrentView]);
+
+  const handleRestoreUi = useCallback(() => setUiHidden(false), [setUiHidden]);
+  const handleCopyShareLinkAction = useCallback(() => { void handleCopyShareLink(); }, [handleCopyShareLink]);
+  const handleScreenshotAction = useCallback(() => { void handleScreenshot(); }, [handleScreenshot]);
+  const handleOpenHelp = useCallback(() => {
+    setOverflowOpen(false);
+    setHelpOpen(true);
+  }, [setHelpOpen, setOverflowOpen]);
+  const handleToggleOverflow = useCallback(() => {
+    closeOverlays('overflow');
+    setOverflowOpen((prev) => !prev);
+  }, [closeOverlays, setOverflowOpen]);
+  const handleCloseOverflow = useCallback(() => setOverflowOpen(false), [setOverflowOpen]);
+  const handleToggleDebug = useCallback(() => setDebugExpanded((prev) => !prev), [setDebugExpanded]);
+  const handleHideUi = useCallback(() => setUiHidden(true), [setUiHidden]);
+
+  const handleCloseWorldPicker = useCallback(
+    (restoreFocus?: boolean) => {
+      setWorldPickerOpen(false);
+      if (restoreFocus) overlays.worldTriggerRef.current?.focus();
+    },
+    [overlays.worldTriggerRef, setWorldPickerOpen],
+  );
+  const handleOpenWorldPicker = useCallback(
+    (idx?: number, viaSpace?: boolean) =>
+      handleOpenWorldPickerWithFocus(idx, viaSpace, fractalTypeRef.current),
+    [fractalTypeRef, handleOpenWorldPickerWithFocus],
+  );
+  const handleCloseSlicer = useCallback(() => setSlicerExpanded(false), [setSlicerExpanded]);
+  const handleToggleSlicerEnabled = useCallback(() => {
+    const curType = fractalTypeRef.current;
+    const curView = fractalViewsRef.current[curType];
+    if (!curView) return;
+    const enabled = !curView.slicer.enabled;
+    updateCurrentView({ slicer: { enabled } });
+    syncInsideForView(
+      curType,
+      curView,
+      curView.parameters,
+      { ...curView.slicer, enabled },
+      interactiveIterationsRef.current,
+    );
+  }, [fractalTypeRef, fractalViewsRef, interactiveIterationsRef, syncInsideForView, updateCurrentView]);
+  const handleToggleSlicerInvert = useCallback(() => {
+    const curView = fractalViewsRef.current[fractalTypeRef.current];
+    if (!curView) return;
+    updateCurrentView({
+      renderConfig: { flags: { slicerInvert: !curView.renderConfig.flags.slicerInvert } },
+    });
+  }, [fractalTypeRef, fractalViewsRef, updateCurrentView]);
+  const handleUpdateSlicer = useCallback(
+    (updates: { offset?: number; axis?: number }) => {
+      updateCurrentView({ slicer: updates });
+      if (!isDraggingRef.current || updates.axis !== undefined) {
+        const curType = fractalTypeRef.current;
+        const curView = fractalViewsRef.current[curType];
+        if (curView) {
+          syncInsideForView(
+            curType,
+            curView,
+            curView.parameters,
+            { ...curView.slicer, ...updates },
+            interactiveIterationsRef.current,
+          );
+        }
+      }
+    },
+    [fractalTypeRef, fractalViewsRef, interactiveIterationsRef, syncInsideForView, updateCurrentView],
+  );
+  const handleCloseParams = useCallback(() => overlays.setParamsEnabled(false), [overlays.setParamsEnabled]);
+  const handleUpdateParameters = useCallback(
+    (updates: {
+      param1?: number;
+      param2?: number;
+      param3?: number;
+      baseColor?: string;
+      accentColor?: string;
+    }) => {
+      updateCurrentView({ parameters: updates });
+      if (
+        !isDraggingRef.current &&
+        (updates.param1 !== undefined || updates.param2 !== undefined || updates.param3 !== undefined)
+      ) {
+        const curType = fractalTypeRef.current;
+        const curView = fractalViewsRef.current[curType];
+        if (curView) {
+          syncInsideForView(
+            curType,
+            curView,
+            { ...curView.parameters, ...updates },
+            curView.slicer,
+            interactiveIterationsRef.current,
+          );
+        }
+      }
+    },
+    [fractalTypeRef, fractalViewsRef, interactiveIterationsRef, syncInsideForView, updateCurrentView],
+  );
+  const handleUpdateRenderConfig = useCallback(
+    (updates: Parameters<typeof updateCurrentView>[0]['renderConfig']) => {
+      updateCurrentView({ renderConfig: updates });
+    },
+    [updateCurrentView],
+  );
 
   useGlobalShortcuts({
     containerRef,
@@ -286,8 +416,16 @@ export default function App() {
     !overlays.navNotice &&
     !isUiFaded &&
     !overlays.uiHidden;
-  const syncInside = (nextParams = parameters, nextSlicer = slicer) =>
-    views.syncInsideForView(views.fractalType, views.currentView, nextParams, nextSlicer, adaptation.interactiveIterations);
+  const scaleReadout = useMemo(() => formatScaleReadout(focusDist), [focusDist]);
+  const stageStyle = useMemo(
+    () =>
+      ({
+        '--fd-accent': adaptiveTheme.accent,
+        '--fd-accent-rgb': adaptiveTheme.accentRgb,
+        '--fd-hue': String(adaptiveTheme.hue),
+      }) as CSSProperties,
+    [adaptiveTheme],
+  );
 
   return (
     <main
@@ -296,11 +434,8 @@ export default function App() {
       data-testid="app-container"
       data-panel-open={hasOpenDockPanel || overlays.debugExpanded ? 'true' : undefined}
       data-bright-backdrop={adaptiveTheme.brightBackdrop ? 'true' : undefined}
-      style={{
-        '--fd-accent': adaptiveTheme.accent,
-        '--fd-accent-rgb': adaptiveTheme.accentRgb,
-        '--fd-hue': String(adaptiveTheme.hue),
-      } as CSSProperties}
+      data-color-drag={draggingParam?.startsWith('color-') ? 'true' : undefined}
+      style={stageStyle}
     >
       <InteractionInstructions
         isDragging={isUiFaded}
@@ -312,7 +447,11 @@ export default function App() {
         flyMode={nav.navMode === 'fly'}
       />
       <AnchorReticle ref={reticleRef} />
-      <HelpDialog open={overlays.helpOpen} onClose={overlays.handleCloseHelp} />
+      {(overlays.helpOpen || helpMounted) && (
+        <Suspense fallback={null}>
+          <HelpDialog open={overlays.helpOpen} onClose={overlays.handleCloseHelp} />
+        </Suspense>
+      )}
       <WallpaperOverlay
         isCapturing={wallpaper.isCapturing}
         captureDims={wallpaper.captureDims}
@@ -338,38 +477,40 @@ export default function App() {
         shareAriaLabel={share.shareAriaLabel}
         copyAnnouncement={share.copyAnnouncement}
         fallbackShareUrl={share.fallbackShareUrl}
-        onRestoreUi={() => overlays.setUiHidden(false)}
-        onCopyShareLink={() => { void share.handleCopyShareLink(); }}
+        onRestoreUi={handleRestoreUi}
+        onCopyShareLink={handleCopyShareLinkAction}
         onCloseFallbackShare={share.closeFallbackShare}
-        onScreenshot={() => { void wallpaper.handleScreenshot(); }}
-        onOpenHelp={() => { overlays.setOverflowOpen(false); overlays.setHelpOpen(true); }}
-        onToggleOverflow={() => { overlays.closeOverlays('overflow'); overlays.setOverflowOpen((prev) => !prev); }}
-        onCloseOverflow={() => overlays.setOverflowOpen(false)}
+        onScreenshot={handleScreenshotAction}
+        onOpenHelp={handleOpenHelp}
+        onToggleOverflow={handleToggleOverflow}
+        onCloseOverflow={handleCloseOverflow}
         onResetView={views.resetView}
-        onToggleDebug={() => overlays.setDebugExpanded((prev) => !prev)}
-        onHideUi={() => overlays.setUiHidden(true)}
+        onToggleDebug={handleToggleDebug}
+        onHideUi={handleHideUi}
       />
-      {!isTestMode && (
-        <DebugPanel
-          expanded={overlays.debugExpanded}
-          onClose={overlays.handleCloseDebug}
-          currentInteractiveIterations={adaptation.interactiveIterations}
-          currentSettledIterations={adaptation.settledIterations}
-          settleTimeRef={timing.settleTimeRef}
-          fractalType={views.fractalType}
-          renderCountRef={timing.renderCountRef}
-          fpsRef={timing.fpsRef}
-          dprRef={viewport.dprRef}
-          tileCountRef={timing.tileCountRef}
-          gpuTierId={tierInfo?.id}
-          activeDf64={activeDf64}
-          df64Kernel={df64Kernel}
-          viewportSize={viewport.viewportSize}
-          isInteracting={overlays.debugExpanded && timing.activeInteracting}
-          performanceKnobs={performanceKnobs}
-          onUpdateKnobs={timing.handleUpdateDebugKnobs}
-          onResetKnobs={timing.handleResetDebugKnobs}
-        />
+      {!isTestMode && (overlays.debugExpanded || debugMounted) && (
+        <Suspense fallback={null}>
+          <DebugPanel
+            expanded={overlays.debugExpanded}
+            onClose={overlays.handleCloseDebug}
+            currentInteractiveIterations={adaptation.interactiveIterations}
+            currentSettledIterations={adaptation.settledIterations}
+            settleTimeRef={timing.settleTimeRef}
+            fractalType={views.fractalType}
+            renderCountRef={timing.renderCountRef}
+            fpsRef={timing.fpsRef}
+            dprRef={viewport.dprRef}
+            tileCountRef={timing.tileCountRef}
+            gpuTierId={tierInfo?.id}
+            activeDf64={activeDf64}
+            df64Kernel={df64Kernel}
+            viewportSize={viewport.viewportSize}
+            isInteracting={overlays.debugExpanded && timing.activeInteracting}
+            performanceKnobs={performanceKnobs}
+            onUpdateKnobs={timing.handleUpdateDebugKnobs}
+            onResetKnobs={timing.handleResetDebugKnobs}
+          />
+        </Suspense>
       )}
       <FractalCanvas
         {...views.currentView}
@@ -444,40 +585,19 @@ export default function App() {
         canRedo={views.redoHistory.length > 0}
         onDismissWhisper={overlays.dismissWhisper}
         onSelectFractal={views.handleSelectFractal}
-        onCloseWorldPicker={(restoreFocus) => {
-          overlays.setWorldPickerOpen(false);
-          if (restoreFocus) overlays.worldTriggerRef.current?.focus();
-        }}
+        onCloseWorldPicker={handleCloseWorldPicker}
         onToggleWorldPicker={overlays.handleToggleWorldPicker}
-        onOpenWorldPickerWithFocus={(idx, viaSpace) =>
-          overlays.handleOpenWorldPickerWithFocus(idx, viaSpace, views.fractalTypeRef.current)
-        }
+        onOpenWorldPickerWithFocus={handleOpenWorldPicker}
         onToggleSlicerPopover={handleToggleSlicerPopover}
-        onCloseSlicer={() => overlays.setSlicerExpanded(false)}
-        onToggleSlicerEnabled={() => {
-          const enabled = !slicer.enabled;
-          views.updateCurrentView({ slicer: { enabled } });
-          syncInside(parameters, { ...slicer, enabled });
-        }}
-        onToggleSlicerInvert={() =>
-          views.updateCurrentView({
-            renderConfig: { flags: { slicerInvert: !renderConfig.flags.slicerInvert } },
-          })
-        }
-        onUpdateSlicer={(updates) => {
-          views.updateCurrentView({ slicer: updates });
-          if (!isDragging || updates.axis !== undefined) syncInside(parameters, { ...slicer, ...updates });
-        }}
+        onCloseSlicer={handleCloseSlicer}
+        onToggleSlicerEnabled={handleToggleSlicerEnabled}
+        onToggleSlicerInvert={handleToggleSlicerInvert}
+        onUpdateSlicer={handleUpdateSlicer}
         onToggleSculptPopover={overlays.handleToggleSculptPopover}
-        onCloseParams={() => overlays.setParamsEnabled(false)}
+        onCloseParams={handleCloseParams}
         onResetParams={views.handleResetParams}
-        onUpdateParameters={(updates) => {
-          views.updateCurrentView({ parameters: updates });
-          if (!isDragging && (updates.param1 !== undefined || updates.param2 !== undefined || updates.param3 !== undefined)) {
-            syncInside({ ...parameters, ...updates }, slicer);
-          }
-        }}
-        onUpdateRenderConfig={(updates) => views.updateCurrentView({ renderConfig: updates })}
+        onUpdateParameters={handleUpdateParameters}
+        onUpdateRenderConfig={handleUpdateRenderConfig}
         onStepBack={views.handleStepBack}
         onStepForward={views.handleStepForward}
         setIsDragging={setIsDragging}
@@ -493,7 +613,7 @@ export default function App() {
         isAtPrecisionLimit={nav.isAtPrecisionLimit}
         canSurface={nav.canSurface}
         canOverview={nav.canOverview}
-        scaleReadout={formatScaleReadout(focusDist)}
+        scaleReadout={scaleReadout}
         onZoomInOneLevel={nav.handleZoomInOneLevel}
         onSurfaceOneLevelClick={nav.handleSurfaceOneLevelClick}
         onSurfaceToOverview={nav.handleSurfaceToOverview}

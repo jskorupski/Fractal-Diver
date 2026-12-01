@@ -1,0 +1,221 @@
+/**
+ * @license
+ * SPDX-License-Identifier: MIT
+ */
+
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import * as THREE from 'three';
+
+const mockState = vi.hoisted(() => ({
+  createdMats: [] as Array<{ colorNode: unknown; dispose: ReturnType<typeof vi.fn> }>,
+  createdRTs: [] as Array<{ width: number; height: number; dispose: ReturnType<typeof vi.fn> }>,
+}));
+
+vi.mock('three/webgpu', () => ({
+  MeshBasicNodeMaterial: vi.fn().mockImplementation(function () {
+    const mat = {
+      colorNode: null as unknown,
+      blending: 1,
+      depthTest: true,
+      depthWrite: true,
+      dispose: vi.fn(),
+    };
+    mockState.createdMats.push(mat);
+    return mat;
+  }),
+  RenderTarget: vi.fn().mockImplementation(function (w = 1, h = 1) {
+    const rt = {
+      width: w,
+      height: h,
+      texture: { isTexture: true },
+      scissor: { set: vi.fn() },
+      dispose: vi.fn(),
+    };
+    mockState.createdRTs.push(rt);
+    return rt;
+  }),
+}));
+
+vi.mock('../shaders/fractalEngine', () => ({
+  getRenderFractalF32ForType: vi.fn((type: number) => () => ({ type, regime: 'f32' })),
+  getRenderFractalDf64ForType: vi.fn((type: number, fma?: boolean) => () => ({
+    type,
+    regime: fma ? 'fma' : 'split',
+  })),
+}));
+
+import { PipelineManager } from './pipelineManager';
+import { getRenderFractalDf64ForType } from '../shaders/fractalEngine';
+
+function makeUniformInit(fractalType = 0) {
+  return {
+    width: 1280,
+    height: 720,
+    fractalType,
+    hi: [0, 0, -4] as [number, number, number],
+    lo: [0, 0, 0] as [number, number, number],
+    sub: [0, 0, 0] as [number, number, number],
+    worldScale: 1,
+    log2Zoom: 0,
+    rotation: new THREE.Quaternion(),
+    precisionMode: 0 as 0 | 1,
+    interacting: 0,
+    interactionType: 0,
+    adaptiveIterations: 10,
+    adaptiveSettledIterations: 16,
+    settleTime: 0,
+    interactiveSteps: 100,
+    settledSteps: 200,
+    interactiveEpsilon: 0.001,
+    settledEpsilon: 0.0001,
+    slicerEnabled: false,
+    slicerOffset: 0,
+    slicerAxis: 2,
+    param0: 1.5,
+    param1: 8,
+    param2: 0,
+    param3: 0,
+  };
+}
+
+function makeMockRenderer(compileAsyncImpl?: (s: unknown, c: unknown, t: unknown) => Promise<void>) {
+  let target: unknown = null;
+  return {
+    depth: true,
+    toneMapping: THREE.ACESFilmicToneMapping,
+    outputColorSpace: THREE.SRGBColorSpace,
+    getRenderTarget: vi.fn(() => target),
+    setRenderTarget: vi.fn((rt: unknown) => {
+      target = rt;
+    }),
+    _getFrameBufferTarget: vi.fn(() => ({ id: 'fb' })),
+    initRenderTarget: vi.fn(),
+    compileAsync: vi.fn(compileAsyncImpl ?? (async () => {})),
+  } as any;
+}
+
+describe('PipelineManager', () => {
+  beforeEach(() => {
+    mockState.createdMats.length = 0;
+    mockState.createdRTs.length = 0;
+    vi.clearAllMocks();
+  });
+
+  it('allocates df64 pairs lazily for only the active kernel mode and disposes cleanly', () => {
+    const pm = new PipelineManager(makeUniformInit(0));
+    // Initial construction: 2 f32 materials + 1 shared blitMat = 3 total (no df64 allocated yet)
+    expect(mockState.createdMats.length).toBe(3);
+    expect(getRenderFractalDf64ForType).not.toHaveBeenCalled();
+
+    // Switching kernel to FMA at zoom=1 does NOT allocate fmaDf64 or splitDf64 eagerly
+    pm.activateKernelMode('fma');
+    expect(mockState.createdMats.length).toBe(3);
+
+    // Accessing df64 allocates only the active FMA pair (+2 = 5 total) and caches it
+    const fmaPair = pm.getActiveMaterials(0, 1);
+    expect(mockState.createdMats.length).toBe(5);
+    expect(getRenderFractalDf64ForType).toHaveBeenCalledTimes(1);
+    expect(getRenderFractalDf64ForType).toHaveBeenCalledWith(0, true);
+    expect(pm.getActiveMaterials(0, 1)).toBe(fmaPair);
+    expect(mockState.createdMats.length).toBe(5);
+
+    pm.dispose();
+    for (const m of mockState.createdMats) {
+      expect(m.dispose).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('awaits concurrent fmaProbePromise before creating/warming df64 and reuses a single 1x1 warmRT across warmFractalMode calls', async () => {
+    const pm = new PipelineManager(makeUniformInit(0));
+    let active = true;
+    const renderer = makeMockRenderer();
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -5, 5);
+    const geometry = new THREE.PlaneGeometry(2, 2);
+
+    let resolveProbe!: (mode: 'split' | 'fma') => void;
+    const probePromise = new Promise<'split' | 'fma'>((res) => {
+      resolveProbe = res;
+    });
+    pm.setFmaProbePromise(probePromise);
+
+    // Finish initial compile in f32
+    await new Promise<void>((resolve) => {
+      pm.compileInitialPipelines({
+        fractalType: 0,
+        initPrecision: 0,
+        renderer,
+        scene: new THREE.Scene(),
+        camera,
+        mesh: new THREE.Mesh(geometry, pm.getActiveMaterials(0, 0).interactiveMat),
+        initInteractiveMat: pm.getActiveMaterials(0, 0).interactiveMat,
+        initAccumMat: pm.getActiveMaterials(0, 0).accumMat,
+        rt0: { width: 64, height: 64 } as any,
+        sessionActive: () => active,
+        onFinishReady: resolve,
+      });
+    });
+
+    // Warm fractal 0 df64 while FMA probe is still pending -> waits before choosing/compiling df64
+    const onScheduleFrame = vi.fn();
+    pm.warmFractalMode({
+      fractalType: 0,
+      mode: 1,
+      renderer,
+      camera,
+      geometry,
+      rtOptions: {} as any,
+      sessionActive: () => active,
+      isReady: () => true,
+      getCurrentFractalType: () => 0,
+      getCurrentPrecisionMode: () => 0,
+      getForceInteractiveF32: () => false,
+      isVisible: () => true,
+      onAltAccumInvalidated: vi.fn(),
+      onScheduleFrame,
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getRenderFractalDf64ForType).not.toHaveBeenCalled();
+
+    // Probe resolves 'fma' -> activates 'fma' and creates ONLY fmaDf64 (never splitDf64) + 1 warmRT
+    pm.activateKernelMode('fma');
+    resolveProbe('fma');
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    expect(getRenderFractalDf64ForType).toHaveBeenCalledTimes(1);
+    expect(getRenderFractalDf64ForType).toHaveBeenCalledWith(0, true);
+    expect(mockState.createdRTs.length).toBe(1);
+    expect(mockState.createdRTs[0].width).toBe(1);
+    expect(mockState.createdRTs[0].height).toBe(1);
+    expect(mockState.createdRTs[0].dispose).not.toHaveBeenCalled();
+
+    // Warm fractal 2 df64 -> reuses the exact same 1x1 warmRT (still only 1 RenderTarget constructed)
+    pm.warmFractalMode({
+      fractalType: 2,
+      mode: 1,
+      renderer,
+      camera,
+      geometry,
+      rtOptions: {} as any,
+      sessionActive: () => active,
+      isReady: () => true,
+      getCurrentFractalType: () => 0,
+      getCurrentPrecisionMode: () => 0,
+      getForceInteractiveF32: () => false,
+      isVisible: () => true,
+      onAltAccumInvalidated: vi.fn(),
+      onScheduleFrame,
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    expect(mockState.createdRTs.length).toBe(1);
+    expect(mockState.createdRTs[0].dispose).not.toHaveBeenCalled();
+
+    // Only PipelineManager.dispose() disposes the reusable 1x1 warmRT
+    active = false;
+    pm.dispose();
+    expect(mockState.createdRTs[0].dispose).toHaveBeenCalledTimes(1);
+    geometry.dispose();
+  });
+});

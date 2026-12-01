@@ -142,7 +142,7 @@ interface ParameterPanelProps {
   setDraggingParam: (param: string | null) => void;
 }
 
-export const ParameterPanel: React.FC<ParameterPanelProps> = ({
+export const ParameterPanel: React.FC<ParameterPanelProps> = React.memo(({
   fractalType,
   parameters,
   renderConfig = DEFAULT_RENDER_CONFIG,
@@ -565,4 +565,4 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
       )}
     </DockPanelShell>
   );
-};
+});

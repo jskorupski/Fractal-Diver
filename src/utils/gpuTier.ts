@@ -61,7 +61,7 @@ const TIER_PRESETS: Record<GpuTierId, GpuTierConfig> = {
       settledPixelBudget: 1_400_000,
       maxInteractiveDpr: 1.25,
       maxSettledDpr: 1.75,
-      minLargeViewportInteractiveDpr: 0.5,
+      minLargeViewportInteractiveDpr: 0.375,
     },
   },
   'mobile-high': {
@@ -77,7 +77,7 @@ const TIER_PRESETS: Record<GpuTierId, GpuTierConfig> = {
       settledPixelBudget: SETTLED_PIXEL_BUDGET,
       maxInteractiveDpr: MAX_INTERACTIVE_DPR,
       maxSettledDpr: MAX_SETTLED_DPR,
-      minLargeViewportInteractiveDpr: 0.5,
+      minLargeViewportInteractiveDpr: 0.375,
     },
   },
   'desktop-high': {

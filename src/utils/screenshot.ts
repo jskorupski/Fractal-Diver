@@ -14,7 +14,10 @@ import {
   screenCoordinate,
   textureLoad,
 } from 'three/tsl';
-import { getRenderFractalDf64, renderFractalF32 } from '../shaders/fractalEngine';
+import {
+  getRenderFractalDf64ForType,
+  getRenderFractalF32ForType,
+} from '../shaders/fractalEngine';
 import {
   createAccumMaterial,
   createAccumRtOptions,
@@ -71,12 +74,14 @@ export interface WallpaperScreenshotProps {
   settledEpsilon: number;
   focalLength?: number;
   renderConfig?: RenderConfig;
+  useFma?: boolean;
 }
 
 const TARGET_TILE_PIXELS = 400_000;
 const TARGET_DF64_TILE_PIXELS = 80_000;
 const WALLPAPER_SAMPLES = 4;
 const STRIP_SYNC_INTERVAL = 5;
+const DF64_STRIP_SYNC_INTERVAL = 3;
 
 function positiveFinite(val: unknown, fallback: number): number {
   return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : fallback;
@@ -140,11 +145,35 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
   let geometry: THREE.PlaneGeometry | null = null;
   let mesh: THREE.Mesh | null = null;
   let scene: THREE.Scene | null = null;
+  let yieldChannel: MessageChannel | null = null;
   let disposed = false;
+
+  const yieldToMain = (): Promise<void> => {
+    if (typeof MessageChannel !== 'undefined') {
+      if (!yieldChannel) {
+        yieldChannel = new MessageChannel();
+      }
+      const ch = yieldChannel;
+      return new Promise<void>((resolve) => {
+        ch.port1.onmessage = () => {
+          ch.port1.onmessage = null;
+          resolve();
+        };
+        ch.port2.postMessage(null);
+      });
+    }
+    return new Promise<void>((resolve) => setTimeout(resolve, 0));
+  };
 
   const disposeResources = () => {
     if (disposed) return;
     disposed = true;
+    if (yieldChannel) {
+      yieldChannel.port1.onmessage = null;
+      yieldChannel.port1.close?.();
+      yieldChannel.port2.close?.();
+      yieldChannel = null;
+    }
     if (historyTexNode && placeholderTex) historyTexNode.value = placeholderTex;
     if (blitTexNode && placeholderTex) blitTexNode.value = placeholderTex;
     rts?.[0].dispose?.();
@@ -259,9 +288,18 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     blitTexNode = textureLoad(placeholderTex, (ivec2 as (n: unknown) => any)(screenCoordinate));
 
     const useFma =
-      precisionMode === 1 && canProbeHardwareFma(device) ? await probeHardwareFma(device) : false;
+      precisionMode === 1
+        ? props.useFma !== undefined
+          ? props.useFma
+          : canProbeHardwareFma(device)
+            ? await probeHardwareFma(device)
+            : false
+        : false;
     checkDeviceLost();
-    const shaderFn = precisionMode === 1 ? getRenderFractalDf64(useFma) : renderFractalF32;
+    const shaderFn =
+      precisionMode === 1
+        ? getRenderFractalDf64ForType(props.fractalType, useFma)
+        : getRenderFractalF32ForType(props.fractalType);
 
     accumMat = createAccumMaterial(shaderFn, uniforms, historyTexNode);
     blitMat = createBlitMaterial(blitTexNode);
@@ -282,7 +320,7 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -5, 5);
 
     const targetTilePixels = precisionMode === 1 ? TARGET_DF64_TILE_PIXELS : TARGET_TILE_PIXELS;
-    const syncInterval = precisionMode === 1 ? 1 : STRIP_SYNC_INTERVAL;
+    const syncInterval = precisionMode === 1 ? DF64_STRIP_SYNC_INTERVAL : STRIP_SYNC_INTERVAL;
     const rowsPerTile = Math.max(1, Math.floor(targetTilePixels / renderWidth));
     const tileCount = Math.max(1, Math.min(renderHeight, Math.ceil(renderHeight / rowsPerTile)));
     const queue = getRendererQueue(renderer);
@@ -335,7 +373,7 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
             await queue.onSubmittedWorkDone();
           }
           checkDeviceLost();
-          await new Promise((resolve) => setTimeout(resolve, 0));
+          await yieldToMain();
         }
       }
     }

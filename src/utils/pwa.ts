@@ -150,9 +150,17 @@ export function registerPwaServiceWorker(options: PwaRegistrationOptions = {}): 
   };
 
   let registered = false;
+  let idleHandle: number | null = null;
+  const cancelIdle = () => {
+    if (idleHandle !== null && typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(idleHandle);
+      idleHandle = null;
+    }
+  };
   const doRegister = () => {
     if (disposed || registered) return;
     registered = true;
+    cancelIdle();
     if (loadTimer !== null) {
       clearTimeout(loadTimer);
       loadTimer = null;
@@ -166,24 +174,41 @@ export function registerPwaServiceWorker(options: PwaRegistrationOptions = {}): 
       })
       .catch(() => {});
   };
+  const scheduleIdleRegister = () => {
+    if (disposed || registered) return;
+    if (typeof window.requestIdleCallback === 'function') {
+      if (idleHandle === null) {
+        idleHandle = window.requestIdleCallback(
+          () => {
+            idleHandle = null;
+            doRegister();
+          },
+          { timeout: 1500 },
+        );
+      }
+      return;
+    }
+    doRegister();
+  };
 
   navigator.serviceWorker.addEventListener?.('controllerchange', onControllerChange);
   document.addEventListener('visibilitychange', onVisibilityChange);
 
   if (document.readyState === 'complete') {
-    doRegister();
+    scheduleIdleRegister();
   } else {
-    window.addEventListener('load', doRegister, { once: true });
-    loadTimer = setTimeout(doRegister, 1200);
+    window.addEventListener('load', scheduleIdleRegister, { once: true });
+    loadTimer = setTimeout(scheduleIdleRegister, 1200);
   }
 
   return () => {
     disposed = true;
+    cancelIdle();
     if (loadTimer !== null) {
       clearTimeout(loadTimer);
       loadTimer = null;
     }
-    window.removeEventListener('load', doRegister);
+    window.removeEventListener('load', scheduleIdleRegister);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     navigator.serviceWorker.removeEventListener?.('controllerchange', onControllerChange);
   };

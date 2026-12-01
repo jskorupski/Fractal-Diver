@@ -263,4 +263,59 @@ describe('AccumScheduler', () => {
     expect(ctx3.onSettledIdle).toHaveBeenCalledTimes(1);
     expect(ctx3.onResetFrameClock).toHaveBeenCalledTimes(1);
   });
+
+  it('routes non-presenting internal tiles through onScheduleNextTile after onSubmittedWorkDone and uses onScheduleFrame for sample boundaries', async () => {
+    const scheduler = new AccumScheduler();
+    const historyTexNode = { value: null } as any;
+    const blitTexNode = { value: null } as any;
+    const initRenderer = { initRenderTarget: vi.fn() } as any;
+    scheduler.initTargets(initRenderer, 1280, 720, {} as any, historyTexNode, blitTexNode);
+
+    const onSubmittedWorkDone = vi.fn().mockResolvedValue(undefined);
+    const mockRenderer = {
+      autoClear: true,
+      toneMapping: THREE.ACESFilmicToneMapping,
+      outputColorSpace: THREE.SRGBColorSpace,
+      setRenderTarget: vi.fn(),
+      setScissorTest: vi.fn(),
+      render: vi.fn(),
+      initRenderTarget: vi.fn(),
+      backend: {
+        device: {
+          queue: { onSubmittedWorkDone },
+        },
+      },
+    } as any;
+
+    const onScheduleNextTile = vi.fn();
+    // Tile 0 of 2 (internal offscreen tile, !isLastTileOfSample): must schedule via onScheduleNextTile
+    const ctxTile0 = makeCtx(scheduler, {
+      renderer: mockRenderer,
+      settledTileCountProp: 2,
+      targetSettledSamplesProp: 2,
+      historyTexNode,
+      blitTexNode,
+      onScheduleNextTile,
+    });
+    scheduler.renderSettledSlice(ctxTile0);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onScheduleNextTile).toHaveBeenCalledTimes(1);
+    expect(ctxTile0.onScheduleFrame).not.toHaveBeenCalled();
+
+    // Tile 1 of 2 (isLastTileOfSample, blits to screen): must schedule next sample via onScheduleFrame
+    const ctxTile1 = makeCtx(scheduler, {
+      renderer: mockRenderer,
+      settledTileCountProp: 2,
+      targetSettledSamplesProp: 2,
+      historyTexNode,
+      blitTexNode,
+      onScheduleNextTile,
+    });
+    scheduler.renderSettledSlice(ctxTile1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onScheduleNextTile).toHaveBeenCalledTimes(1);
+    expect(ctxTile1.onScheduleFrame).toHaveBeenCalledTimes(1);
+  });
 });

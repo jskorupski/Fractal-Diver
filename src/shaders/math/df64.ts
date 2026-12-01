@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+import type { FractalShaderModule } from '../fractals/types.ts';
+
 /**
  * Double-float (`df64`) WGSL types, fast-math barrier primitives, selectable
  * bitwise-split (`SPLIT`) vs single-rounded hardware `FMA` product kernels,
@@ -67,6 +69,40 @@ export const WGSL_DF64_TWO_PROD_SPLIT = `
     let e2 = dfBarrier(e1 + (2.0 * ah) * al, g);
     return vec2<f32>(p, dfBarrier(e2 + al * al, g));
   }
+
+  fn df3MulF32(a: df3, b: f32, g: u32) -> df3 {
+    let p = dfBarrier3(a.hi * b, g);
+    let ah = vec3<f32>(
+      bitcast<f32>(bitcast<u32>(a.hi.x) & 0xfffff000u),
+      bitcast<f32>(bitcast<u32>(a.hi.y) & 0xfffff000u),
+      bitcast<f32>(bitcast<u32>(a.hi.z) & 0xfffff000u)
+    );
+    let al = dfBarrier3(a.hi - ah, g);
+    let bh = bitcast<f32>(bitcast<u32>(b) & 0xfffff000u);
+    let bl = dfBarrier(b - bh, g);
+    let e1 = dfBarrier3(ah * bh - p, g);
+    let e2 = dfBarrier3(e1 + ah * bl, g);
+    let e3 = dfBarrier3(e2 + al * bh, g);
+    let plo = dfBarrier3(e3 + al * bl, g);
+    return dfQuickTwoSum3(p, dfBarrier3(plo + a.lo * b, g), g);
+  }
+
+  fn df3MulDf(a: df3, b: vec2<f32>, g: u32) -> df3 {
+    let p = dfBarrier3(a.hi * b.x, g);
+    let ah = vec3<f32>(
+      bitcast<f32>(bitcast<u32>(a.hi.x) & 0xfffff000u),
+      bitcast<f32>(bitcast<u32>(a.hi.y) & 0xfffff000u),
+      bitcast<f32>(bitcast<u32>(a.hi.z) & 0xfffff000u)
+    );
+    let al = dfBarrier3(a.hi - ah, g);
+    let bh = bitcast<f32>(bitcast<u32>(b.x) & 0xfffff000u);
+    let bl = dfBarrier(b.x - bh, g);
+    let e1 = dfBarrier3(ah * bh - p, g);
+    let e2 = dfBarrier3(e1 + ah * bl, g);
+    let e3 = dfBarrier3(e2 + al * bh, g);
+    let plo = dfBarrier3(e3 + al * bl, g);
+    return dfQuickTwoSum3(p, dfBarrier3(plo + (a.hi * b.y + a.lo * b.x), g), g);
+  }
 `;
 
 // Hardware single-rounded FMA fast path, enabled lazily via getRenderFractalDf64(true)
@@ -80,6 +116,18 @@ export const WGSL_DF64_TWO_PROD_FMA = `
   fn dfTwoSqr(a: f32, g: u32) -> vec2<f32> {
     let p = dfBarrier(a * a, g);
     return vec2<f32>(p, dfBarrier(fma(a, a, -p), g));
+  }
+
+  fn df3MulF32(a: df3, b: f32, g: u32) -> df3 {
+    let p = dfBarrier3(a.hi * b, g);
+    let plo = dfBarrier3(fma(a.hi, vec3<f32>(b), -p), g);
+    return dfQuickTwoSum3(p, dfBarrier3(plo + a.lo * b, g), g);
+  }
+
+  fn df3MulDf(a: df3, b: vec2<f32>, g: u32) -> df3 {
+    let p = dfBarrier3(a.hi * b.x, g);
+    let plo = dfBarrier3(fma(a.hi, vec3<f32>(b.x), -p), g);
+    return dfQuickTwoSum3(p, dfBarrier3(plo + (a.hi * b.y + a.lo * b.x), g), g);
   }
 `;
 
@@ -173,20 +221,6 @@ export const WGSL_DF64_TYPES_TAIL = `
     return dfQuickTwoSum3(s.hi, dfBarrier3(s.lo + (a.lo + b.lo), g), g);
   }
 
-  fn df3MulF32(a: df3, b: f32, g: u32) -> df3 {
-    let px = dfMulF32(vec2<f32>(a.hi.x, a.lo.x), b, g);
-    let py = dfMulF32(vec2<f32>(a.hi.y, a.lo.y), b, g);
-    let pz = dfMulF32(vec2<f32>(a.hi.z, a.lo.z), b, g);
-    return df3(vec3<f32>(px.x, py.x, pz.x), vec3<f32>(px.y, py.y, pz.y));
-  }
-
-  fn df3MulDf(a: df3, b: vec2<f32>, g: u32) -> df3 {
-    let px = dfMul(vec2<f32>(a.hi.x, a.lo.x), b, g);
-    let py = dfMul(vec2<f32>(a.hi.y, a.lo.y), b, g);
-    let pz = dfMul(vec2<f32>(a.hi.z, a.lo.z), b, g);
-    return df3(vec3<f32>(px.x, py.x, pz.x), vec3<f32>(px.y, py.y, pz.y));
-  }
-
   fn df3DotSelf(a: df3, g: u32) -> vec2<f32> {
     let xx = dfSqr(vec2<f32>(a.hi.x, a.lo.x), g);
     let yy = dfSqr(vec2<f32>(a.hi.y, a.lo.y), g);
@@ -197,7 +231,9 @@ export const WGSL_DF64_TYPES_TAIL = `
   fn df3Length(a: df3, g: u32) -> vec2<f32> {
     return dfSqrt(df3DotSelf(a, g), g);
   }
+`;
 
+export const WGSL_DF64_MAKE_POINT = `
   fn makePointDf(originHi: vec3<f32>, originLo: vec3<f32>, originSub: vec3<f32>, deltaFrac: vec3<f32>, g: u32) -> df3 {
     let subDelta = dfTwoSum3(originSub, deltaFrac, g);
     let loPart = df3Add(df3(originLo, vec3<f32>(0.0, 0.0, 0.0)), subDelta, g);
@@ -205,7 +241,7 @@ export const WGSL_DF64_TYPES_TAIL = `
   }
 `;
 
-export const WGSL_DF64_TRANSCENDENTALS = `
+export const WGSL_DF64_COMPLEX_POW = `
   // --- Double-Float Transcendentals & Complex Power ---
 
   fn dfComplexPowInt(cr: vec2<f32>, ci: vec2<f32>, expInt: i32, g: u32) -> vec4<f32> {
@@ -241,7 +277,9 @@ export const WGSL_DF64_TRANSCENDENTALS = `
     }
     return vec4<f32>(resR.x, resR.y, resI.x, resI.y);
   }
+`;
 
+export const WGSL_DF64_SINCOS = `
   fn dfSinCos(x: vec2<f32>, g: u32) -> vec4<f32> {
     let k = round(x.x / PI_4_HI);
     let q = ((i32(k) % 8) + 8) % 8;
@@ -281,7 +319,9 @@ export const WGSL_DF64_TRANSCENDENTALS = `
     }
     return vec4<f32>(-diffSC.x, -diffSC.y, sumSC.x, sumSC.y);
   }
+`;
 
+export const WGSL_DF64_POLAR_TRANSCENDENTALS = `
   fn dfAtan2(y: vec2<f32>, x: vec2<f32>, g: u32) -> vec2<f32> {
     if (abs(x.x) + abs(y.x) < 1e-18) { return vec2<f32>(0.0, 0.0); }
     let invM = 1.0 / max(abs(x.x), abs(y.x));
@@ -347,12 +387,25 @@ export const WGSL_DF64_TRANSCENDENTALS = `
   }
 `;
 
-/** Builds the complete WGSL `df64` helper library for either lean `SPLIT` or hardware `FMA`. */
-export function buildDf64Helpers(useFma: boolean): string {
+export const WGSL_DF64_TRANSCENDENTALS =
+  WGSL_DF64_COMPLEX_POW + WGSL_DF64_SINCOS + WGSL_DF64_POLAR_TRANSCENDENTALS;
+
+/**
+ * Builds the WGSL `df64` helper library for either lean `SPLIT` or hardware `FMA`,
+ * optionally pruning dead transcendentals (`dfSinCos`, `dfAtan2`/`dfExp`/`dfLog`,
+ * `dfComplexPowInt`) and `makePointDf` when assembling a single-fractal shader.
+ */
+export function buildDf64Helpers(useFma: boolean, modules?: readonly FractalShaderModule[]): string {
+  const needsMandelbulb = !modules || modules.some((m) => m.id === 0);
+  const needsSinCos = !modules || modules.some((m) => m.id === 0 || m.id === 3 || m.id === 5);
+  const needsMakePoint = !modules || modules.some((m) => !m.usesTripleFloatOrigin);
   return (
     WGSL_DF64_TYPES_HEAD +
-    (useFma ? WGSL_DF64_TWO_PROD_FMA : WGSL_DF64_TWO_PROD_SPLIT) +
     WGSL_DF64_TYPES_TAIL +
-    WGSL_DF64_TRANSCENDENTALS
+    (needsMakePoint ? WGSL_DF64_MAKE_POINT : ``) +
+    (useFma ? WGSL_DF64_TWO_PROD_FMA : WGSL_DF64_TWO_PROD_SPLIT) +
+    (needsMandelbulb ? WGSL_DF64_COMPLEX_POW : ``) +
+    (needsSinCos ? WGSL_DF64_SINCOS : ``) +
+    (needsMandelbulb ? WGSL_DF64_POLAR_TRANSCENDENTALS : ``)
   );
 }

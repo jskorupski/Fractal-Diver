@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import {
   buildAccumSignature,
@@ -175,5 +175,27 @@ describe('fractalPipeline', () => {
       expect(hy).toBeGreaterThanOrEqual(0);
       expect(hy).toBeLessThan(1);
     }
+  });
+
+  it('skips redundant color.set and Matrix3 math when hex strings, quaternion, and renderConfig match across calls', () => {
+    const uniforms = createFractalUniforms(makeInit());
+    const init = makeInit();
+    writeFractalUniforms(uniforms, init);
+
+    const setColorSpy = vi.spyOn(uniforms.uniformBaseColor.value, 'set');
+    const setFogColorSpy = vi.spyOn(uniforms.uniformFogColor.value, 'set');
+
+    // Identical hex colors + quaternion + renderConfig ref -> skips Color.set completely
+    writeFractalUniforms(uniforms, init);
+    expect(setColorSpy).not.toHaveBeenCalled();
+    expect(setFogColorSpy).not.toHaveBeenCalled();
+
+    // Changing baseColor calls Color.set only once for the changed uniform
+    writeFractalUniforms(uniforms, makeInit({ baseColor: '#123456' }));
+    expect(setColorSpy).toHaveBeenCalledTimes(1);
+    expect(setFogColorSpy).not.toHaveBeenCalled();
+
+    // Identical buildAccumSignature input hits WeakMap cache on RenderConfig cleanly
+    expect(buildAccumSignature(makeSigInput())).toBe(buildAccumSignature(makeSigInput()));
   });
 });

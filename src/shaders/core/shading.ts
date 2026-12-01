@@ -16,9 +16,10 @@ export const WGSL_IGN_AO_HELPER = `
   }
 `;
 
-const WGSL_SETTLED_AO_TRANSITION = `if ((uniformRenderFlags & 1) != 0 && uniformInteracting < 0.5 && clampedSettle > 0.01) {
+const WGSL_AO_TRANSITION = `if ((uniformRenderFlags & 1) != 0) {
           aoDistScale = max(0.05, totalDist / 5.0);
-          hrWorld = computeIgnAoRadius(vUv * resolution, uniformSampleIndex, aoDistScale);
+          let useIgnAo = uniformInteracting < 0.5 && clampedSettle > 0.01;
+          hrWorld = select(0.045 * aoDistScale, computeIgnAoRadius(vUv * resolution, uniformSampleIndex, aoDistScale), useIgnAo);
           phase = 5;
         } else {
           break;
@@ -26,8 +27,7 @@ const WGSL_SETTLED_AO_TRANSITION = `if ((uniformRenderFlags & 1) != 0 && uniform
 
 /**
  * Generates the `phase > 0` sample-point selector for analytic cut-face (`phase == 6`),
- * 3-tap interactive forward normals (`fastNormal`), 4-tap settled tetrahedral normals (`1..4`),
- * and 1-tap IGN AO (`phase == 5`).
+ * symmetric 4-tap tetrahedral normals (`1..4`), and 1-tap AO (`phase == 5`).
  */
 export function buildNormalAoEvalPhase(epsFloorBlock: string): string {
   return `if (phase > 0) {
@@ -35,14 +35,13 @@ export function buildNormalAoEvalPhase(epsFloorBlock: string): string {
           hitGeomInit = true;
           hitDeltaFrac = rayDirection * (totalDist * uniformWorldScale);
           let hitThreshold = max(0.0000005, effectiveEpsilon * totalDist);
-          let hitConeWorld = max(pixelScale * 0.35, effectiveEpsilon) * totalDist;
-          hitNormalConeWorld = select(max(hitConeWorld * 0.25, df64MinConeWorld), max(hitConeWorld, df64MinConeWorld), fastNormal);
+          let hitConeWorld = effectiveEpsilon * totalDist;
+          hitNormalConeWorld = max(hitConeWorld * 0.25, df64MinConeWorld);
           hitAoConeWorld = max(hitConeWorld * 0.5, df64MinConeWorld);
           let pixelFootprint = pixelScale * totalDist;
-          let maxOriginAbs = max(1.0, max(abs(uniformOriginHi.x), max(abs(uniformOriginHi.y), abs(uniformOriginHi.z))));
-          let f32FloorFrac = 4.0 * maxOriginAbs * 1.1920929e-7;
+          let f32FloorFrac = 4.0 * maxOriginAbsTop * 1.1920929e-7;
           ${epsFloorBlock}
-          let epsFloorWorld = epsFloorFrac / max(1e-30, uniformWorldScale);
+          let epsFloorWorld = epsFloorFrac * zoomScale;
           normalEpsWorld = max(max(hitThreshold * 2.5, pixelFootprint * 0.75), epsFloorWorld);
           normalEpsFrac = normalEpsWorld * uniformWorldScale;
           ${WGSL_SLICER_HIT_PLANE_CHECK}
@@ -52,13 +51,13 @@ export function buildNormalAoEvalPhase(epsFloorBlock: string): string {
           evalDelta = hitDeltaFrac;
           evalCone = hitNormalConeWorld;
         } else if (phase == 1) {
-          evalDelta = select(hitDeltaFrac + k1 * normalEpsFrac, hitDeltaFrac + vec3<f32>(normalEpsFrac, 0.0, 0.0), fastNormal);
+          evalDelta = hitDeltaFrac + k1 * normalEpsFrac;
           evalCone = hitNormalConeWorld;
         } else if (phase == 2) {
-          evalDelta = select(hitDeltaFrac + k2 * normalEpsFrac, hitDeltaFrac + vec3<f32>(0.0, normalEpsFrac, 0.0), fastNormal);
+          evalDelta = hitDeltaFrac + k2 * normalEpsFrac;
           evalCone = hitNormalConeWorld;
         } else if (phase == 3) {
-          evalDelta = select(hitDeltaFrac + k3 * normalEpsFrac, hitDeltaFrac + vec3<f32>(0.0, 0.0, normalEpsFrac), fastNormal);
+          evalDelta = hitDeltaFrac + k3 * normalEpsFrac;
           evalCone = hitNormalConeWorld;
         } else if (phase == 4) {
           evalDelta = hitDeltaFrac + k4 * normalEpsFrac;
@@ -72,46 +71,38 @@ export function buildNormalAoEvalPhase(epsFloorBlock: string): string {
 
 /**
  * WGSL state-machine branches (`phase == 6, 1, 2, 3, 4, 5`) computing cut-face,
- * 3-tap forward, or 4-tap tetrahedral normals and hit-polarity 1-tap IGN AO.
+ * 4-tap tetrahedral normals, and hit-polarity 1-tap AO (deterministic midpoint
+ * radius while interacting, IGN jittered radius while settling).
  */
 export const WGSL_NORMAL_AO_STEP_BRANCHES = `else if (phase == 6) {
         if (data.x < -normalEpsWorld * 2.0) {
           hitNormal = select(sliceNormalVec, -sliceNormalVec, dot(sliceNormalVec, rayDirection) > 0.0);
-          ${WGSL_SETTLED_AO_TRANSITION}
+          ${WGSL_AO_TRANSITION}
         } else {
           phase = 1;
         }
       } else if (phase == 1) {
-        d1 = data.x;
+        hitNormal = k1 * data.x;
         phase = 2;
       } else if (phase == 2) {
-        d2 = data.x;
+        hitNormal = hitNormal + k2 * data.x;
         phase = 3;
       } else if (phase == 3) {
-        d3 = data.x;
-        if (fastNormal) {
-          let rawNormal = vec3<f32>(d1 - hitCenterSigned, d2 - hitCenterSigned, d3 - hitCenterSigned);
-          let rawNorm2 = dot(rawNormal, rawNormal);
-          let safeRaw = select(-rayDirection, rawNormal, rawNorm2 > 1e-24 && (bitcast<u32>(rawNorm2) & 0x7f800000u) < 0x7f800000u);
-          let unitNormal = normalize(safeRaw);
-          hitNormal = select(unitNormal, -unitNormal, dot(unitNormal, rayDirection) > 0.0);
-          break;
-        }
+        hitNormal = hitNormal + k3 * data.x;
         phase = 4;
       } else if (phase == 4) {
-        d4 = data.x;
-        let rawNormal = k1 * d1 + k2 * d2 + k3 * d3 + k4 * d4;
+        let rawNormal = hitNormal + k4 * data.x;
         let rawNorm2 = dot(rawNormal, rawNormal);
         let safeRaw = select(-rayDirection, rawNormal, rawNorm2 > 1e-24 && (bitcast<u32>(rawNorm2) & 0x7f800000u) < 0x7f800000u);
         let unitNormal = normalize(safeRaw);
         hitNormal = select(unitNormal, -unitNormal, dot(unitNormal, rayDirection) > 0.0);
 
-        ${WGSL_SETTLED_AO_TRANSITION}
+        ${WGSL_AO_TRANSITION}
       } else {
         let ddWorld = max(0.0, data.x * hitSign);
         let occ = max(0.0, hrWorld - ddWorld) * 1.8;
         let targetAO = clamp(1.0 - 2.5 * (occ / aoDistScale), 0.0, 1.0);
-        distAO = mix(1.0, targetAO, clampedSettle);
+        distAO = targetAO;
         break;
       }`;
 
@@ -119,7 +110,7 @@ export const WGSL_NORMAL_AO_STEP_BRANCHES = `else if (phase == 6) {
  * Single-pass linear HDR surface lighting, orbit-trap palette blending, and
  * scale-invariant deep-zoom fog emission.
  */
-export const WGSL_LIGHTING_AND_HDR = `if (isHit) {
+export const WGSL_LIGHTING_AND_HDR = `if (phase > 0) {
       let normal = hitNormal;
       let stepAO = mix(0.15, 1.0, exp(-f32(stepCount) * 0.012));
       let ambientOcclusion = distAO * stepAO;

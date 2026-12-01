@@ -83,6 +83,7 @@ export const FolioColorPicker: React.FC<FolioColorPickerProps> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svRef = useRef<HTMLDivElement | null>(null);
+  const svRectRef = useRef<DOMRect | null>(null);
   const lastEmittedHexRef = useRef<string | null>(safeVal);
   const isEditingHexRef = useRef<boolean>(false);
   const activePointerIdRef = useRef<number | null>(null);
@@ -106,12 +107,22 @@ export const FolioColorPicker: React.FC<FolioColorPickerProps> = ({
     if (prev === paramKey && draggingParam !== paramKey) {
       setDragPart(null);
       activePointerIdRef.current = null;
+      svRectRef.current = null;
     }
   }, [draggingParam, paramKey]);
 
   useEffect(() => {
     containerRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [id, paramKey]);
+
+  useEffect(() => {
+    if (dragPart !== 'sv') return;
+    const invalidateRect = () => {
+      svRectRef.current = null;
+    };
+    window.addEventListener('resize', invalidateRect);
+    return () => window.removeEventListener('resize', invalidateRect);
+  }, [dragPart]);
 
   useEffect(() => {
     return () => {
@@ -143,8 +154,8 @@ export const FolioColorPicker: React.FC<FolioColorPickerProps> = ({
     }
   };
 
-  const updateSvFromClient = (clientX: number, clientY: number) => {
-    const rect = svRef.current?.getBoundingClientRect();
+  const updateSvFromClient = (clientX: number, clientY: number, cachedRect?: DOMRect | null) => {
+    const rect = cachedRect ?? svRectRef.current ?? svRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return;
     const s = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const v = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / rect.height));
@@ -156,6 +167,8 @@ export const FolioColorPicker: React.FC<FolioColorPickerProps> = ({
     e.preventDefault();
     svRef.current?.focus({ preventScroll: true });
     activePointerIdRef.current = e.pointerId;
+    const rect = svRef.current?.getBoundingClientRect() ?? null;
+    svRectRef.current = rect;
     try {
       svRef.current?.setPointerCapture?.(e.pointerId);
     } catch {
@@ -164,13 +177,13 @@ export const FolioColorPicker: React.FC<FolioColorPickerProps> = ({
     setDragPart('sv');
     setIsDragging(true);
     setDraggingParam(paramKey);
-    updateSvFromClient(e.clientX, e.clientY);
+    updateSvFromClient(e.clientX, e.clientY, rect);
   };
 
   const handleSvPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (dragPart !== 'sv') return;
     if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
-    updateSvFromClient(e.clientX, e.clientY);
+    updateSvFromClient(e.clientX, e.clientY, svRectRef.current);
   };
 
   const endSvDrag = (e?: React.PointerEvent<HTMLDivElement>) => {
@@ -183,6 +196,7 @@ export const FolioColorPicker: React.FC<FolioColorPickerProps> = ({
       }
     }
     activePointerIdRef.current = null;
+    svRectRef.current = null;
     setDragPart(null);
     setIsDragging(false);
     setDraggingParam(null);

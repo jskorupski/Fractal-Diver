@@ -214,13 +214,13 @@ describe('App Component', () => {
     render(<App />);
     expect(screen.queryByText(/2-Finger Drag or Shift\+Drag to Pan/i)).toBeNull();
     expect(screen.getByTestId('help-button')).toBeInTheDocument();
-    expect(screen.getByTestId('help-dialog')).not.toHaveAttribute('open');
+    expect(screen.queryByTestId('help-dialog')).toBeNull();
 
     // Clicking ? button opens native <dialog> via showModal() with full controls documentation
     await act(async () => {
       fireEvent.click(screen.getByTestId('help-button'));
     });
-    const dialog = screen.getByTestId('help-dialog') as HTMLDialogElement;
+    const dialog = (await screen.findByTestId('help-dialog')) as HTMLDialogElement;
     expect(dialog.open).toBe(true);
     expect(screen.getByRole('heading', { name: /Navigation Guide/i })).toBeInTheDocument();
     expect(screen.getByText(/Orbit \/ Rotate/i)).toBeInTheDocument();
@@ -504,11 +504,12 @@ describe('App Component', () => {
 
   it('handles screenshot capture and displays actual native resolution in capture overlay', async () => {
     const screenshotUtils = await import('./utils/screenshot');
-    vi.spyOn(screenshotUtils, 'getWallpaperDimensions').mockReturnValue({
-      finalWidth: 1440,
-      finalHeight: 900,
-      renderWidth: 2880,
-      renderHeight: 1800,
+    const origDpr = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+    const origScreen = Object.getOwnPropertyDescriptor(window, 'screen');
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
+    Object.defineProperty(window, 'screen', {
+      value: { width: 1440, height: 900 },
+      configurable: true,
     });
     let resolveCapture!: () => void;
     vi.spyOn(screenshotUtils, 'takeWallpaperScreenshot').mockImplementation(
@@ -518,24 +519,29 @@ describe('App Component', () => {
         }),
     );
 
-    render(<App />);
+    try {
+      render(<App />);
 
-    const screenshotButton = screen.getByTitle(/Save Native-Resolution Wallpaper/i);
-    expect(screenshotButton).toBeInTheDocument();
+      const screenshotButton = screen.getByTitle(/Save Native-Resolution Wallpaper/i);
+      expect(screenshotButton).toBeInTheDocument();
 
-    act(() => {
-      fireEvent.click(screenshotButton);
-    });
+      await act(async () => {
+        fireEvent.click(screenshotButton);
+      });
 
-    expect(screen.getByText('Rendering Wallpaper')).toBeInTheDocument();
-    expect(screen.getByText('1440 × 900 px')).toBeInTheDocument();
-    expect(screen.queryByText(/4K|3840 × 2160|ACES/)).toBeNull();
+      expect(screen.getByText('Rendering Wallpaper')).toBeInTheDocument();
+      expect(screen.getByText('1440 × 900 px')).toBeInTheDocument();
+      expect(screen.queryByText(/4K|3840 × 2160|ACES/)).toBeNull();
 
-    await act(async () => {
-      resolveCapture();
-    });
+      await act(async () => {
+        resolveCapture();
+      });
 
-    expect(screenshotUtils.takeWallpaperScreenshot).toHaveBeenCalled();
+      expect(screenshotUtils.takeWallpaperScreenshot).toHaveBeenCalled();
+    } finally {
+      if (origDpr) Object.defineProperty(window, 'devicePixelRatio', origDpr);
+      if (origScreen) Object.defineProperty(window, 'screen', origScreen);
+    }
   });
 
   it('handles 1-finger touch rotation, multi-touch end transition, right-click guard, and window resize quality unlock', async () => {
@@ -1122,9 +1128,8 @@ describe('App Component', () => {
 
     render(<App />);
 
-    // 1. Closed HelpDialog renders bare <dialog> with zero inner DOM children
-    const helpDialog = screen.getByTestId('help-dialog');
-    expect(helpDialog.children.length).toBe(0);
+    // 1. Closed lazy HelpDialog is unmounted initially
+    expect(screen.queryByTestId('help-dialog')).toBeNull();
 
     // 2. Switching between equal-camera fractals (0 Mandelbulb -> 2 Julia) skips redundant isInteracting glide transition
     await act(async () => {

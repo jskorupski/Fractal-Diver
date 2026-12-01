@@ -8,7 +8,11 @@ import {
   type FractalPerfProfile,
   type FractalQualityProfile,
 } from '../fractals/catalog';
-import { quantizeDprValue, stepDownDprValue } from '../utils/dpr';
+import {
+  UPWARD_DPR_HYSTERESIS,
+  quantizeDprValue,
+  stepDownDprValue,
+} from '../utils/dpr';
 import type { GpuTierId } from '../utils/gpuTier';
 
 /**
@@ -59,6 +63,7 @@ export interface FrameTimeSliceMeta {
   targetSamples?: number;
   isMoving?: boolean;
   isSyntheticFirstFrame?: boolean;
+  gpuProbePending?: boolean;
 }
 
 export interface PerformanceAdaptationOptions {
@@ -74,6 +79,7 @@ export interface PerformanceAdaptationOptions {
   isDeepZoom?: boolean;
   zoom?: number;
   precisionDemand?: number;
+  cameraJumpId?: number;
 }
 
 export interface ExtraFractalState {
@@ -142,6 +148,7 @@ export function inferInteractiveDprSteps(
   if (Math.abs(minInteractiveScale - 0.35 / 0.75) < 0.01) return 3;
   if (
     Math.abs(minInteractiveScale - 0.35 / 1.25) < 0.01 ||
+    Math.abs(minInteractiveScale - 0.375 / 1.25) < 0.01 ||
     (minInteractiveScale < 0.99 &&
       Math.abs(minInteractiveScale * 5 - Math.round(minInteractiveScale * 5)) < 1e-3)
   ) {
@@ -318,12 +325,18 @@ export function applyInteractiveDegradation(
   if (remaining > 1.001 && state.interactiveResolutionScale > minInteractiveScale + 1e-6) {
     const prevScale = state.interactiveResolutionScale;
     const prevEff = quantizeInteractiveScale(prevScale, dprSteps, minInteractiveScale);
+    const effMaxDpr = dprSteps / 4;
+    const prevDpr = prevEff * effMaxDpr;
     const desired = Math.max(minInteractiveScale, prevEff / Math.sqrt(remaining));
     let nextScale = quantizeInteractiveScale(desired, dprSteps, minInteractiveScale);
     if (nextScale >= prevEff - 1e-6 && prevEff > minInteractiveScale + 1e-6) {
-      const effMaxDpr = dprSteps / 4;
-      const oneStepDown = stepDownDprValue(prevEff * effMaxDpr) / effMaxDpr;
+      const oneStepDown = stepDownDprValue(prevDpr) / effMaxDpr;
       nextScale = Math.max(minInteractiveScale, oneStepDown);
+    }
+    // Always treat 0.50x as a mandatory waypoint before dropping into sub-0.50x emergency rungs.
+    const nextDpr = nextScale * effMaxDpr;
+    if (prevDpr > 0.5 + 1e-6 && nextDpr < 0.5 - 1e-6) {
+      nextScale = Math.max(minInteractiveScale, 0.5 / effMaxDpr);
     }
     if (nextScale < prevScale - 1e-6) {
       const used = prevEff > nextScale + 1e-6 ? (prevEff / nextScale) ** 2 : 1.0;
@@ -382,6 +395,8 @@ export function applyInteractiveRecovery(
   quality: FractalQualityProfile,
   multiplier: number,
   canRecoverResolutionScale: boolean = true,
+  minInteractiveScale: number = 1.0 / 1.5,
+  dprSteps: number = 4,
 ): boolean {
   let updated = false;
   let budget = 1 / multiplier;
@@ -421,11 +436,43 @@ export function applyInteractiveRecovery(
 
   if (canRecoverResolutionScale && budget > 1.001 && state.interactiveResolutionScale < 1.0) {
     const prevScale = state.interactiveResolutionScale;
-    const nextScale = Math.min(1.0, prevScale * Math.sqrt(budget));
-    if (nextScale > prevScale) {
-      budget /= (nextScale / prevScale) ** 2;
-      state.interactiveResolutionScale = nextScale;
-      updated = true;
+    const prevEff = quantizeInteractiveScale(prevScale, dprSteps, minInteractiveScale);
+    const effMaxDpr = dprSteps / 4;
+    const curDpr = prevEff * effMaxDpr;
+    const desired = Math.min(1.0, prevEff * Math.sqrt(budget));
+    const nextRungDpr = Math.min(
+      effMaxDpr,
+      curDpr < 0.5 - 1e-6
+        ? Math.ceil((curDpr + 1e-4) * 8) / 8
+        : Math.ceil((curDpr + 1e-4) * 4) / 4,
+    );
+    let targetRungDpr = Math.min(
+      effMaxDpr,
+      nextRungDpr,
+      quantizeDprValue(desired * effMaxDpr, false),
+    );
+    if (targetRungDpr <= curDpr + 1e-6 && curDpr < effMaxDpr - 1e-6) {
+      const oneStepUp = Math.min(1.0, nextRungDpr / effMaxDpr);
+      if (desired >= prevEff + (oneStepUp - prevEff) * 0.25 || budget >= 1.05) {
+        targetRungDpr = nextRungDpr;
+      }
+    }
+    if (targetRungDpr > curDpr + 1e-6 || prevScale < prevEff - 1e-6) {
+      let nextScale = targetRungDpr / effMaxDpr;
+      if (targetRungDpr > curDpr + 1e-6 && targetRungDpr < effMaxDpr - 1e-6) {
+        // Clear calculateTargetDpr's UPWARD_DPR_HYSTERESIS while staying strictly below the next rung above targetRungDpr.
+        nextScale = Math.min(1.0, (targetRungDpr + UPWARD_DPR_HYSTERESIS + 0.005) / effMaxDpr);
+      }
+      nextScale = Math.min(1.0, nextScale);
+      if (nextScale > prevScale + 1e-6) {
+        const used =
+          curDpr > 0 && targetRungDpr > curDpr
+            ? (targetRungDpr / curDpr) ** 2
+            : (nextScale / prevScale) ** 2;
+        budget /= Math.max(1.0, used);
+        state.interactiveResolutionScale = nextScale;
+        updated = true;
+      }
     }
   }
 
@@ -601,6 +648,9 @@ export class PerformanceController {
   private lastInteractionState: boolean;
   private lastTierId: GpuTierId | undefined = undefined;
   private lastFractalType: number;
+  private lastCameraJumpId: number | undefined = undefined;
+  private lastPrecisionDemand = 0;
+  private dprDrainFrames = 0;
   private dirty = false;
 
   constructor(
@@ -641,6 +691,7 @@ export class PerformanceController {
     this.smoothedDelta = 1 / 30;
     this.consecutiveSlowCount = 0;
     this.consecutiveSevereStallCount = 0;
+    this.dprDrainFrames = 0;
     if (anchorRateLimit) {
       this.needsRateLimitAnchor = true;
     }
@@ -718,6 +769,28 @@ export class PerformanceController {
     }
 
     const effectiveDemand = options?.precisionDemand ?? options?.zoom;
+    if (options?.cameraJumpId !== undefined) {
+      if (this.lastCameraJumpId !== undefined && options.cameraJumpId !== this.lastCameraJumpId) {
+        if (extra.lastSettledTileCount > 1) {
+          extra.lastSettledTileCount = 1;
+        }
+      }
+      this.lastCameraJumpId = options.cameraJumpId;
+    }
+    if (fractalChanged) {
+      this.lastPrecisionDemand = effectiveDemand && effectiveDemand > 0 ? effectiveDemand : 0;
+    } else if (effectiveDemand !== undefined && effectiveDemand > 0) {
+      if (this.lastPrecisionDemand > 0 && extra.lastSettledTileCount > 1) {
+        const logJump = Math.abs(Math.log2(effectiveDemand / this.lastPrecisionDemand));
+        if (logJump >= 2.0) {
+          extra.lastSettledTileCount =
+            effectiveDemand < this.lastPrecisionDemand * 0.25
+              ? 1
+              : Math.max(1, Math.floor(extra.lastSettledTileCount / 4));
+        }
+      }
+      this.lastPrecisionDemand = effectiveDemand;
+    }
     const zoomTooDeepForF32 =
       effectiveDemand !== undefined && effectiveDemand >= MAX_F32_FALLBACK_ZOOM;
     const valveDisallowed =
@@ -874,6 +947,22 @@ export class PerformanceController {
         ? budgetMs / 1000
         : 1 / 5;
 
+    if (
+      effectiveInteracting &&
+      sliceMeta?.gpuProbePending &&
+      delta <= currentTargetSec * 1.15
+    ) {
+      return 'waiting';
+    }
+
+    if (effectiveInteracting && this.dprDrainFrames > 0) {
+      if (delta <= 0.2) {
+        this.dprDrainFrames -= 1;
+        return 'waiting';
+      }
+      this.dprDrainFrames = 0;
+    }
+
     // Ignore isolated > 500ms wall-clock stalls in interactive mode
     if (effectiveInteracting && delta > 0.5 && this.consecutiveSevereStallCount === 0) {
       this.consecutiveSevereStallCount = 1;
@@ -903,6 +992,7 @@ export class PerformanceController {
         ? Math.max(2, baseWindowSize / 3)
         : baseWindowSize;
       let alpha = 1.0 / Math.min(this.sampleCount, effectiveWindowSize);
+      const fastRecoveryFloor = Math.max(currentTargetSec * 0.65, 0.0185);
 
       if (
         delta > this.smoothedDelta * 1.5 &&
@@ -917,6 +1007,12 @@ export class PerformanceController {
         delta < currentTargetSec * 0.85
       ) {
         alpha = Math.max(alpha, 0.25);
+      } else if (
+        effectiveInteracting &&
+        this.smoothedDelta > fastRecoveryFloor &&
+        delta < fastRecoveryFloor
+      ) {
+        alpha = Math.max(alpha, 0.15);
       }
 
       this.smoothedDelta = this.smoothedDelta * (1 - alpha) + delta * alpha;
@@ -958,12 +1054,18 @@ export class PerformanceController {
         return true;
       }
 
+      const isSample0Or1End =
+        (sliceMeta?.sampleIndex ?? 0) <= 1 &&
+        sliceMeta?.tileIndex !== undefined &&
+        sliceMeta?.tileCount !== undefined &&
+        sliceMeta.tileIndex >= sliceMeta.tileCount - 1;
       if (
-        sliceMeta?.completedAccumulation &&
-        smoothedSliceMs < 0.45 * budgetMs &&
-        extra.lastSettledTileCount > 1
+        extra.lastSettledTileCount > 1 &&
+        ((sliceMeta?.completedAccumulation && smoothedSliceMs < 0.45 * budgetMs) ||
+          (isSample0Or1End && sliceMs < 0.35 * budgetMs && smoothedSliceMs < 0.45 * budgetMs))
       ) {
-        extra.lastSettledTileCount = Math.max(1, Math.floor(extra.lastSettledTileCount / 2));
+        const divisor = smoothedSliceMs < 0.25 * budgetMs ? 4 : 2;
+        extra.lastSettledTileCount = Math.max(1, Math.floor(extra.lastSettledTileCount / divisor));
       }
 
       let isEarlyAtMaxTiles = false;
@@ -1088,28 +1190,50 @@ export class PerformanceController {
     let updated = false;
     if (effectiveInteracting) {
       const prevScale = state.interactiveResolutionScale;
+      const dprSteps = inferInteractiveDprSteps(minInteractiveScale, opts?.maxInteractiveDpr);
+      const effMaxDpr = dprSteps / 4;
       if (multiplier > 1) {
-        const dprSteps = inferInteractiveDprSteps(minInteractiveScale, opts?.maxInteractiveDpr);
-        updated = applyInteractiveDegradation(
-          state,
-          quality,
-          multiplier,
-          minInteractiveScale,
-          dprSteps,
-        );
-        if (state.interactiveResolutionScale < prevScale - 1e-6) {
-          const elapsedSinceStepUp = now - extra.lastDprStepUpAt;
-          if (extra.lastDprStepUpAt > 0 && elapsedSinceStepUp >= 0 && elapsedSinceStepUp < 4000) {
-            extra.dprStepUpStreak = Math.min(2, extra.dprStepUpStreak + 1);
-          } else if (extra.lastDprStepUpAt > 0) {
-            extra.dprStepUpStreak = 0;
+        if (delta > targetFrameTime) {
+          updated = applyInteractiveDegradation(
+            state,
+            quality,
+            multiplier,
+            minInteractiveScale,
+            dprSteps,
+          );
+          if (state.interactiveResolutionScale < prevScale - 1e-6) {
+            const hadRecentStepUp = extra.lastDprStepUpAt > 0;
+            const elapsedSinceStepUp = now - extra.lastDprStepUpAt;
+            if (hadRecentStepUp && elapsedSinceStepUp >= 0 && elapsedSinceStepUp < 4000) {
+              extra.dprStepUpStreak = Math.min(2, extra.dprStepUpStreak + 1);
+            } else if (hadRecentStepUp) {
+              extra.dprStepUpStreak = 0;
+            }
+            extra.lastDprStepUpAt = 0;
+            const prevEff = quantizeInteractiveScale(prevScale, dprSteps, minInteractiveScale);
+            const nextEff = quantizeInteractiveScale(
+              state.interactiveResolutionScale,
+              dprSteps,
+              minInteractiveScale,
+            );
+            const nextDpr = nextEff * effMaxDpr;
+            const effectiveStreak = nextDpr < 0.5 - 1e-6 && !hadRecentStepUp ? 0 : extra.dprStepUpStreak;
+            const baseHoldMs = nextDpr < 0.5 - 1e-6 ? 1000 : 2000;
+            extra.dprStepUpHoldUntil = now + baseHoldMs * (1 << effectiveStreak);
+            const reduction = prevEff > nextEff + 1e-6 ? (prevEff / nextEff) ** 2 : 1.5;
+            this.smoothedDelta = Math.max(targetFrameTime * 0.95, this.smoothedDelta / reduction);
+            this.sampleCount = 0;
+            this.consecutiveSlowCount = 0;
+            this.dprDrainFrames = 2;
           }
-          extra.lastDprStepUpAt = 0;
-          extra.dprStepUpHoldUntil = now + 2000 * (1 << extra.dprStepUpStreak);
         }
       } else {
         maybeDecayDprBackoffStreak();
-        const recoveryHeadroomRatio = state.interactiveResolutionScale < 0.75 ? 0.5 : 0.6;
+        const curDpr =
+          quantizeInteractiveScale(state.interactiveResolutionScale, dprSteps, minInteractiveScale) *
+          effMaxDpr;
+        const recoveryHeadroomRatio =
+          curDpr < 0.5 - 1e-6 ? 0.65 : state.interactiveResolutionScale < 0.75 ? 0.5 : 0.6;
         const dprRecoveryCeiling = Math.max(
           interactiveTargetSec * recoveryHeadroomRatio,
           0.0185,
@@ -1121,9 +1245,25 @@ export class PerformanceController {
           quality,
           multiplier,
           canRecoverResolutionScale,
+          minInteractiveScale,
+          dprSteps,
         );
         if (state.interactiveResolutionScale > prevScale + 1e-6) {
           extra.lastDprStepUpAt = now;
+          const prevEff = quantizeInteractiveScale(prevScale, dprSteps, minInteractiveScale);
+          const nextEff = quantizeInteractiveScale(
+            state.interactiveResolutionScale,
+            dprSteps,
+            minInteractiveScale,
+          );
+          const expansion =
+            prevEff > 1e-6 && nextEff > prevEff + 1e-6 ? (nextEff / prevEff) ** 2 : 1.5;
+          this.smoothedDelta = Math.min(targetFrameTime * 0.95, this.smoothedDelta * expansion);
+          this.sampleCount = 0;
+          this.consecutiveSlowCount = 0;
+          this.consecutiveSevereStallCount = 0;
+          this.dprDrainFrames = 1;
+          extra.dprStepUpHoldUntil = Math.max(extra.dprStepUpHoldUntil, now + 400);
         }
       }
 

@@ -59,6 +59,7 @@ export interface SettledSliceRenderContext {
   setSettleTime: (progress: number) => void;
   onFrameTime: (delta: number, sliceMeta: FrameTimeSliceMeta) => void;
   onScheduleFrame: () => void;
+  onScheduleNextTile?: () => void;
   onResetFrameClock: () => void;
   onSettledIdle: () => void;
 }
@@ -402,7 +403,11 @@ export class AccumScheduler {
           );
           ctx.onFrameTime(gpuDelta, sliceMeta);
           if (!completedAccumulation && ctx.isVisible() && !ctx.isSettledQualityLocked()) {
-            ctx.onScheduleFrame();
+            if (!isLastTileOfSample && ctx.onScheduleNextTile) {
+              ctx.onScheduleNextTile();
+            } else {
+              ctx.onScheduleFrame();
+            }
           } else {
             ctx.onSettledIdle();
             if (completedAccumulation) {

@@ -3,13 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { getFractalDefinition, isValidFractalId } from '../fractals/catalog';
-import {
-  evalFractalDE64Scalars,
-  getItersPerOctave,
-  getMaxCpuIters,
-} from '../fractals/cpu';
-import { type Vec3Like, clampFocusDist, toVec3Tuple } from '../math/precision';
+import { prepareFractalDE64 } from '../fractals/cpu';
+import { type Vec3Like, clampFocusDist } from '../math/precision';
 import { computeViewPeelRaySkip, getViewPeelDepthFrac } from './slicer';
 import {
   DEFAULT_SLICER,
@@ -22,6 +17,8 @@ import {
 } from './state';
 
 export type { ProbeRayOptions, RayProbeResult };
+
+const LOG2_20 = Math.log2(20.0);
 
 /**
  * Raymarches a single ray in IEEE-754 float64 fractal space to determine surface hit distance,
@@ -37,8 +34,32 @@ export function probeRay64(
   slicer: SlicerProbeConfig = DEFAULT_SLICER,
   options?: ProbeRayOptions,
 ): RayProbeResult {
-  const [ox, oy, oz] = toVec3Tuple(origin);
-  const [rawDx, rawDy, rawDz] = toVec3Tuple(dir);
+  let ox: number;
+  let oy: number;
+  let oz: number;
+  if (Array.isArray(origin)) {
+    ox = origin[0];
+    oy = origin[1];
+    oz = origin[2];
+  } else {
+    const oObj = origin as { readonly x: number; readonly y: number; readonly z: number };
+    ox = oObj.x;
+    oy = oObj.y;
+    oz = oObj.z;
+  }
+  let rawDx: number;
+  let rawDy: number;
+  let rawDz: number;
+  if (Array.isArray(dir)) {
+    rawDx = dir[0];
+    rawDy = dir[1];
+    rawDz = dir[2];
+  } else {
+    const dObj = dir as { readonly x: number; readonly y: number; readonly z: number };
+    rawDx = dObj.x;
+    rawDy = dObj.y;
+    rawDz = dObj.z;
+  }
   const dirLen = Math.hypot(rawDx, rawDy, rawDz);
   const safeFocusDist = clampFocusDist(focusDist);
 
@@ -62,16 +83,6 @@ export function probeRay64(
   const slicerOffset = slicer?.offset ?? 0;
   const slicerAxis = slicer?.axis ?? 2;
 
-  const fallback = isValidFractalId(type)
-    ? getFractalDefinition(type).defaults.parameters
-    : undefined;
-  const p1 = Math.fround(params?.param1 ?? fallback?.param1 ?? 1.0);
-  const p2 = Math.fround(params?.param2 ?? fallback?.param2 ?? 0.0);
-  const p3 = Math.fround(params?.param3 ?? fallback?.param3 ?? 0.0);
-
-  const itersPerOctave = getItersPerOctave(type, p1);
-  // Keep CPU depth probe under ~60us per ray even at 1e12x zoom
-  const maxCpuIters = getMaxCpuIters(type, p1);
   const baseIterations = Math.max(1.0, iterations);
   const focalOctaves = resolveFocalOctaves(options?.focalLength);
 
@@ -122,35 +133,42 @@ export function probeRay64(
     }
   }
 
+  const effectiveSlicer: SlicerProbeConfig =
+    effectiveViewPlane && effectiveViewPlane !== slicer?.viewPlane
+      ? { enabled: true, offset: slicerOffset, axis: slicerAxis, viewPlane: effectiveViewPlane }
+      : slicer;
+  const prepared = prepareFractalDE64(type, params, effectiveSlicer);
+  // Keep CPU depth probe under ~60us per ray even at 1e12x zoom
+  const maxCpuIters = prepared.maxCpuIters;
+  const itersPerOctave = prepared.itersPerOctave;
+  const minConeBase = log2Zoom + focalOctaves;
+  const satOctaveReq = (maxCpuIters - baseIterations) / itersPerOctave;
+  const alwaysSaturated = satOctaveReq <= 0.0;
+  const nearT = 0.25 * worldScale;
+  const satVal = alwaysSaturated
+    ? Infinity
+    : worldScale * 5.0 * Math.pow(2.0, minConeBase - satOctaveReq) * (1.0 - 1e-12);
+  // Preserve `Math.max(0.25, tLocal)` cone clamping: if even `nearT` is unsaturated, never saturate at t < nearT.
+  const satMaxT = satVal < nearT ? -1 : satVal;
+
   for (let i = 0; i < maxSteps; i++) {
     const px = ox + dx * t;
     const py = oy + dy * t;
     const pz = oz + dz * t;
 
-    const tLocal = t / worldScale;
-    const coneOctaves = Math.max(
-      0.0,
-      log2Zoom + Math.log2(5.0 / Math.max(0.25, tLocal)) + focalOctaves,
-    );
-    const iterFloat = Math.min(
-      maxCpuIters,
-      Math.max(1.0, baseIterations + coneOctaves * itersPerOctave),
-    );
+    let iterFloat: number;
+    if (alwaysSaturated || t <= satMaxT) {
+      iterFloat = maxCpuIters;
+    } else {
+      const log2Term = t <= nearT ? LOG2_20 : Math.log2((5.0 * worldScale) / t);
+      const coneOctaves = Math.max(0.0, minConeBase + log2Term);
+      iterFloat = Math.min(
+        maxCpuIters,
+        Math.max(1.0, baseIterations + coneOctaves * itersPerOctave),
+      );
+    }
 
-    const signedDist = evalFractalDE64Scalars(
-      type,
-      px,
-      py,
-      pz,
-      p1,
-      p2,
-      p3,
-      iterFloat,
-      slicerEnabled,
-      slicerOffset,
-      slicerAxis,
-      effectiveViewPlane,
-    );
+    const signedDist = prepared.eval(px, py, pz, iterFloat);
     if (!Number.isFinite(signedDist)) {
       return { hit: false, dist: safeFocusDist, steps: i + 1, exhausted: false };
     }

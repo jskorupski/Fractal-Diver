@@ -446,4 +446,37 @@ describe('interaction/kinematics', () => {
       ),
     ).toBeLessThan(0.01);
   });
+
+  it('skips redundant resolveOrbitSession in resolveDiveWithInterior when deep cavity scan already proved isInside', () => {
+    const bulbCfg = FRACTAL_CONFIGS['0'];
+    // Standing close to the Mandelbulb crust at D=0.4 enters the deep cavity scan (deepCand)
+    // which already verified isInside: true, so resolveDiveWithInterior skips re-probing.
+    const view = {
+      ...cameraToLegacy({
+        position: [0, 0, -1.22],
+        rotation: new THREE.Quaternion(),
+        focusDist: 0.4,
+      }),
+      position: [0, 0, -1.22] as [number, number, number],
+      focusDist: 0.4,
+      parameters: { qualityOffset: 0, ...bulbCfg.parameters },
+      slicer: { ...bulbCfg.slicer },
+    };
+    const resolveSpy = vi.fn();
+    const res = resolveDiveWithInterior({
+      viewObj: view,
+      fractalType: 0,
+      clientX: 640,
+      clientY: 360,
+      viewport: VIEWPORT,
+      focalLength: INSPECT_FOCAL_LENGTH,
+      lastPointerPos: null,
+      navMode: 'fly',
+      deps: { resolveOrbitSession: resolveSpy },
+    });
+    expect(res).not.toBeNull();
+    expect(res!.dive.kind).toBe('phase');
+    expect(res!.isInside).toBe(true);
+    expect(resolveSpy).not.toHaveBeenCalled();
+  });
 });

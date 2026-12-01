@@ -106,7 +106,7 @@ export function getDprBounds(
   return { minDpr, maxDpr };
 }
 
-const UPWARD_DPR_HYSTERESIS = 0.05;
+export const UPWARD_DPR_HYSTERESIS = 0.05;
 
 /**
  * Quantizes a raw DPR target to `0.25×` rungs at `>= 0.50×` (and always when settled),

@@ -5,26 +5,19 @@
 
 import { POW2_NEG256 } from '../../math/precision';
 
-/**
- * Pure float64 Apollonian Sphere Packing Distance Estimator matching the WGSL shader math.
- */
-export function evalApollonian64(
+function evalApollonian64Core(
   px: number,
   py: number,
   pz: number,
-  scale: number,
-  twist: number,
-  cellShift: number,
   n: number,
   sf: number,
+  safeScale: number,
+  hasTwist: boolean,
+  canPeriod2: boolean,
+  cT: number,
+  sT: number,
+  hSh: number,
 ): number {
-  const safeScale = Math.max(0.05, Math.abs(scale));
-  const hasTwist = Math.abs(twist) > 1e-12;
-  const hasShift = Math.abs(cellShift) > 1e-12;
-  const canPeriod2 = !hasTwist && !hasShift;
-  const cT = Math.cos(twist);
-  const sT = Math.sin(twist);
-  const hSh = 0.5 + 0.5 * cellShift;
   let zx = px;
   let zy = py;
   let zz = pz;
@@ -94,4 +87,70 @@ export function evalApollonian64(
     return dNext;
   }
   return dPrev + (dNext - dPrev) * sf;
+}
+
+/**
+ * Precomputes parameter trig/constants for repeated Apollonian DE evaluations.
+ */
+export function createApollonianEvaluator64(
+  scale: number,
+  twist: number,
+  cellShift: number,
+): (px: number, py: number, pz: number, n: number, sf: number) => number {
+  const safeScale = Math.max(0.05, Math.abs(scale));
+  const hasTwist = Math.abs(twist) > 1e-12;
+  const hasShift = Math.abs(cellShift) > 1e-12;
+  const canPeriod2 = !hasTwist && !hasShift;
+  const cT = hasTwist ? Math.cos(twist) : 1.0;
+  const sT = hasTwist ? Math.sin(twist) : 0.0;
+  const hSh = 0.5 + 0.5 * cellShift;
+  return (px, py, pz, n, sf) =>
+    evalApollonian64Core(
+      px,
+      py,
+      pz,
+      n,
+      sf,
+      safeScale,
+      hasTwist,
+      canPeriod2,
+      cT,
+      sT,
+      hSh,
+    );
+}
+
+/**
+ * Pure float64 Apollonian Sphere Packing Distance Estimator matching the WGSL shader math.
+ */
+export function evalApollonian64(
+  px: number,
+  py: number,
+  pz: number,
+  scale: number,
+  twist: number,
+  cellShift: number,
+  n: number,
+  sf: number,
+): number {
+  const safeScale = Math.max(0.05, Math.abs(scale));
+  const hasTwist = Math.abs(twist) > 1e-12;
+  const hasShift = Math.abs(cellShift) > 1e-12;
+  const canPeriod2 = !hasTwist && !hasShift;
+  const cT = hasTwist ? Math.cos(twist) : 1.0;
+  const sT = hasTwist ? Math.sin(twist) : 0.0;
+  const hSh = 0.5 + 0.5 * cellShift;
+  return evalApollonian64Core(
+    px,
+    py,
+    pz,
+    n,
+    sf,
+    safeScale,
+    hasTwist,
+    canPeriod2,
+    cT,
+    sT,
+    hSh,
+  );
 }

@@ -369,7 +369,7 @@ describe('App Studio HUD & Navigation', () => {
     await act(async () => {
       fireEvent.keyDown(window, { key: '?' });
     });
-    expect((screen.getByTestId('help-dialog') as HTMLDialogElement).open).toBe(true);
+    expect(((await screen.findByTestId('help-dialog')) as HTMLDialogElement).open).toBe(true);
     fireEvent.wheel(screen.getByTestId('app-container'), { deltaY: -400 });
     expect(bridge.getState().view!.zoom).toBeCloseTo(zoomBeforePanelWheel, 8);
     await act(async () => {

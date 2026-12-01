@@ -10,7 +10,11 @@ import {
   type WebGPURenderer,
 } from 'three/webgpu';
 import { ivec2, screenCoordinate, textureLoad } from 'three/tsl';
-import { getRenderFractalDf64, renderFractalF32 } from '../shaders/fractalEngine';
+import { isValidFractalId } from '../fractals/catalog';
+import {
+  getRenderFractalDf64ForType,
+  getRenderFractalF32ForType,
+} from '../shaders/fractalEngine';
 import {
   buildFractalColorNode,
   createAccumMaterial,
@@ -31,37 +35,50 @@ import {
   setRendererDepthFlag,
 } from './threeWebGpuInterop';
 
+export interface FractalMaterialPair {
+  interactiveMat: MeshBasicNodeMaterial;
+  accumMat: MeshBasicNodeMaterial;
+}
+
+interface FractalPipelineEntry {
+  fractalType: number;
+  f32: FractalMaterialPair;
+  splitDf64: FractalMaterialPair | null;
+  fmaDf64: FractalMaterialPair | null;
+  f32InteractiveReady: boolean;
+  f32AccumReady: boolean;
+  df64InteractiveReady: boolean;
+  df64AccumReady: boolean;
+  hasWarmedF32: boolean;
+  hasWarmedDf64: boolean;
+}
+
+function normalizeFractalId(fractalType: number): number {
+  const id = Math.floor(fractalType);
+  return isValidFractalId(id) ? id : 0;
+}
+
 /**
- * Owns the 35-uniform TSL map, `f32`/`df64`/`fma`/`blit` node materials,
- * initial `compileAsync` warmup, lazy hardware-`FMA` swap, and deferred background
- * alternate-precision pipeline compilation with synchronous renderer state restore.
+ * Owns the 35-uniform TSL map, per-fractal `f32`/`df64`/`fma` + shared `blit` node
+ * materials, initial `compileAsync` warmup, lazy hardware-`FMA` swap, and serialized
+ * background shader compilation with synchronous renderer state restore.
  */
 export class PipelineManager {
   readonly placeholderTex: THREE.DataTexture;
   readonly historyTexNode: ReturnType<typeof textureLoad>;
   readonly blitTexNode: ReturnType<typeof textureLoad>;
   readonly uniforms: FractalUniformMap;
-
-  readonly interactiveF32Mat: MeshBasicNodeMaterial;
-  readonly accumF32Mat: MeshBasicNodeMaterial;
-  readonly splitDf64InteractiveMat: MeshBasicNodeMaterial;
-  readonly splitDf64AccumMat: MeshBasicNodeMaterial;
   readonly blitMat: MeshBasicNodeMaterial;
 
+  private readonly entries = new Map<number, FractalPipelineEntry>();
+  private supportsCompileAsync: boolean | null = null;
+  private compileQueue: Promise<void> | null = null;
+  private fmaProbePromise: Promise<Df64KernelMode> | null = null;
+  private warmRT: RenderTarget | null = null;
+  private warmScene: THREE.Scene | null = null;
+  private warmMesh: THREE.Mesh | null = null;
+
   hasFma = false;
-  fmaMaterials: {
-    interactiveMat: MeshBasicNodeMaterial;
-    accumMat: MeshBasicNodeMaterial;
-  } | null = null;
-
-  activeDf64InteractiveMat: MeshBasicNodeMaterial;
-  activeDf64AccumMat: MeshBasicNodeMaterial;
-
-  f32InteractiveReady = false;
-  f32AccumReady = false;
-  df64InteractiveReady = false;
-  df64AccumReady = false;
-  hasWarmedAlt = false;
 
   constructor(uniformInit: FractalUniformInit) {
     this.placeholderTex = createPlaceholderTex();
@@ -75,26 +92,16 @@ export class PipelineManager {
     );
     this.uniforms = createFractalUniforms(uniformInit);
 
-    // Instantiate the 5 base materials in deterministic order:
-    // 0: interactiveF32Mat, 1: splitDf64InteractiveMat, 2: splitDf64AccumMat, 3: accumF32Mat, 4: blitMat
-    const interactiveF32Mat = new MeshBasicNodeMaterial();
-    interactiveF32Mat.colorNode = buildFractalColorNode(renderFractalF32, this.uniforms) as any;
-    const splitPair = this.createDf64Pair(false);
-    const accumF32Mat = createAccumMaterial(renderFractalF32, this.uniforms, this.historyTexNode);
-    const blitMat = createBlitMaterial(this.blitTexNode);
-
-    this.interactiveF32Mat = interactiveF32Mat;
-    this.splitDf64InteractiveMat = splitPair.interactiveMat;
-    this.splitDf64AccumMat = splitPair.accumMat;
-    this.accumF32Mat = accumF32Mat;
-    this.blitMat = blitMat;
-
-    this.activeDf64InteractiveMat = this.splitDf64InteractiveMat;
-    this.activeDf64AccumMat = this.splitDf64AccumMat;
+    // Instantiate the initial fractal's f32 pair + shared blitMat; df64 pairs are created lazily on demand.
+    const initFractalType = normalizeFractalId(uniformInit.fractalType);
+    const initEntry = this.createEntry(initFractalType);
+    this.entries.set(initFractalType, initEntry);
+    this.blitMat = createBlitMaterial(this.blitTexNode);
   }
 
-  private createDf64Pair(useFma: boolean) {
-    const shaderFn = getRenderFractalDf64(useFma);
+  private createMatPair(
+    shaderFn: ReturnType<typeof getRenderFractalDf64ForType>,
+  ): FractalMaterialPair {
     const interactiveMat = new MeshBasicNodeMaterial();
     interactiveMat.colorNode = buildFractalColorNode(shaderFn, this.uniforms) as any;
     return {
@@ -103,45 +110,102 @@ export class PipelineManager {
     };
   }
 
-  activateKernelMode(kernelMode: Df64KernelMode): void {
-    const hasFma = kernelMode === 'fma';
-    this.hasFma = hasFma;
-    if (hasFma) {
-      if (!this.fmaMaterials) {
-        this.fmaMaterials = this.createDf64Pair(true);
-      }
-      this.activeDf64InteractiveMat = this.fmaMaterials.interactiveMat;
-      this.activeDf64AccumMat = this.fmaMaterials.accumMat;
-    } else {
-      this.activeDf64InteractiveMat = this.splitDf64InteractiveMat;
-      this.activeDf64AccumMat = this.splitDf64AccumMat;
-    }
+  private createEntry(fractalType: number): FractalPipelineEntry {
+    const f32ShaderFn = getRenderFractalF32ForType(fractalType);
+    const f32InteractiveMat = new MeshBasicNodeMaterial();
+    f32InteractiveMat.colorNode = buildFractalColorNode(f32ShaderFn, this.uniforms) as any;
+    const f32AccumMat = createAccumMaterial(f32ShaderFn, this.uniforms, this.historyTexNode);
+
+    const readyDefault = this.supportsCompileAsync === false;
+    return {
+      fractalType,
+      f32: { interactiveMat: f32InteractiveMat, accumMat: f32AccumMat },
+      splitDf64: null,
+      fmaDf64: null,
+      f32InteractiveReady: readyDefault,
+      f32AccumReady: readyDefault,
+      df64InteractiveReady: readyDefault,
+      df64AccumReady: readyDefault,
+      hasWarmedF32: readyDefault,
+      hasWarmedDf64: readyDefault,
+    };
   }
 
-  getActiveMaterials(precisionMode: 0 | 1): {
-    interactiveMat: MeshBasicNodeMaterial;
-    accumMat: MeshBasicNodeMaterial;
-  } {
-    return precisionMode === 1
-      ? {
-          interactiveMat: this.activeDf64InteractiveMat,
-          accumMat: this.activeDf64AccumMat,
-        }
-      : {
-          interactiveMat: this.interactiveF32Mat,
-          accumMat: this.accumF32Mat,
-        };
+  private getOrCreateEntry(fractalType: number): FractalPipelineEntry {
+    const id = normalizeFractalId(fractalType);
+    let entry = this.entries.get(id);
+    if (!entry) {
+      entry = this.createEntry(id);
+      this.entries.set(id, entry);
+    }
+    return entry;
+  }
+
+  private getDf64Pair(entry: FractalPipelineEntry): FractalMaterialPair {
+    if (this.hasFma) {
+      if (!entry.fmaDf64) {
+        entry.fmaDf64 = this.createMatPair(getRenderFractalDf64ForType(entry.fractalType, true));
+      }
+      return entry.fmaDf64;
+    }
+    if (!entry.splitDf64) {
+      entry.splitDf64 = this.createMatPair(getRenderFractalDf64ForType(entry.fractalType, false));
+    }
+    return entry.splitDf64;
+  }
+
+  setFmaProbePromise(promise: Promise<Df64KernelMode> | null): void {
+    this.fmaProbePromise = promise;
+  }
+
+  activateKernelMode(kernelMode: Df64KernelMode): void {
+    this.hasFma = kernelMode === 'fma';
+  }
+
+  getActiveMaterials(fractalType: number, precisionMode: 0 | 1): FractalMaterialPair {
+    const entry = this.getOrCreateEntry(fractalType);
+    return precisionMode === 1 ? this.getDf64Pair(entry) : entry.f32;
+  }
+
+  getF32InteractiveMat(fractalType: number): MeshBasicNodeMaterial {
+    return this.getOrCreateEntry(fractalType).f32.interactiveMat;
+  }
+
+  isF32InteractiveReady(fractalType: number): boolean {
+    return this.getOrCreateEntry(fractalType).f32InteractiveReady;
+  }
+
+  hasWarmedAltFor(fractalType: number, precisionMode: 0 | 1): boolean {
+    const entry = this.getOrCreateEntry(fractalType);
+    return precisionMode === 1 ? entry.hasWarmedF32 : entry.hasWarmedDf64;
   }
 
   resetSessionReadiness(): void {
-    this.hasWarmedAlt = false;
-    this.f32InteractiveReady = false;
-    this.f32AccumReady = false;
-    this.df64InteractiveReady = false;
-    this.df64AccumReady = false;
+    this.supportsCompileAsync = null;
+    this.compileQueue = null;
+    this.fmaProbePromise = null;
+    for (const entry of this.entries.values()) {
+      entry.f32InteractiveReady = false;
+      entry.f32AccumReady = false;
+      entry.df64InteractiveReady = false;
+      entry.df64AccumReady = false;
+      entry.hasWarmedF32 = false;
+      entry.hasWarmedDf64 = false;
+    }
+  }
+
+  disposeWarmResources(): void {
+    if (this.warmScene && this.warmMesh) {
+      this.warmScene.remove(this.warmMesh);
+    }
+    this.warmMesh = null;
+    this.warmScene = null;
+    this.warmRT?.dispose?.();
+    this.warmRT = null;
   }
 
   resolvePrecisionAndTriggerWarmup(input: {
+    fractalType: number;
     rawMode: 0 | 1;
     precisionDemand: number;
     zoomVal: number;
@@ -149,8 +213,13 @@ export class PipelineManager {
     maxF32FallbackZoom: number;
     isActivelyMoving: boolean;
     wantsDirectBranch: boolean;
-    onWarmAlt: () => void;
-  }): { effectivePrecisionMode: 0 | 1; mustWaitForPrecision: boolean } {
+    onWarmMode: (fractalType: number, mode: 0 | 1) => void;
+  }): {
+    effectivePrecisionMode: 0 | 1;
+    mustWaitForPrecision: boolean;
+    mustWaitForFractal: boolean;
+  } {
+    const entry = this.getOrCreateEntry(input.fractalType);
     const requestedMode: 0 | 1 =
       input.isActivelyMoving &&
       input.forceInteractiveF32 &&
@@ -158,51 +227,66 @@ export class PipelineManager {
         ? 0
         : input.rawMode;
 
-    if (
-      !this.hasWarmedAlt &&
-      ((input.rawMode === 1 && (!this.df64InteractiveReady || !this.df64AccumReady)) ||
-        (input.rawMode === 0 && (!this.f32InteractiveReady || !this.f32AccumReady)) ||
-        (requestedMode === 0 && (!this.f32InteractiveReady || !this.f32AccumReady)) ||
-        (input.rawMode === 0 && input.precisionDemand >= 200) ||
-        (input.rawMode === 1 && input.zoomVal <= 8000))
-    ) {
-      input.onWarmAlt();
+    const needsDf64Warm =
+      !entry.hasWarmedDf64 &&
+      (!entry.df64InteractiveReady || !entry.df64AccumReady) &&
+      (input.rawMode === 1 || (input.rawMode === 0 && input.precisionDemand >= 200));
+    if (needsDf64Warm) {
+      input.onWarmMode(entry.fractalType, 1);
+    }
+
+    const needsF32Warm =
+      !entry.hasWarmedF32 &&
+      (!entry.f32InteractiveReady || !entry.f32AccumReady) &&
+      (input.rawMode === 0 ||
+        requestedMode === 0 ||
+        (input.rawMode === 1 && input.zoomVal <= 8000));
+    if (needsF32Warm) {
+      input.onWarmMode(entry.fractalType, 0);
     }
 
     let effectivePrecisionMode: 0 | 1 = requestedMode;
     if (effectivePrecisionMode === 1) {
       const needDf64Accum = !input.wantsDirectBranch;
       const df64Ready =
-        this.df64InteractiveReady && (!needDf64Accum || this.df64AccumReady);
+        entry.df64InteractiveReady && (!needDf64Accum || entry.df64AccumReady);
       if (
         !df64Ready &&
-        this.f32InteractiveReady &&
-        (!needDf64Accum || this.f32AccumReady)
+        entry.f32InteractiveReady &&
+        (!needDf64Accum || entry.f32AccumReady)
       ) {
         effectivePrecisionMode = 0;
       }
     } else {
       const needF32Accum = !input.wantsDirectBranch;
       const f32Ready =
-        this.f32InteractiveReady && (!needF32Accum || this.f32AccumReady);
+        entry.f32InteractiveReady && (!needF32Accum || entry.f32AccumReady);
       if (
         !f32Ready &&
-        this.df64InteractiveReady &&
-        (!needF32Accum || this.df64AccumReady)
+        entry.df64InteractiveReady &&
+        (!needF32Accum || entry.df64AccumReady)
       ) {
         effectivePrecisionMode = 1;
       }
     }
 
+    const activeInteractiveReady =
+      effectivePrecisionMode === 1
+        ? entry.df64InteractiveReady
+        : entry.f32InteractiveReady;
+    const mustWaitForFractal = !activeInteractiveReady;
+
     const mustWaitForPrecision =
       requestedMode !== effectivePrecisionMode ||
       (!input.wantsDirectBranch &&
-        (effectivePrecisionMode === 1 ? !this.df64AccumReady : !this.f32AccumReady));
+        (effectivePrecisionMode === 1 ? !entry.df64AccumReady : !entry.f32AccumReady));
 
-    return { effectivePrecisionMode, mustWaitForPrecision };
+    return { effectivePrecisionMode, mustWaitForPrecision, mustWaitForFractal };
   }
 
   compileInitialPipelines(ctx: {
+    fractalType: number;
+    initPrecision: 0 | 1;
     renderer: WebGPURenderer;
     scene: THREE.Scene;
     camera: THREE.OrthographicCamera;
@@ -214,6 +298,8 @@ export class PipelineManager {
     onFinishReady: () => void;
   }): void {
     const {
+      fractalType,
+      initPrecision,
       renderer,
       scene,
       camera,
@@ -225,23 +311,32 @@ export class PipelineManager {
       onFinishReady,
     } = ctx;
 
+    const entry = this.getOrCreateEntry(fractalType);
     const markInitInteractiveReady = () => {
-      if (initInteractiveMat === this.activeDf64InteractiveMat) this.df64InteractiveReady = true;
-      else this.f32InteractiveReady = true;
+      if (initPrecision === 1) entry.df64InteractiveReady = true;
+      else entry.f32InteractiveReady = true;
     };
     const markInitAccumReady = () => {
-      if (initAccumMat === this.activeDf64AccumMat) this.df64AccumReady = true;
-      else this.f32AccumReady = true;
+      if (initPrecision === 1) entry.df64AccumReady = true;
+      else entry.f32AccumReady = true;
     };
 
-    if (!hasCompileAsync(renderer)) {
-      this.f32InteractiveReady = true;
-      this.f32AccumReady = true;
-      this.df64InteractiveReady = true;
-      this.df64AccumReady = true;
+    this.supportsCompileAsync = hasCompileAsync(renderer);
+    if (!this.supportsCompileAsync) {
+      for (const e of this.entries.values()) {
+        e.f32InteractiveReady = true;
+        e.f32AccumReady = true;
+        e.df64InteractiveReady = true;
+        e.df64AccumReady = true;
+        e.hasWarmedF32 = true;
+        e.hasWarmedDf64 = true;
+      }
       onFinishReady();
       return;
     }
+
+    if (initPrecision === 1) entry.hasWarmedDf64 = true;
+    else entry.hasWarmedF32 = true;
 
     (async () => {
       const prevDepth = getRendererDepthFlag(renderer);
@@ -288,14 +383,16 @@ export class PipelineManager {
     })();
   }
 
-  warmAltPipelines(ctx: {
+  warmFractalMode(ctx: {
+    fractalType: number;
+    mode: 0 | 1;
     renderer: WebGPURenderer;
     camera: THREE.OrthographicCamera;
     geometry: THREE.PlaneGeometry | null;
     rtOptions: ReturnType<typeof createAccumRtOptions>;
-    initInteractiveMat: MeshBasicNodeMaterial;
     sessionActive: () => boolean;
     isReady: () => boolean;
+    getCurrentFractalType: () => number;
     getCurrentPrecisionMode: () => 0 | 1;
     getForceInteractiveF32: () => boolean;
     isVisible: () => boolean;
@@ -303,13 +400,15 @@ export class PipelineManager {
     onScheduleFrame: () => void;
   }): void {
     const {
+      fractalType,
+      mode,
       renderer,
       camera,
       geometry,
       rtOptions,
-      initInteractiveMat,
       sessionActive,
       isReady,
+      getCurrentFractalType,
       getCurrentPrecisionMode,
       getForceInteractiveF32,
       isVisible,
@@ -317,134 +416,220 @@ export class PipelineManager {
       onScheduleFrame,
     } = ctx;
 
-    if (
-      this.hasWarmedAlt ||
-      !sessionActive() ||
-      !hasCompileAsync(renderer) ||
-      !geometry
-    ) {
+    const id = normalizeFractalId(fractalType);
+    const entry = this.getOrCreateEntry(id);
+
+    if (!sessionActive() || !hasCompileAsync(renderer) || !geometry) {
       return;
     }
-    this.hasWarmedAlt = true;
+    const alreadyDone =
+      mode === 1
+        ? entry.hasWarmedDf64 || (entry.df64InteractiveReady && entry.df64AccumReady)
+        : entry.hasWarmedF32 || (entry.f32InteractiveReady && entry.f32AccumReady);
+    if (alreadyDone) {
+      if (mode === 1) entry.hasWarmedDf64 = true;
+      else entry.hasWarmedF32 = true;
+      return;
+    }
+    if (mode === 1) entry.hasWarmedDf64 = true;
+    else entry.hasWarmedF32 = true;
 
-    const altMode: 0 | 1 = initInteractiveMat === this.activeDf64InteractiveMat ? 0 : 1;
-    const altInteractiveMat =
-      altMode === 0 ? this.interactiveF32Mat : this.activeDf64InteractiveMat;
-    const altAccumMat = altMode === 0 ? this.accumF32Mat : this.activeDf64AccumMat;
-
-    const markAltInteractiveReady = () => {
-      if (altMode === 1) this.df64InteractiveReady = true;
-      else this.f32InteractiveReady = true;
+    const markInteractiveReady = () => {
+      if (mode === 1) entry.df64InteractiveReady = true;
+      else entry.f32InteractiveReady = true;
     };
-    const markAltAccumReady = () => {
-      if (altMode === 1) this.df64AccumReady = true;
-      else this.f32AccumReady = true;
+    const markAccumReady = () => {
+      if (mode === 1) entry.df64AccumReady = true;
+      else entry.f32AccumReady = true;
     };
 
-    const warmMesh = new THREE.Mesh(geometry, altInteractiveMat);
-    const warmScene = new THREE.Scene();
-    warmScene.add(warmMesh);
-    let warmRT: RenderTarget | null = null;
+    const priorQueue = this.compileQueue;
+    const runWarm = async () => {
+      if (priorQueue) {
+        await priorQueue;
+        if (!sessionActive()) return;
+        if (normalizeFractalId(getCurrentFractalType()) !== id) {
+          if (mode === 1) {
+            entry.hasWarmedDf64 = entry.df64InteractiveReady && entry.df64AccumReady;
+          } else {
+            entry.hasWarmedF32 = entry.f32InteractiveReady && entry.f32AccumReady;
+          }
+          return;
+        }
+      }
 
-    (async () => {
+      if (mode === 1 && this.fmaProbePromise) {
+        await this.fmaProbePromise;
+        if (!sessionActive()) return;
+        if (normalizeFractalId(getCurrentFractalType()) !== id) {
+          entry.hasWarmedDf64 = entry.df64InteractiveReady && entry.df64AccumReady;
+          return;
+        }
+      }
+
+      const pair = mode === 1 ? this.getDf64Pair(entry) : entry.f32;
+      let warmMesh = this.warmMesh;
+      let warmScene = this.warmScene;
+      if (!warmMesh || !warmScene) {
+        warmMesh = new THREE.Mesh(geometry, pair.interactiveMat);
+        warmScene = new THREE.Scene();
+        warmScene.add(warmMesh);
+        this.warmMesh = warmMesh;
+        this.warmScene = warmScene;
+      } else {
+        if (warmMesh.geometry !== geometry) {
+          warmMesh.geometry = geometry;
+        }
+        warmMesh.material = pair.interactiveMat;
+      }
+
       try {
         if (!sessionActive()) return;
-        const savedDepth = getRendererDepthFlag(renderer);
-        const savedTone = renderer.toneMapping;
-        const savedColorSpace = renderer.outputColorSpace;
+        const interactiveReady =
+          mode === 1 ? entry.df64InteractiveReady : entry.f32InteractiveReady;
 
-        let pInteractive: Promise<unknown> | undefined;
-        try {
-          renderer.setRenderTarget?.(getScreenCompileTarget(renderer));
-          pInteractive = compileSceneAsync(renderer, warmScene, camera);
-        } finally {
-          if (sessionActive()) {
-            if (savedDepth !== undefined) setRendererDepthFlag(renderer, savedDepth);
-            renderer.toneMapping = savedTone;
-            renderer.outputColorSpace = savedColorSpace;
-            renderer.setRenderTarget?.(null);
-          }
-        }
-        await pInteractive;
-        if (!sessionActive()) return;
-        markAltInteractiveReady();
-        if (
-          isReady() &&
-          isVisible() &&
-          (getCurrentPrecisionMode() === altMode ||
-            (altMode === 0 && getForceInteractiveF32()))
-        ) {
-          onScheduleFrame();
-        }
+        if (!interactiveReady) {
+          const savedDepth = getRendererDepthFlag(renderer);
+          const savedTone = renderer.toneMapping;
+          const savedColorSpace = renderer.outputColorSpace;
 
-        warmMesh.material = altAccumMat;
-        warmRT = new RenderTarget(1, 1, rtOptions);
-        initRenderTargetSafe(renderer, warmRT);
-        let pAccum: Promise<unknown> | undefined;
-        const curDepth = getRendererDepthFlag(renderer);
-        const curTone = renderer.toneMapping;
-        const curColorSpace = renderer.outputColorSpace;
-        try {
-          setRendererDepthFlag(renderer, false);
-          renderer.toneMapping = THREE.NoToneMapping;
-          renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-          renderer.setRenderTarget?.(warmRT);
-          pAccum = compileSceneAsync(renderer, warmScene, camera);
-        } finally {
-          if (sessionActive()) {
-            if (curDepth !== undefined) setRendererDepthFlag(renderer, curDepth);
-            renderer.toneMapping = curTone;
-            renderer.outputColorSpace = curColorSpace;
-            renderer.setRenderTarget?.(null);
+          let pInteractive: Promise<unknown> | undefined;
+          try {
+            renderer.setRenderTarget?.(getScreenCompileTarget(renderer));
+            pInteractive = compileSceneAsync(renderer, warmScene, camera);
+          } finally {
+            if (sessionActive()) {
+              if (savedDepth !== undefined) setRendererDepthFlag(renderer, savedDepth);
+              renderer.toneMapping = savedTone;
+              renderer.outputColorSpace = savedColorSpace;
+              renderer.setRenderTarget?.(null);
+            }
           }
-        }
-        await pAccum;
-        if (!sessionActive()) return;
-        markAltAccumReady();
-        if (isReady() && getCurrentPrecisionMode() === altMode) {
-          onAltAccumInvalidated();
-          if (isVisible()) {
+          await pInteractive;
+          if (!sessionActive()) return;
+          markInteractiveReady();
+          if (
+            isReady() &&
+            isVisible() &&
+            normalizeFractalId(getCurrentFractalType()) === id &&
+            (getCurrentPrecisionMode() === mode ||
+              (mode === 0 && getForceInteractiveF32()) ||
+              !(getCurrentPrecisionMode() === 1
+                ? entry.df64InteractiveReady
+                : entry.f32InteractiveReady))
+          ) {
             onScheduleFrame();
           }
         }
-      } catch {
-        // Non-fatal pre-warm fallback: alternate precision pipeline compiles on demand
-        if (sessionActive()) {
-          markAltInteractiveReady();
-          markAltAccumReady();
-          if (isReady() && getCurrentPrecisionMode() === altMode) {
+
+        if (normalizeFractalId(getCurrentFractalType()) !== id) {
+          if (mode === 1) {
+            entry.hasWarmedDf64 = entry.df64InteractiveReady && entry.df64AccumReady;
+          } else {
+            entry.hasWarmedF32 = entry.f32InteractiveReady && entry.f32AccumReady;
+          }
+          return;
+        }
+
+        const accumReady = mode === 1 ? entry.df64AccumReady : entry.f32AccumReady;
+        if (!accumReady) {
+          warmMesh.material = pair.accumMat;
+          let warmRT = this.warmRT;
+          if (!warmRT) {
+            warmRT = new RenderTarget(1, 1, rtOptions);
+            initRenderTargetSafe(renderer, warmRT);
+            this.warmRT = warmRT;
+          }
+          let pAccum: Promise<unknown> | undefined;
+          const curDepth = getRendererDepthFlag(renderer);
+          const curTone = renderer.toneMapping;
+          const curColorSpace = renderer.outputColorSpace;
+          try {
+            setRendererDepthFlag(renderer, false);
+            renderer.toneMapping = THREE.NoToneMapping;
+            renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+            renderer.setRenderTarget?.(warmRT);
+            pAccum = compileSceneAsync(renderer, warmScene, camera);
+          } finally {
+            if (sessionActive()) {
+              if (curDepth !== undefined) setRendererDepthFlag(renderer, curDepth);
+              renderer.toneMapping = curTone;
+              renderer.outputColorSpace = curColorSpace;
+              renderer.setRenderTarget?.(null);
+            }
+          }
+          await pAccum;
+          if (!sessionActive()) return;
+          markAccumReady();
+          if (
+            isReady() &&
+            normalizeFractalId(getCurrentFractalType()) === id &&
+            getCurrentPrecisionMode() === mode
+          ) {
             onAltAccumInvalidated();
+            if (isVisible()) {
+              onScheduleFrame();
+            }
+          }
+        }
+      } catch {
+        // Non-fatal pre-warm fallback: pipeline compiles on demand
+        if (sessionActive()) {
+          markInteractiveReady();
+          markAccumReady();
+          if (
+            isReady() &&
+            normalizeFractalId(getCurrentFractalType()) === id &&
+            getCurrentPrecisionMode() === mode
+          ) {
+            onAltAccumInvalidated();
+            if (isVisible()) {
+              onScheduleFrame();
+            }
           } else if (
             isReady() &&
             isVisible() &&
-            altMode === 0 &&
+            normalizeFractalId(getCurrentFractalType()) === id &&
+            mode === 0 &&
             getForceInteractiveF32()
           ) {
             onScheduleFrame();
           }
         }
-      } finally {
-        warmScene.remove(warmMesh);
-        warmRT?.dispose?.();
       }
-    })();
+    };
+
+    const tracked = runWarm().finally(() => {
+      if (this.compileQueue === tracked) {
+        this.compileQueue = null;
+      }
+    });
+    this.compileQueue = tracked;
   }
 
   /**
-   * Disposes all materials and the placeholder texture. Must be called strictly
-   * AFTER ping-pong `RenderTarget`s and `WebGPURenderer` are disposed.
+   * Disposes all materials, reused 1×1 warmup resources, and the placeholder texture.
+   * Must be called strictly AFTER ping-pong `RenderTarget`s and `WebGPURenderer` are disposed.
    */
   dispose(): void {
-    this.interactiveF32Mat.dispose?.();
-    this.accumF32Mat.dispose?.();
-    this.splitDf64InteractiveMat.dispose?.();
-    this.splitDf64AccumMat.dispose?.();
-    this.blitMat.dispose?.();
-    if (this.fmaMaterials) {
-      this.fmaMaterials.interactiveMat.dispose?.();
-      this.fmaMaterials.accumMat.dispose?.();
-      this.fmaMaterials = null;
+    this.disposeWarmResources();
+    this.fmaProbePromise = null;
+    for (const entry of this.entries.values()) {
+      entry.f32.interactiveMat.dispose?.();
+      entry.f32.accumMat.dispose?.();
+      if (entry.splitDf64) {
+        entry.splitDf64.interactiveMat.dispose?.();
+        entry.splitDf64.accumMat.dispose?.();
+        entry.splitDf64 = null;
+      }
+      if (entry.fmaDf64) {
+        entry.fmaDf64.interactiveMat.dispose?.();
+        entry.fmaDf64.accumMat.dispose?.();
+        entry.fmaDf64 = null;
+      }
     }
+    this.entries.clear();
+    this.blitMat.dispose?.();
     this.placeholderTex.dispose?.();
   }
 }

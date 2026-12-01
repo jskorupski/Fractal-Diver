@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { FRACTAL_CONFIGS } from '../constants/fractals';
 import {
@@ -63,6 +63,7 @@ export function resolveViewInside(
     getCpuNavIterations(fractalType, baseIters),
     slicer,
     focalLength,
+    { isInsideOnly: true },
   ).isInside;
 }
 
@@ -230,7 +231,7 @@ export function useFractalViews({
         updates.offset !== undefined ||
         updates.rotation !== undefined;
 
-      patchFractalView(fractalType, (current) => ({
+      patchFractalView(fractalTypeRef.current, (current) => ({
         ...current,
         ...(hasCamChange ? applyCameraUpdate(current, updates) : {}),
         parameters: updates.parameters ? { ...current.parameters, ...updates.parameters } : current.parameters,
@@ -240,7 +241,7 @@ export function useFractalViews({
           : current.renderConfig,
       }));
     },
-    [fractalType, patchFractalView, setIsSettledQualityLocked, settleTimeRef],
+    [patchFractalView, setIsSettledQualityLocked, settleTimeRef],
   );
 
   const setFractalViewsFromInteraction = useCallback<
@@ -272,9 +273,9 @@ export function useFractalViews({
 
   const handleGestureWaypoint = useCallback(
     (snapView: FractalViewState) => {
-      pushViewToHistory(fractalType, snapView);
+      pushViewToHistory(fractalTypeRef.current, snapView);
     },
-    [fractalType, pushViewToHistory],
+    [pushViewToHistory],
   );
 
   const restoreDecodedView = useCallback(
@@ -383,18 +384,19 @@ export function useFractalViews({
   const handleStepForward = useCallback(() => stepHistory('forward'), [stepHistory]);
 
   const resetView = useCallback(() => {
-    const configKey = fractalType.toString();
+    const curType = fractalTypeRef.current;
+    const configKey = curType.toString();
     const config = FRACTAL_CONFIGS[configKey];
     if (config) {
-      const curView = fractalViewsRef.current[fractalType];
+      const curView = fractalViewsRef.current[curType];
       if (
         curView &&
         isWaypointDistinct(
-          createWaypoint(fractalType, curView),
-          createWaypoint(fractalType, buildDefaultViewState(configKey)),
+          createWaypoint(curType, curView),
+          createWaypoint(curType, buildDefaultViewState(configKey)),
         )
       ) {
-        pushViewToHistory(fractalType, curView);
+        pushViewToHistory(curType, curView);
       }
       setIsInsideFractal(false);
       resetTilesAndRef();
@@ -409,7 +411,7 @@ export function useFractalViews({
         renderConfig: DEFAULT_RENDER_CONFIG,
       });
     }
-  }, [fractalType, pushViewToHistory, resetTilesAndRef, startCameraTransition, updateCurrentView]);
+  }, [pushViewToHistory, resetTilesAndRef, startCameraTransition, updateCurrentView]);
 
   const handleSelectFractal = useCallback(
     (type: number) => {
@@ -462,41 +464,69 @@ export function useFractalViews({
     );
   }, [syncInsideForView, updateCurrentView]);
 
-  return {
-    fractalType,
-    setFractalType,
-    fractalTypeRef,
-    fractalViews,
-    setFractalViews,
-    fractalViewsRef,
-    currentView: fractalViews[fractalType],
-    viewHistory,
-    setViewHistory,
-    viewHistoryRef,
-    redoHistory,
-    setRedoHistory,
-    redoHistoryRef,
-    cameraJumpId,
-    setCameraJumpId,
-    keyboardDragResetNonce,
-    setKeyboardDragResetNonce,
-    isInsideFractal,
-    setIsInsideFractal,
-    isInsideFractalRef,
-    interactiveIterationsRef,
-    getActiveFocalLength,
-    syncViewContext,
-    syncInsideForView,
-    patchFractalView,
-    updateCurrentView,
-    setFractalViewsFromInteraction,
-    pushViewToHistory,
-    handleGestureWaypoint,
-    restoreDecodedView,
-    handleStepBack,
-    handleStepForward,
-    handleSelectFractal,
-    resetView,
-    handleResetParams,
-  };
+  const currentView = fractalViews[fractalType];
+
+  return useMemo(
+    () => ({
+      fractalType,
+      setFractalType,
+      fractalTypeRef,
+      fractalViews,
+      setFractalViews,
+      fractalViewsRef,
+      currentView,
+      viewHistory,
+      setViewHistory,
+      viewHistoryRef,
+      redoHistory,
+      setRedoHistory,
+      redoHistoryRef,
+      cameraJumpId,
+      setCameraJumpId,
+      keyboardDragResetNonce,
+      setKeyboardDragResetNonce,
+      isInsideFractal,
+      setIsInsideFractal,
+      isInsideFractalRef,
+      interactiveIterationsRef,
+      getActiveFocalLength,
+      syncViewContext,
+      syncInsideForView,
+      patchFractalView,
+      updateCurrentView,
+      setFractalViewsFromInteraction,
+      pushViewToHistory,
+      handleGestureWaypoint,
+      restoreDecodedView,
+      handleStepBack,
+      handleStepForward,
+      handleSelectFractal,
+      resetView,
+      handleResetParams,
+    }),
+    [
+      fractalType,
+      fractalViews,
+      currentView,
+      viewHistory,
+      redoHistory,
+      cameraJumpId,
+      keyboardDragResetNonce,
+      isInsideFractal,
+      getActiveFocalLength,
+      syncViewContext,
+      syncInsideForView,
+      patchFractalView,
+      updateCurrentView,
+      setFractalViewsFromInteraction,
+      pushViewToHistory,
+      handleGestureWaypoint,
+      restoreDecodedView,
+      handleStepBack,
+      handleStepForward,
+      handleSelectFractal,
+      resetView,
+      handleResetParams,
+    ],
+  );
 }

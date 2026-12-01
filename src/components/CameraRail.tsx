@@ -28,7 +28,7 @@ interface CameraRailProps {
 }
 
 /** Right-side vernier navigation rail for Powers-of-Ten zoom, Fit, and Fly mode thrusters. */
-export const CameraRail: React.FC<CameraRailProps> = ({
+export const CameraRail: React.FC<CameraRailProps> = React.memo(({
   navMode,
   flyHoldDir,
   isFlyHolding,
@@ -187,4 +187,4 @@ export const CameraRail: React.FC<CameraRailProps> = ({
       </button>
     </aside>
   );
-};
+});

@@ -57,7 +57,7 @@ interface SlicerPanelProps {
   setDraggingParam: (param: string | null) => void;
 }
 
-export const SlicerPanel: React.FC<SlicerPanelProps> = ({
+export const SlicerPanel: React.FC<SlicerPanelProps> = React.memo(({
   open,
   enabled,
   offset,
@@ -185,4 +185,4 @@ export const SlicerPanel: React.FC<SlicerPanelProps> = ({
       </div>
     </DockPanelShell>
   );
-};
+});

@@ -18,10 +18,10 @@ flowchart LR
   Engine --> Shader["Modular WGSL Shaders\n(3-Limb Eye + Fractal DE + HDR)"]
 ```
 
-1. **React HUD & Gesture State (`src/components/`, `src/hooks/`, `src/interaction/`)**: Captures pointer, wheel, pinch, keyboard, and Sculpt/Slicer slider inputs into framework-free interaction kinematics.
-2. **64-Bit CPU Camera & Physics (`src/camera/`, `src/fractals/cpu/`, `src/math/`)**: Stores the eye coordinate, quaternion orientation, and focal scale in IEEE-754 `float64`. Mirrors all six fractal distance functions on the CPU so zoom picking, pan cushioning, orbiting, and Fly thrusters run instantaneously without stalling the GPU pipeline.
-3. **WebGPU Engine & Adaptive Controller (`src/engine/`, `src/utils/`)**: Manages the `WebGPURenderer` canvas, ping-pong floating-point accumulation targets, horizontal scissor tiling, hardware tier classification, adaptive resolution/budget scaling, and offscreen tiled JPEG wallpaper exports (`src/utils/screenshot.ts`).
-4. **Composable WGSL Shaders (`src/shaders/`, `src/fractals/catalog.ts`, `src/renderConfig/`)**: Generates single-precision (`f32`), double-float (`df64`, with startup hardware-`FMA` vs. bitwise-`SPLIT` selection), and 72-bit triple-float (`tf`, Menger Sponge) shaders from shared math, slicing, raymarching, shading, and per-fractal modules.
+1. **React HUD & Gesture State (`src/components/`, `src/hooks/`, `src/interaction/`)**: Captures pre-throttled pointer, wheel (`deltaMode === 2`-gated layout bounds), pinch, keyboard, and Sculpt/Slicer slider inputs into framework-free interaction kinematics, backed by memoized hooks/panels, cached `FolioColorPicker` drag geometry, and `React.lazy` `DebugPanel`/`HelpDialog` overlays.
+2. **64-Bit CPU Camera & Physics (`src/camera/`, `src/fractals/cpu/`, `src/math/`)**: Stores the eye coordinate, quaternion orientation, and focal scale in IEEE-754 `float64` (with `WeakMap`-cached `readCameraState` snapshots). Precomputes quantized fractal evaluators (`prepareFractalDE64`) and fast inside-only orbit checks (`isInsideOnly`) so zoom picking, pan cushioning, orbiting, and Fly thrusters run instantaneously without stalling the GPU pipeline.
+3. **WebGPU Engine & Adaptive Controller (`src/engine/`, `src/utils/`)**: Manages the `WebGPURenderer` canvas, lazy `df64` pipeline allocation, concurrent `1×` hardware-`FMA` probing, `WeakMap`-cached uniform/signature packing, ping-pong floating-point accumulation targets, `MessageChannel`-paced horizontal scissor tiling, hardware tier classification, adaptive resolution/budget scaling, and dynamically imported offscreen tiled JPEG wallpaper exports (`src/utils/screenshot.ts`).
+4. **Composable WGSL Shaders (`src/shaders/`, `src/fractals/catalog.ts`, `src/renderConfig/`)**: Generates per-fractal specialized single-precision (`f32`), double-float (`df64`, with startup hardware-`FMA` vs. bitwise-`SPLIT` selection), and 72-bit triple-float (`tf`, Menger Sponge) shaders—pruning unused helpers and specializing exact vs. conservative steppers—from shared math, slicing, raymarching, shading, and per-fractal modules.
 
 ---
 
@@ -31,11 +31,11 @@ flowchart LR
 | :--- | :--- |
 | `src/fractals/catalog.ts` | Single source of truth defining all 6 fractals (`0..5`): metadata, SVG emblem layers, sculpting parameter bounds/defaults, mathematical capabilities, and adaptive performance presets. Zero Three.js or React dependencies. |
 | `src/renderConfig/types.ts` | Typed per-view appearance settings (`lighting`, `material`, `atmosphere`, `flags`), safe bounds clamping, and compact sparse diff helpers for shareable URLs. |
-| `src/shaders/` | Modular WGSL shader source (`math/`, `core/`, `fractals/`, pure-TS `assemble.ts`) compiled and symbol-compacted at build time via `wgslCompactPlugin` (`vite.config.ts`). |
-| `src/fractals/cpu/`, `src/camera/`, `src/math/` | Pure TypeScript `float64` distance evaluators, 3-limb precision splitting, ray probing, 4-regime auto-orbit, clearance cushioning, and Fly/Strafe navigation (`src/utils/cpuFractalDE.ts`). |
+| `src/shaders/` | Modular WGSL shader source (`math/`, `core/`, `fractals/`, pure-TS `assemble.ts` with per-fractal dead-helper pruning & stepper specialization) compiled and symbol-compacted at build time via `wgslCompactPlugin` (`vite.config.ts`). |
+| `src/fractals/cpu/`, `src/camera/`, `src/math/` | Pure TypeScript `float64` distance evaluators (`prepareFractalDE64`), 3-limb precision splitting, ray probing, 4-regime auto-orbit (`isInsideOnly`, `SlideOrbitCache`), clearance cushioning, and Fly/Strafe navigation (`src/utils/cpuFractalDE.ts`). |
 | `src/interaction/` | Framework-free drag/pinch/wheel kinematics (`kinematics.ts`) and state machines (`gestureMachine.ts`). |
 | `src/engine/` | Decoupled WebGPU lifecycle (`fractalRenderSession.ts`, `pipelineManager.ts`, `accumScheduler.ts`, `cameraSmoother.ts`, `viewportSizer.ts`, `performanceController.ts`). |
-| `src/components/` & `src/hooks/` | Thin React composition (`App.tsx`) and Focused Copperplate Folio UI components (`UtilityBar`, `CameraRail`, `StudioDock`, `RefiningStatusChip`, `ParameterControls`, `FolioColorPicker`, `SlicerControls`, `DebugPanel`, `HelpDialog`). |
+| `src/components/` & `src/hooks/` | Thin React composition (`App.tsx`) with memoized hooks and Copperplate Folio UI components (`UtilityBar`, `CameraRail`, `StudioDock`, `RefiningStatusChip`, `ParameterControls`, `FolioColorPicker`, `SlicerControls`, plus `React.lazy` `DebugPanel` & `HelpDialog`). |
 | `src/utils/viewHistory.ts` | 24-entry deduplicated Undo/Redo waypoint history plus strict V2 (`#v=`) URL serialization and sanitization. |
 | `scripts/` | Headless Chromium Metal WebGPU automation (`ui-probe.ts`, `perf-probe.ts`) and SVG/ICO/OG card generator (`generate-icons.ts`). |
 
@@ -68,6 +68,6 @@ Because Fractal Diver derives UI controls, shader dispatching, and CPU physics f
 
 ## 5. Testing, Offline PWA & Verification
 
-- **Unit & Parity Tests (`npm test`)**: Vitest runs 43 suites covering catalog invariants, CPU `float64` physics, camera/interaction kinematics, React UI/persistence, SEO/PWA headers/bundle budgets, and an in-memory WGSL-to-JS CPU transpiler (`src/shaders/fractalEngine.test.ts`) that executes all four compacted production shaders up to $10^{12}\times$ magnification.
+- **Unit & Parity Tests (`npm test`)**: Vitest runs 44 suites covering catalog invariants, CPU `float64` physics, camera/interaction kinematics, React UI/persistence, SEO/PWA headers/bundle budgets, and an in-memory WGSL-to-JS CPU transpiler (`src/shaders/fractalEngine.test.ts`) that executes all four compacted production shaders up to $10^{12}\times$ magnification.
 - **Hardware WebGPU Probes (`npm run probe:ui`, `npm run probe:catalog`, `npm run probe:perf`)**: Launches headless Chrome WebGPU against a fresh production `dist/` build to audit layout geometry, blackouts, WebGPU console validation warnings, offline Service Worker V2 `#v=` restoration, 0-idle GPU/RAF locking, live interactive FPS, and hardware-accurate 6-fractal `DF64`/`TF72` WebGPU precision (`gpuPrecisionAudit`).
-- **Offline PWA (`public/sw.js`, `src/utils/pwa.ts`)**: Stamps a SHA-256 build cache key at build time (`vite.config.ts`), precaches app shell assets safely, bypasses local dev ports (`:3000`, `:3443`), and preserves camera state across idle-wake updates via `sessionStorage`.
+- **Offline PWA (`public/sw.js`, `src/utils/pwa.ts`)**: Stamps a SHA-256 build cache key at build time (`vite.config.ts`), registers during idle time via `requestIdleCallback`, precaches immutable `/assets/*` with `{ cache: 'default' }` (`'no-cache'` for `/` and manifest), bypasses local dev ports (`:3000`, `:3443`), and preserves camera state across idle-wake updates via `sessionStorage`.

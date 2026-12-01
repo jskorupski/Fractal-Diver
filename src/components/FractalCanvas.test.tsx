@@ -771,7 +771,7 @@ describe('FractalCanvas Component', () => {
 
     try {
       unmount();
-      expect(createdMats.length).toBeGreaterThanOrEqual(5);
+      expect(createdMats.length).toBeGreaterThanOrEqual(3);
       for (const m of createdMats) {
         expect(m.dispose).toHaveBeenCalled();
       }
@@ -1035,12 +1035,12 @@ describe('FractalCanvas Component', () => {
     expect(renderedPrecisionModes[renderedPrecisionModes.length - 1]).toBe(0);
     expect(rafCallbacks.length).toBe(0);
 
-    // Resolve #5 -> disposes 1x1 warmRT, wakes loop, and accumulates cleanly in df64 (1)
+    // Resolve #5 -> keeps reusable 1x1 warmRT for future warmups, wakes loop, and accumulates cleanly in df64 (1)
     await act(async () => {
       pendingResolvers.shift()!();
       await flushMicrotasks();
     });
-    expect(createdRTs[2].dispose).toHaveBeenCalledTimes(1);
+    expect(createdRTs[2].dispose).not.toHaveBeenCalled();
     expect(rafCallbacks.length).toBe(1);
     runNextRaf(2470);
     expect(renderedPrecisionModes[renderedPrecisionModes.length - 1]).toBe(1);
@@ -1055,6 +1055,7 @@ describe('FractalCanvas Component', () => {
     );
 
     unmount();
+    expect(createdRTs[2].dispose).toHaveBeenCalledTimes(1);
 
     // Verify unmount mid-compileAsync never mutates renderer in finally
     compileSnapshots.length = 0;
@@ -1324,11 +1325,11 @@ describe('FractalCanvas Component', () => {
       runNextRaf(160);
       const afterSwitch = renderEvents.slice(beforeSwitchCount);
       expect(afterSwitch.length).toBeGreaterThanOrEqual(2);
-      // Every rendered frame after switching to fractal 1 must use f32 (mode 0, interactiveF32Mat index 0) at macro scale
+      // Every rendered frame after switching to fractal 1 must use fractal 1's own f32 interactiveMat (index 5 after fractal 0's 0..3 + blitMat 4) at macro scale
       for (const ev of afterSwitch) {
         expect(ev.type).toBe(1);
         expect(ev.precisionMode).toBe(0);
-        expect(ev.materialIndex).toBe(0);
+        expect(ev.materialIndex).toBe(5);
         expect(ev.worldScale).toBeGreaterThan(0.5);
       }
 
@@ -1435,9 +1436,9 @@ describe('FractalCanvas Component', () => {
         });
       };
 
-      // Cold paint -> must use df64 interactiveMat (matIndex 1) and never matIndex 0 (f32)
+      // Cold paint -> must use df64 interactiveMat (matIndex 3) and never matIndex 0 (f32)
       runNextRaf(100);
-      expect(renderedMatIndices[0]).toBe(1);
+      expect(renderedMatIndices[0]).toBe(3);
 
       // Enter interactive -> drops DPR to 0.5x and presents live df64 interactive frame
       rerender(
@@ -1476,17 +1477,17 @@ describe('FractalCanvas Component', () => {
       expect(onDprChange).toHaveBeenLastCalledWith(1);
       expect(events).toEqual([]);
 
-      // Settled offscreen tiles accumulate in accumDf64Mat (index 3) until Sample 0's last tile flushes setSize + blit (index 4) together
-      while (!events.some((e) => e.startsWith('render:4'))) {
+      // Settled offscreen tiles accumulate in accumDf64Mat (index 4) until Sample 0's last tile flushes setSize + blit (index 2) together
+      while (!events.some((e) => e.startsWith('render:2'))) {
         runNextRaf(140 + events.length * 16);
       }
       const resizeIdx = events.findIndex((e) => e.startsWith('setPixelRatio:1'));
-      const blitIdx = events.findIndex((e) => e === 'render:4');
+      const blitIdx = events.findIndex((e) => e === 'render:2');
       expect(resizeIdx).toBeGreaterThan(-1);
       expect(blitIdx).toBeGreaterThan(resizeIdx);
       expect(renderedMatIndices.includes(0)).toBe(false);
 
-      // Re-entering interaction defers setSize out of passive effect and paints setSize + render:1 atomically on next rAF
+      // Re-entering interaction defers setSize out of passive effect and paints setSize + render:3 atomically on next rAF
       events.length = 0;
       rerender(
         <FractalCanvas
@@ -1503,8 +1504,8 @@ describe('FractalCanvas Component', () => {
       expect(events).toEqual([]);
       runNextRaf(300);
       expect(events.some((e) => e === 'setPixelRatio:0.5')).toBe(true);
-      expect(events.some((e) => e === 'render:1')).toBe(true);
-      expect(events.indexOf('setPixelRatio:0.5')).toBeLessThan(events.indexOf('render:1'));
+      expect(events.some((e) => e === 'render:3')).toBe(true);
+      expect(events.indexOf('setPixelRatio:0.5')).toBeLessThan(events.indexOf('render:3'));
 
       unmount();
     } finally {
@@ -2652,30 +2653,66 @@ describe('FractalCanvas Component', () => {
     });
 
     expect(onDf64KernelChange).toHaveBeenCalledWith('fma');
-    const createdMats = (MeshBasicNodeMaterial as any).mock.results
+    const createdMatsInitial = (MeshBasicNodeMaterial as any).mock.results
       .slice(matCountBefore)
       .map((r: any) => r.value);
-    // Base 5 materials + 2 lazy hardware-FMA df64 materials
-    expect(createdMats.length).toBeGreaterThanOrEqual(7);
-
+    // At zoom=1 (f32), only f32 interactive/accum + blitMat (3 materials) are allocated until df64 is needed
+    expect(createdMatsInitial.length).toBe(3);
     unmount();
-    for (const m of createdMats) {
+    for (const m of createdMatsInitial) {
+      expect(m.dispose).toHaveBeenCalled();
+    }
+
+    // Deep-zoom boot lazily allocates only the verified hardware-FMA df64 pair (+2 = 5 total)
+    const deepFmaMatBefore = (MeshBasicNodeMaterial as any).mock.results.length;
+    const deepFmaRenderer = createMockRenderer({ backend: { device: makeFmaDevice(true) } });
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      return deepFmaRenderer;
+    });
+    const onDeepFmaKernel = vi.fn();
+    const deepFmaView = render(
+      <FractalCanvas
+        {...defaultProps}
+        cameraPosition={[0, 0, -5e-6]}
+        focusDist={5e-6}
+        onDf64KernelChange={onDeepFmaKernel}
+      />,
+    );
+    await act(async () => {
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    });
+    expect(onDeepFmaKernel).toHaveBeenCalledWith('fma');
+    const createdDeepMats = (MeshBasicNodeMaterial as any).mock.results
+      .slice(deepFmaMatBefore)
+      .map((r: any) => r.value);
+    expect(createdDeepMats.length).toBe(5);
+    deepFmaView.unmount();
+    for (const m of createdDeepMats) {
       expect(m.dispose).toHaveBeenCalled();
     }
 
     // Double-rounding GPU stays on lean SPLIT and skips lazy FMA material allocation
+    const splitMatCountBefore = (MeshBasicNodeMaterial as any).mock.results.length;
     const splitRenderer = createMockRenderer({ backend: { device: makeFmaDevice(false) } });
     (WebGPURenderer as any).mockImplementationOnce(function () {
       return splitRenderer;
     });
     const onSplitKernel = vi.fn();
     const splitView = render(
-      <FractalCanvas {...defaultProps} onDf64KernelChange={onSplitKernel} />,
+      <FractalCanvas
+        {...defaultProps}
+        cameraPosition={[0, 0, -5e-6]}
+        focusDist={5e-6}
+        onDf64KernelChange={onSplitKernel}
+      />,
     );
     await act(async () => {
       for (let i = 0; i < 12; i++) await Promise.resolve();
     });
     expect(onSplitKernel).toHaveBeenCalledWith('split');
+    expect(
+      (MeshBasicNodeMaterial as any).mock.results.slice(splitMatCountBefore).length,
+    ).toBe(5);
     splitView.unmount();
   });
 
@@ -2960,6 +2997,136 @@ describe('FractalCanvas Component', () => {
     }
   });
 
+  it('invalidates stale in-flight queue.onSubmittedWorkDone probes when interactive DPR resizes', async () => {
+    const origDpr = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+    const origWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+    const origHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+    Object.defineProperty(window, 'devicePixelRatio', { value: 3.5, configurable: true });
+    Object.defineProperty(window, 'innerWidth', { value: 412, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 915, configurable: true });
+
+    const { WebGPURenderer, RenderTarget } = await import('three/webgpu');
+    const resolvers: Array<() => void> = [];
+    const onSubmittedWorkDone = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const rendererMock = createMockRenderer({
+      backend: {
+        device: {
+          lost: new Promise(() => {}),
+          queue: { onSubmittedWorkDone },
+        },
+      },
+    });
+    (WebGPURenderer as any).mockImplementation(function () {
+      return rendererMock;
+    });
+    (RenderTarget as any).mockImplementation(function (w = 1, h = 1, options: Record<string, any> = {}) {
+      return {
+        width: w,
+        height: h,
+        options,
+        texture: { isRenderTargetTexture: true, width: w, height: h },
+        scissor: { set: vi.fn() },
+        setSize: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    let nowMs = 1000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    const rafCallbacks: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.push({ id, cb });
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      const idx = rafCallbacks.findIndex((item) => item.id === id);
+      if (idx !== -1) rafCallbacks.splice(idx, 1);
+    });
+
+    try {
+      const onFrameTime = vi.fn();
+      const onDprChange = vi.fn();
+      const { rerender, unmount } = render(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          isInteracting={true}
+          interactiveResolutionScale={1.0}
+          settledTileCount={1}
+          targetSettledSamples={2}
+          onFrameTime={onFrameTime}
+          onDprChange={onDprChange}
+        />,
+      );
+
+      await act(async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+
+      const stepRaf = (ts: number) => {
+        const next = rafCallbacks.shift();
+        expect(next).toBeDefined();
+        act(() => {
+          next!.cb(ts);
+        });
+      };
+
+      // Frame 0 while interacting arms probe #1 at initial 1.5x DPR
+      nowMs = 1016;
+      stepRaf(100);
+      expect(onSubmittedWorkDone).toHaveBeenCalledTimes(1);
+      expect(onFrameTime).toHaveBeenCalledTimes(1);
+
+      // Resize interactive DPR (1.0 -> 0.5 scale => 1.5 -> 0.75 DPR) while probe #1 is still pending
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          isInteracting={true}
+          interactiveResolutionScale={0.5}
+          settledTileCount={1}
+          targetSettledSamples={2}
+          onFrameTime={onFrameTime}
+          onDprChange={onDprChange}
+        />,
+      );
+      expect(onDprChange).toHaveBeenLastCalledWith(0.75);
+
+      // Advance clock 120ms and settle stale probe #1 — its duration must be discarded
+      nowMs = 1136;
+      await act(async () => {
+        resolvers[0]!();
+        await Promise.resolve();
+      });
+
+      // Next frame (16ms rAF delta) must report normal ~16ms delta (not >=119ms) and start probe #2 cleanly
+      stepRaf(116);
+      expect(onSubmittedWorkDone).toHaveBeenCalledTimes(2);
+      expect(onFrameTime).toHaveBeenCalledTimes(2);
+      const postResizeCall = onFrameTime.mock.calls[1];
+      expect(postResizeCall[0]).toBeLessThan(0.05);
+      expect(postResizeCall[2].mode).toBe('interactive');
+
+      unmount();
+    } finally {
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+      nowSpy.mockRestore();
+      if (origDpr) Object.defineProperty(window, 'devicePixelRatio', origDpr);
+      if (origWidth) Object.defineProperty(window, 'innerWidth', origWidth);
+      if (origHeight) Object.defineProperty(window, 'innerHeight', origHeight);
+    }
+  });
+
   it('emits onSettledRenderActiveChange(true) across multi-sample settled accumulation and resets to false on completion or hidden tab', async () => {
     const { WebGPURenderer, RenderTarget } = await import('three/webgpu');
     let resolveWorkDone!: () => void;
@@ -3093,6 +3260,330 @@ describe('FractalCanvas Component', () => {
     } finally {
       cancelSpy.mockRestore();
       rafSpy.mockRestore();
+    }
+  });
+
+  it('compiles specialized per-fractal pipelines on demand without stale renders or RAF spin, serializes rapid switching, and disposes every fractal material', async () => {
+    const { WebGPURenderer, MeshBasicNodeMaterial, RenderTarget } = await import('three/webgpu');
+    const createdMats: any[] = [];
+    const callOrder: string[] = [];
+    const pendingResolvers: Array<{ resolve: () => void; target: unknown; matIdx: number }> = [];
+    let currentTarget: unknown = null;
+
+    (MeshBasicNodeMaterial as any).mockImplementation(function () {
+      const mat = {
+        colorNode: null,
+        blending: 1,
+        depthTest: true,
+        depthWrite: true,
+        dispose: vi.fn(() => callOrder.push('mat.dispose')),
+      };
+      createdMats.push(mat);
+      return mat;
+    });
+
+    const fbTarget = { isFrameBufferTarget: true };
+    const renderedMatIndices: number[] = [];
+    const rendererMock = createMockRenderer({
+      depth: true,
+      _getFrameBufferTarget: vi.fn(() => fbTarget),
+      setRenderTarget: vi.fn((rt: unknown) => {
+        currentTarget = rt;
+      }),
+      render: vi.fn((scene: any) => {
+        renderedMatIndices.push(createdMats.indexOf(scene?.children?.[0]?.material));
+      }),
+      dispose: vi.fn(() => callOrder.push('renderer.dispose')),
+      compileAsync: vi.fn((scene: any) => {
+        const matIdx = createdMats.indexOf(scene?.children?.[0]?.material);
+        const snapTarget = currentTarget;
+        return new Promise<void>((resolve) => {
+          pendingResolvers.push({ resolve, target: snapTarget, matIdx });
+        });
+      }),
+    });
+    (WebGPURenderer as any).mockImplementation(function () {
+      return rendererMock;
+    });
+    (RenderTarget as any).mockImplementation(function (w = 1, h = 1, options: Record<string, any> = {}) {
+      return {
+        width: w,
+        height: h,
+        options,
+        texture: { isRenderTargetTexture: true, width: w, height: h },
+        scissor: { set: vi.fn() },
+        setSize: vi.fn(),
+        dispose: vi.fn(() => callOrder.push('rt.dispose')),
+      };
+    });
+
+    const rafCallbacks: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.push({ id, cb });
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      const idx = rafCallbacks.findIndex((item) => item.id === id);
+      if (idx !== -1) rafCallbacks.splice(idx, 1);
+    });
+
+    try {
+      const flushMicrotasks = async () => {
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      };
+      const stepRaf = (ts: number) => {
+        const next = rafCallbacks.shift();
+        expect(next).toBeDefined();
+        act(() => {
+          next!.cb(ts);
+        });
+      };
+
+      const settleTimeRef = { current: 0 };
+      const { rerender, unmount } = render(
+        <FractalCanvas
+          {...defaultProps}
+          fractalType={0}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          settleTimeRef={settleTimeRef}
+        />,
+      );
+
+      // Finish boot compileAsync #1 (f32.interactive), #2 (f32.accum), #3 (blit)
+      await act(flushMicrotasks);
+      expect(pendingResolvers.length).toBe(1);
+      for (let i = 0; i < 3; i++) {
+        await act(async () => {
+          pendingResolvers.shift()!.resolve();
+          await flushMicrotasks();
+        });
+      }
+      expect(createdMats.length).toBe(3);
+      stepRaf(100);
+      expect(renderedMatIndices[renderedMatIndices.length - 1]).toBe(0);
+
+      // Switch to fractal 4: triggers compileAsync for fractal 4's f32 interactiveMat (matIndex 3) synchronously restored
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          fractalType={4}
+          cameraPosition={[0, 0, -7]}
+          focusDist={7}
+          settleTimeRef={settleTimeRef}
+        />,
+      );
+      await act(flushMicrotasks);
+      expect(createdMats.length).toBe(5);
+      expect(pendingResolvers.length).toBe(1);
+      expect(pendingResolvers[0].matIdx).toBe(3);
+      expect(pendingResolvers[0].target).toBe(fbTarget);
+      // Sync restore must reset target/depth/toneMapping before compileAsync resolves
+      expect(currentTarget).toBeNull();
+      expect(rendererMock.depth).toBe(true);
+
+      // Scheduled RAF while fractal 4 is still compiling must NOT render fractal 0 or spin RAFs
+      const renderCountBeforeWait = renderedMatIndices.length;
+      if (rafCallbacks.length > 0) {
+        stepRaf(120);
+      }
+      expect(renderedMatIndices.length).toBe(renderCountBeforeWait);
+      expect(rafCallbacks.length).toBe(0);
+
+      // Rapid switch 4 -> 2 while fractal 4's interactiveMat is still in flight: queues fractal 2 cleanly
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          fractalType={2}
+          cameraPosition={[0, 0, -4]}
+          focusDist={4}
+          settleTimeRef={settleTimeRef}
+        />,
+      );
+      await act(flushMicrotasks);
+      expect(createdMats.length).toBe(7);
+      // Fractal 2 waits cleanly behind fractal 4 in compileQueue without stomping renderer state
+      expect(pendingResolvers.length).toBe(1);
+
+      // Resolve fractal 4's interactiveMat -> skips fractal 4's accumMat and starts fractal 2's interactiveMat (matIndex 5)
+      await act(async () => {
+        pendingResolvers.shift()!.resolve();
+        await flushMicrotasks();
+      });
+      expect(pendingResolvers.length).toBe(1);
+      expect(pendingResolvers[0].matIdx).toBe(5);
+
+      // Resolve fractal 2's interactiveMat -> renders fractal 2 (matIndex 5) and starts fractal 2's accumMat (matIndex 6)
+      await act(async () => {
+        pendingResolvers.shift()!.resolve();
+        await flushMicrotasks();
+      });
+      expect(pendingResolvers.length).toBe(1);
+      expect(pendingResolvers[0].matIdx).toBe(6);
+      stepRaf(200);
+      expect(renderedMatIndices[renderedMatIndices.length - 1]).toBe(5);
+
+      await act(async () => {
+        pendingResolvers.shift()!.resolve();
+        await flushMicrotasks();
+      });
+
+      unmount();
+      // Every single material across fractals 0, 4, 2 + blitMat (7 total) is disposed strictly after renderer.dispose()
+      for (const m of createdMats) {
+        expect(m.dispose).toHaveBeenCalledTimes(1);
+      }
+      const rtIdx = callOrder.indexOf('rt.dispose');
+      const renIdx = callOrder.indexOf('renderer.dispose');
+      const matIdx = callOrder.indexOf('mat.dispose');
+      expect(rtIdx).toBeGreaterThanOrEqual(0);
+      expect(rtIdx).toBeLessThan(renIdx);
+      expect(matIdx).toBeGreaterThan(renIdx);
+    } finally {
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+    }
+  });
+
+  it('wakes non-presenting settled tiles via MessageChannel without vsync stalls, yields to rAF every >= 48ms, and cancels on interaction/lock', async () => {
+    const { WebGPURenderer } = await import('three/webgpu');
+    const rafCallbacks: Array<(ts: number) => void> = [];
+    let nowMs = 1000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: any) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {
+      rafCallbacks.length = 0;
+    });
+
+    const onSubmittedWorkDone = vi.fn().mockResolvedValue(undefined);
+    const rendererMock = createMockRenderer({
+      backend: {
+        device: {
+          lost: new Promise(() => {}),
+          queue: { onSubmittedWorkDone },
+        },
+      },
+    });
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      return rendererMock;
+    });
+
+    const postMessages: number[] = [];
+    const origMessageChannel = globalThis.MessageChannel;
+    class MockMessageChannel {
+      port1 = { onmessage: null as ((ev: MessageEvent<number>) => void) | null, close: vi.fn() };
+      port2 = {
+        postMessage: (data: number) => {
+          postMessages.push(data);
+        },
+        close: vi.fn(),
+      };
+      constructor() {
+        latestChannel = this;
+      }
+    }
+    let latestChannel: MockMessageChannel | null = null;
+    (globalThis as any).MessageChannel = MockMessageChannel;
+
+    try {
+      const settleTimeRef = { current: 0 };
+      const { rerender, unmount } = render(
+        <FractalCanvas
+          {...defaultProps}
+          settledTileCount={4}
+          targetSettledSamples={2}
+          settleTimeRef={settleTimeRef}
+        />,
+      );
+      await act(async () => {
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      });
+
+      // Cold paint on first rAF (direct interactive pass + arm settle timer)
+      expect(rafCallbacks.length).toBe(1);
+      act(() => {
+        nowMs = 1010;
+        rafCallbacks.shift()!(nowMs);
+      });
+
+      // Force settle via real timer? Wait for 160ms DPR settle using manual settled state on next rAF
+      await new Promise((r) => setTimeout(r, 170));
+      nowMs = 1180;
+      expect(rafCallbacks.length).toBe(1);
+
+      // Tile 0/4 of Sample 0: internal tile schedules offscreen MessageChannel instead of rAF (since < 48ms elapsed)
+      await act(async () => {
+        rafCallbacks.shift()!(nowMs);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onSubmittedWorkDone).toHaveBeenCalledTimes(1);
+      expect(postMessages.length).toBe(1);
+      expect(rafCallbacks.length).toBe(0);
+
+      // Tile 1/4 wakes synchronously offscreen via MessageChannel port1.onmessage without another rAF
+      nowMs = 1192;
+      await act(async () => {
+        latestChannel!.port1.onmessage?.({ data: postMessages[0] } as MessageEvent<number>);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(postMessages.length).toBe(2);
+      expect(rafCallbacks.length).toBe(0);
+
+      // Crossing >= 48ms since last rAF yield triggers rAF breather instead of tight MessageChannel loop
+      nowMs = 1235;
+      await act(async () => {
+        latestChannel!.port1.onmessage?.({ data: postMessages[1] } as MessageEvent<number>);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(rafCallbacks.length).toBe(1);
+
+      // Process breather tile (Tile 3/4 of Sample 0 -> blits & advances to Sample 1, scheduling next MessageChannel/rAF)
+      nowMs = 1240;
+      await act(async () => {
+        rafCallbacks.shift()!(nowMs);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(rafCallbacks.length).toBe(1);
+      await act(async () => {
+        rafCallbacks.shift()!(1245);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(postMessages.length).toBe(3);
+      expect(rafCallbacks.length).toBe(0);
+
+      // Quality lock immediately cancels pending offscreen MessageChannel wake -> stale message triggers zero renders
+      const rendersBeforeLock = rendererMock.render.mock.calls.length;
+      rerender(
+        <FractalCanvas
+          {...defaultProps}
+          settledTileCount={4}
+          targetSettledSamples={2}
+          isSettledQualityLocked={true}
+          settleTimeRef={settleTimeRef}
+        />,
+      );
+      await act(async () => {
+        latestChannel!.port1.onmessage?.({ data: postMessages[2] } as MessageEvent<number>);
+        await Promise.resolve();
+      });
+      expect(rendererMock.render.mock.calls.length).toBe(rendersBeforeLock);
+      expect(rafCallbacks.length).toBe(0);
+      unmount();
+    } finally {
+      (globalThis as any).MessageChannel = origMessageChannel;
+      cancelSpy.mockRestore();
+      rafSpy.mockRestore();
+      nowSpy.mockRestore();
     }
   });
 });

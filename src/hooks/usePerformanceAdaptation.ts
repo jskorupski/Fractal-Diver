@@ -41,10 +41,12 @@ export function usePerformanceAdaptation(
 
   const { minInteractiveScale } = resolveScaleFloors(options);
   const tierId = options?.tierId;
-  const isDeepZoom = options?.isDeepZoom;
+  const maxTileCount = options?.maxTileCount;
+  const isDeepZoom = Boolean(options?.isDeepZoom);
   const allowInteractiveF32Fallback = options?.allowInteractiveF32Fallback;
-  const zoom = options?.zoom;
-  const precisionDemand = options?.precisionDemand;
+  const effectiveDemand = options?.precisionDemand ?? options?.zoom;
+  const zoomTooDeep = effectiveDemand !== undefined && effectiveDemand >= MAX_F32_FALLBACK_ZOOM;
+  const cameraJumpId = options?.cameraJumpId;
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
@@ -59,10 +61,11 @@ export function usePerformanceAdaptation(
     isInteracting,
     minInteractiveScale,
     tierId,
+    maxTileCount,
     isDeepZoom,
     allowInteractiveF32Fallback,
-    zoom,
-    precisionDemand,
+    zoomTooDeep,
+    cameraJumpId,
     bumpVersion,
   ]);
 

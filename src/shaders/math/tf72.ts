@@ -7,7 +7,7 @@
  * 72-bit Triple-Float (`tf`) WGSL primitives and modular range-reduced folding
  * for deep-zoom Menger Sponge rendering up to `10^13x`.
  */
-export const WGSL_TF72_HELPERS = `
+const WGSL_TF72_HEAD = `
   // --- Triple-Float (72-bit) Helpers for Menger Sponge ---
 
   struct tf {
@@ -24,7 +24,39 @@ export const WGSL_TF72_HELPERS = `
     let r2 = dfTwoSum(r1.y, s2, g);
     return tf(r1.x, r2.x, r2.y);
   }
+`;
 
+const WGSL_TF72_MUL_SPLIT = `
+  fn tfMulF32(a: tf, b: f32, g: u32) -> tf {
+    let bh = bitcast<f32>(bitcast<u32>(b) & 0xfffff000u);
+    let bl = dfBarrier(b - bh, g);
+
+    let p0x = dfBarrier(a.x * b, g);
+    let ah0 = bitcast<f32>(bitcast<u32>(a.x) & 0xfffff000u);
+    let al0 = dfBarrier(a.x - ah0, g);
+    let e10 = dfBarrier(ah0 * bh - p0x, g);
+    let e20 = dfBarrier(e10 + ah0 * bl, g);
+    let e30 = dfBarrier(e20 + al0 * bh, g);
+    let p0y = dfBarrier(e30 + al0 * bl, g);
+
+    let p1x = dfBarrier(a.y * b, g);
+    let ah1 = bitcast<f32>(bitcast<u32>(a.y) & 0xfffff000u);
+    let al1 = dfBarrier(a.y - ah1, g);
+    let e11 = dfBarrier(ah1 * bh - p1x, g);
+    let e21 = dfBarrier(e11 + ah1 * bl, g);
+    let e31 = dfBarrier(e21 + al1 * bh, g);
+    let p1y = dfBarrier(e31 + al1 * bl, g);
+
+    let p2 = dfBarrier(a.z * b, g);
+    let t0 = dfTwoSum(p0y, p1x, g);
+    let t1 = dfBarrier(t0.y + dfBarrier(p1y + p2, g), g);
+    let r0 = dfTwoSum(p0x, t0.x, g);
+    let r1 = dfTwoSum(r0.y, t1, g);
+    return tf(r0.x, r1.x, r1.y);
+  }
+`;
+
+const WGSL_TF72_MUL_FMA = `
   fn tfMulF32(a: tf, b: f32, g: u32) -> tf {
     let p0 = dfTwoProd(a.x, b, g);
     let p1 = dfTwoProd(a.y, b, g);
@@ -35,7 +67,9 @@ export const WGSL_TF72_HELPERS = `
     let r1 = dfTwoSum(r0.y, t1, g);
     return tf(r0.x, r1.x, r1.y);
   }
+`;
 
+const WGSL_TF72_FOLD = `
   fn tfMengerFoldCoord(p: tf, s: tf, scale: f32, basePhase: f32, g: u32) -> f32 {
     let hx = p.x * 0.5;
     let hy = p.y * 0.5;
@@ -81,3 +115,10 @@ export const WGSL_TF72_HELPERS = `
     return scale * abs(u * 2.0 - 1.0) - 1.0;
   }
 `;
+
+/** Builds 72-bit `tf` helpers, hoisting the scalar `b` split in `SPLIT` mode. */
+export function buildTf72Helpers(useFma: boolean): string {
+  return WGSL_TF72_HEAD + (useFma ? WGSL_TF72_MUL_FMA : WGSL_TF72_MUL_SPLIT) + WGSL_TF72_FOLD;
+}
+
+export const WGSL_TF72_HELPERS = buildTf72Helpers(false);

@@ -60,19 +60,22 @@ export function evaluateForwardFraming(
   let centerHit = false;
   for (let i = 0; i < INTERIOR_FORWARD_OFFSETS.length; i++) {
     const [ox, oy] = INTERIOR_FORWARD_OFFSETS[i];
-    const dir =
-      i === 0
-        ? forward
-        : forward
-            .clone()
-            .multiplyScalar(1.5)
-            .addScaledVector(right, ox)
-            .addScaledVector(up, oy)
-            .normalize();
+    let dx = forward.x;
+    let dy = forward.y;
+    let dz = forward.z;
+    if (i !== 0) {
+      const vx = forward.x * 1.5 + right.x * ox + up.x * oy;
+      const vy = forward.y * 1.5 + right.y * ox + up.y * oy;
+      const vz = forward.z * 1.5 + right.z * ox + up.z * oy;
+      const inv = 1.0 / Math.hypot(vx, vy, vz);
+      dx = vx * inv;
+      dy = vy * inv;
+      dz = vz * inv;
+    }
     const h = probeRay64(
       type,
       pos,
-      [dir.x, dir.y, dir.z],
+      [dx, dy, dz],
       focusDist,
       params,
       baseIterations,
@@ -194,6 +197,7 @@ export function evaluateInteriorCandidate(
       baseIterations,
       unsliced,
       focalLength,
+      { isInsideOnly: true },
     ).isInside;
   let inside = checkInside(pos, interiorD);
   if (!inside && maxSafeD > interiorD) {

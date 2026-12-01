@@ -92,19 +92,67 @@ export function splitFloat64To3Limbs(v: number): Vec3Tuple {
   return [hi, lo, Number.isFinite(sub) ? sub : 0];
 }
 
+function writeFloat64LimbsAt(v: number, out: ThreeLimbVec3, idx: 0 | 1 | 2): void {
+  if (!Number.isFinite(v)) {
+    out.hi[idx] = Math.fround(v);
+    out.lo[idx] = 0;
+    out.sub[idx] = 0;
+    return;
+  }
+  const hi = Math.fround(v);
+  if (!Number.isFinite(hi)) {
+    out.hi[idx] = hi;
+    out.lo[idx] = 0;
+    out.sub[idx] = 0;
+    return;
+  }
+  const r1 = v - hi;
+  const lo = Math.fround(r1);
+  if (!Number.isFinite(lo)) {
+    out.hi[idx] = hi;
+    out.lo[idx] = lo;
+    out.sub[idx] = 0;
+    return;
+  }
+  const sub = Math.fround(r1 - lo);
+  out.hi[idx] = hi;
+  out.lo[idx] = lo;
+  out.sub[idx] = Number.isFinite(sub) ? sub : 0;
+}
+
+/**
+ * Splits a 3D float64 vector into a caller-owned `ThreeLimbVec3` buffer in-place
+ * with zero heap allocations.
+ */
+export function splitVec3To3LimbsInto(vec: Vec3Like, out: ThreeLimbVec3): ThreeLimbVec3 {
+  let x: number;
+  let y: number;
+  let z: number;
+  if (Array.isArray(vec)) {
+    x = vec[0];
+    y = vec[1];
+    z = vec[2];
+  } else {
+    const obj = vec as { readonly x: number; readonly y: number; readonly z: number };
+    x = obj.x;
+    y = obj.y;
+    z = obj.z;
+  }
+  writeFloat64LimbsAt(x, out, 0);
+  writeFloat64LimbsAt(y, out, 1);
+  writeFloat64LimbsAt(z, out, 2);
+  return out;
+}
+
 /**
  * Splits a 3D float64 vector into three float32 vector limbs { hi, lo, sub }.
  */
 export function splitVec3To3Limbs(vec: Vec3Like): ThreeLimbVec3 {
-  const [x, y, z] = toVec3Tuple(vec);
-  const [hx, lx, sx] = splitFloat64To3Limbs(x);
-  const [hy, ly, sy] = splitFloat64To3Limbs(y);
-  const [hz, lz, sz] = splitFloat64To3Limbs(z);
-  return {
-    hi: [hx, hy, hz],
-    lo: [lx, ly, lz],
-    sub: [sx, sy, sz],
-  };
+  return splitVec3To3LimbsInto(vec, {
+    hi: [0, 0, 0],
+    lo: [0, 0, 0],
+    sub: [0, 0, 0],
+  });
 }
 
 /**
