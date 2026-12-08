@@ -87,14 +87,42 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     expect(html).toContain('name="twitter:card" content="summary_large_image"');
     expect(html).toContain('name="twitter:image" content="https://fractal.skorupski.org/og-image.jpg"');
 
-    // Structured data JSON-LD
-    const ldMatch = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/i.exec(html);
-    expect(ldMatch).not.toBeNull();
-    const schema = JSON.parse(ldMatch![1]);
+    // Meta description length & fractal coverage (clean non-truncated Google SERP snippet)
+    const descMatch = /<meta\s+name="description"\s+content="([^"]*)"/i.exec(html);
+    expect(descMatch).not.toBeNull();
+    const metaDescription = descMatch![1];
+    expect(metaDescription.length).toBeGreaterThanOrEqual(100);
+    expect(metaDescription.length).toBeLessThanOrEqual(160);
+    for (const term of [
+      'WebGPU',
+      'Mandelbulb',
+      'Mandelbox',
+      'Menger Sponge',
+      'Julia',
+      'Sierpinski',
+      'Apollonian Gasket',
+    ]) {
+      expect(metaDescription).toContain(term);
+    }
+
+    // Structured data JSON-LD (WebApplication + WebSite)
+    const ldBlocks = Array.from(
+      html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gi),
+    ).map((m) => JSON.parse(m[1]));
+    expect(ldBlocks.length).toBeGreaterThanOrEqual(2);
+    const schema = ldBlocks[0];
     expect(schema['@type']).toBe('WebApplication');
     expect(schema.url).toBe('https://fractal.skorupski.org/');
     expect(schema.image).toBe('https://fractal.skorupski.org/og-image.jpg');
     expect(schema.screenshot).toBe('https://fractal.skorupski.org/og-image.jpg');
+    expect(schema.thumbnailUrl).toBe('https://fractal.skorupski.org/og-image.jpg');
+    expect(typeof schema.keywords).toBe('string');
+    expect(schema.keywords).toContain('WebGPU');
+
+    const siteSchema = ldBlocks.find((entry) => entry['@type'] === 'WebSite');
+    expect(siteSchema).toBeDefined();
+    expect(siteSchema.name).toBe('Fractal Diver');
+    expect(siteSchema.url).toBe('https://fractal.skorupski.org/');
 
     // Preserved analytics & noscript fallback
     expect(html).toContain('G-6DV4H4P9ZF');
@@ -125,6 +153,7 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     const sitemap = fs.readFileSync(path.join(PUBLIC_DIR, 'sitemap.xml'), 'utf8');
     expect(sitemap).toContain('<loc>https://fractal.skorupski.org/</loc>');
     expect(sitemap).toContain('<image:loc>https://fractal.skorupski.org/og-image.jpg</image:loc>');
+    expect(sitemap).toContain('Warm-gold 3D Julia');
 
     const headers = fs.readFileSync(path.join(PUBLIC_DIR, '_headers'), 'utf8');
     expect(headers).toContain('X-Content-Type-Options: nosniff');

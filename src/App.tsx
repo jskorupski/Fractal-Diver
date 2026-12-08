@@ -446,6 +446,12 @@ export default function App() {
         isInside={views.isInsideFractal}
         flyMode={nav.navMode === 'fly'}
       />
+      <p id="fractal-diver-description" className="sr-only">
+        Explore 6 real-time 3D mathematical fractals in your browser with WebGPU and 64-bit WGSL
+        raymarching: Mandelbulb, Menger Sponge, Julia Quaternion, Sierpinski Tetrahedron,
+        Mandelbox, and Apollonian Gasket. Sculpt parameters, slice cross-sections, fly inside
+        hollow structures, share views, and export native-resolution wallpapers.
+      </p>
       <AnchorReticle ref={reticleRef} />
       {(overlays.helpOpen || helpMounted) && (
         <Suspense fallback={null}>

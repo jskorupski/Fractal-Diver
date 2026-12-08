@@ -211,6 +211,8 @@ const FractalCanvas = memo(function FractalCanvas(props: FractalCanvasProps) {
       <canvas
         key={retryCount}
         ref={canvasRef}
+        aria-label="Interactive 3D WebGPU fractal viewport"
+        aria-describedby="fractal-diver-description"
         className="w-full h-full block touch-none"
         onContextMenu={(e) => e.preventDefault()}
         onTouchStart={props.onTouchStart}
@@ -221,11 +223,16 @@ const FractalCanvas = memo(function FractalCanvas(props: FractalCanvasProps) {
         onMouseMove={props.onMouseMove}
         onMouseUp={props.onMouseUp}
         onDoubleClick={props.onDoubleClick}
-      />
+      >
+        Explore 6 real-time 3D mathematical fractals in your browser with WebGPU and custom WGSL
+        raymarching shaders: Mandelbulb, Menger Sponge, Julia Quaternion, Sierpinski Tetrahedron,
+        Mandelbox, and Apollonian Gasket.
+      </canvas>
       {!isReady && (
         <div
           role={isErrorStatus ? 'alert' : 'status'}
           aria-live={isErrorStatus ? 'assertive' : 'polite'}
+          data-nosnippet=""
           className="absolute inset-0 flex items-center justify-center text-white/55 text-sm font-sans tracking-widest animate-pulse motion-reduce:animate-none text-center px-4"
         >
           {statusMessage}

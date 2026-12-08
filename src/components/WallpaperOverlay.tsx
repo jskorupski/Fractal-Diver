@@ -26,6 +26,7 @@ export const WallpaperOverlay: React.FC<WallpaperOverlayProps> = ({
     {isCapturing && (
       <div
         ref={captureOverlayRef}
+        data-nosnippet=""
         tabIndex={-1}
         role="alertdialog"
         aria-modal="true"
@@ -51,6 +52,7 @@ export const WallpaperOverlay: React.FC<WallpaperOverlayProps> = ({
       <div
         role="alert"
         data-testid="capture-error-alert"
+        data-nosnippet=""
         className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-2rem)] flex items-center gap-2.5 px-4 py-2.5 fd-surface-panel border-rose-400/50 text-rose-200 text-xs"
       >
         <span>{captureError}</span>

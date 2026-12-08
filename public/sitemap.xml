@@ -8,7 +8,7 @@
     <image:image>
       <image:loc>https://fractal.skorupski.org/og-image.jpg</image:loc>
       <image:title>Fractal Diver — Real-Time 3D WebGPU Fractal Explorer</image:title>
-      <image:caption>Sculpted teal 3D Julia fractal spiral rendered via WebGPU WGSL raymarching in Fractal Diver.</image:caption>
+      <image:caption>Warm-gold 3D Julia fractal spiral rendered via WebGPU WGSL raymarching in Fractal Diver.</image:caption>
     </image:image>
   </url>
 </urlset>

@@ -126,6 +126,7 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo(({
   <div
     ref={dockOverlayRef}
     data-testid="ui-controls-overlay"
+    data-nosnippet=""
     data-panel-open={hasOpenDockPanel ? 'true' : undefined}
     className={`fd-hud-overlay fd-dock-wrap ${
       uiHidden ? 'opacity-0 pointer-events-none' : hideChromeOnDrag ? 'pointer-events-none' : 'opacity-100'

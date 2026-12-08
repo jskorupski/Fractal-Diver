@@ -72,20 +72,23 @@ export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
 }) => (
   <>
     {uiHidden && (
-      <button
-        type="button"
-        data-testid="restore-ui-btn"
-        onClick={onRestoreUi}
-        aria-label="Show controls"
-        className="fd-focus fd-surface-dock fixed bottom-5 right-5 z-30 inline-flex items-center gap-2 min-h-10 px-3.5 text-xs font-medium fd-ink cursor-pointer"
-      >
-        Show controls <kbd className="fd-kbd">H</kbd>
-      </button>
+      <div data-nosnippet="" className="contents">
+        <button
+          type="button"
+          data-testid="restore-ui-btn"
+          onClick={onRestoreUi}
+          aria-label="Show controls"
+          className="fd-focus fd-surface-dock fixed bottom-5 right-5 z-30 inline-flex items-center gap-2 min-h-10 px-3.5 text-xs font-medium fd-ink cursor-pointer"
+        >
+          Show controls <kbd className="fd-kbd">H</kbd>
+        </button>
+      </div>
     )}
 
     <div
       ref={topRightRef}
       data-testid="top-right-controls"
+      data-nosnippet=""
       {...STOP_HUD_PROPS}
       className={`fd-hud-top-right fixed z-30 flex items-center transition-opacity duration-200 ${
         uiHidden || (isUiFaded && !fallbackShareUrl && !helpOpen && !overflowOpen)

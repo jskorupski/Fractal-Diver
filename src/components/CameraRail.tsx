@@ -56,6 +56,7 @@ export const CameraRail: React.FC<CameraRailProps> = React.memo(({
   return (
     <aside
       data-testid="camera-rail"
+      data-nosnippet=""
       data-nav-mode={navMode}
       data-ghost={hideChromeOnDrag ? 'true' : undefined}
       aria-label="Camera navigation"
@@ -64,6 +65,7 @@ export const CameraRail: React.FC<CameraRailProps> = React.memo(({
         hideChromeOnDrag && !isFlyHolding ? 'pointer-events-none' : ''
       } ${uiHidden || isSliderDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
     >
+      <div data-nosnippet="" className="contents">
       {navMode === 'fly' ? (
         <button
           type="button"
@@ -185,6 +187,7 @@ export const CameraRail: React.FC<CameraRailProps> = React.memo(({
         <Icon name="flyMode" size={14} />
         <span className="fd-rail-lbl">Fly</span>
       </button>
+      </div>
     </aside>
   );
 });

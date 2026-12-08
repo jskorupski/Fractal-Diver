@@ -600,4 +600,26 @@ describe('App Studio HUD & Navigation', () => {
       vi.useRealTimers();
     }
   });
+
+  it('marks volatile HUD chrome with data-nosnippet and renders an accessible canvas summary inside main', async () => {
+    await act(async () => {
+      render(<App />);
+    });
+
+    const main = screen.getByTestId('app-container');
+    const summary = main.querySelector('#fractal-diver-description');
+    expect(summary).not.toBeNull();
+    expect(summary!.textContent).toContain('Mandelbulb');
+    expect(summary!.textContent).toContain('Apollonian Gasket');
+
+    expect(screen.getByTestId('top-right-controls')).toHaveAttribute('data-nosnippet');
+    expect(screen.getByTestId('ui-controls-overlay')).toHaveAttribute('data-nosnippet');
+    const cameraRail = screen.getByTestId('camera-rail');
+    expect(cameraRail).toHaveAttribute('data-nosnippet');
+    expect(cameraRail.querySelector('[data-nosnippet]')).not.toBeNull();
+
+    const header = main.querySelector('header');
+    expect(header?.querySelector('h1')).not.toBeNull();
+    expect(header?.querySelector('p [data-nosnippet]')).not.toBeNull();
+  });
 });

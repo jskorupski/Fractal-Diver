@@ -79,23 +79,25 @@ export const InteractionInstructions: React.FC<InteractionInstructionsProps> = R
               Fractal <em className="italic font-normal" style={{ color: '#E8C391' }}>Diver</em>
             </h1>
           </div>
-          <p className="flex items-center gap-1.5 text-[11px] font-sans font-medium uppercase tracking-widest fd-ink opacity-85 fd-text-shadow pl-0.5">
-            <span aria-hidden="true" className="inline-block w-3 sm:w-3.5 h-px fd-accent-bg opacity-75" />
-            <span className="tabular-nums fd-accent-text">{meta.index}</span>
-            <span aria-hidden="true" className="opacity-45">·</span>
-            <span>{name}</span>
-            {modeTag && (
-              <>
-                <span aria-hidden="true" className="opacity-45">·</span>
-                <span className="fd-accent-text">{modeTag}</span>
-              </>
-            )}
-            {flyMode && (
-              <>
-                <span aria-hidden="true" className="opacity-45">·</span>
-                <span className="fd-accent-text">Fly</span>
-              </>
-            )}
+          <p className="flex items-center text-[11px] font-sans font-medium uppercase tracking-widest fd-ink opacity-85 fd-text-shadow pl-0.5">
+            <span data-nosnippet="" className="inline-flex items-center gap-1.5">
+              <span aria-hidden="true" className="inline-block w-3 sm:w-3.5 h-px fd-accent-bg opacity-75" />
+              <span className="tabular-nums fd-accent-text">{meta.index}</span>
+              <span aria-hidden="true" className="opacity-45">·</span>
+              <span>{name}</span>
+              {modeTag && (
+                <>
+                  <span aria-hidden="true" className="opacity-45">·</span>
+                  <span className="fd-accent-text">{modeTag}</span>
+                </>
+              )}
+              {flyMode && (
+                <>
+                  <span aria-hidden="true" className="opacity-45">·</span>
+                  <span className="fd-accent-text">Fly</span>
+                </>
+              )}
+            </span>
           </p>
         </header>
       </>

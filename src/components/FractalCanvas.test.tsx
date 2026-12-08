@@ -3586,4 +3586,39 @@ describe('FractalCanvas Component', () => {
       nowSpy.mockRestore();
     }
   });
+
+  it('exposes accessible canvas summary attributes and marks the WebGPU status/alert banner data-nosnippet', async () => {
+    const { WebGPURenderer } = await import('three/webgpu');
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const origGpu = Object.getOwnPropertyDescriptor(navigator, 'gpu');
+    delete (navigator as any).gpu;
+    (WebGPURenderer as any).mockImplementation(function () {
+      return createMockRenderer({
+        init: () => Promise.reject(new Error('No WebGPU')),
+      });
+    });
+    try {
+      const { container, unmount } = render(<FractalCanvas {...defaultProps} />);
+      const canvas = container.querySelector('canvas');
+      expect(canvas).not.toBeNull();
+      expect(canvas).toHaveAttribute('aria-label', 'Interactive 3D WebGPU fractal viewport');
+      expect(canvas).toHaveAttribute('aria-describedby', 'fractal-diver-description');
+      expect(canvas!.textContent).toContain('Mandelbulb');
+
+      expect(screen.getByRole('status')).toHaveAttribute('data-nosnippet');
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByRole('alert')).toHaveAttribute('data-nosnippet');
+      unmount();
+    } finally {
+      consoleErrorSpy.mockRestore();
+      if (origGpu) {
+        Object.defineProperty(navigator, 'gpu', origGpu);
+      } else {
+        delete (navigator as any).gpu;
+      }
+    }
+  });
 });
