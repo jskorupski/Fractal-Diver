@@ -5,7 +5,7 @@
 
 import * as THREE from 'three';
 import {
-  MeshBasicNodeMaterial,
+  NodeMaterial,
   RenderTarget,
   type WebGPURenderer,
 } from 'three/webgpu';
@@ -30,9 +30,9 @@ export interface SettledSliceRenderContext {
   scene: THREE.Scene;
   camera: THREE.OrthographicCamera;
   mesh: THREE.Mesh;
-  activeInteractiveMat: MeshBasicNodeMaterial;
-  activeAccumMat: MeshBasicNodeMaterial;
-  blitMat: MeshBasicNodeMaterial;
+  activeInteractiveMat: NodeMaterial;
+  activeAccumMat: NodeMaterial;
+  blitMat: NodeMaterial;
   uniforms: FractalUniformMap;
   historyTexNode: ReturnType<typeof textureLoad>;
   blitTexNode: ReturnType<typeof textureLoad>;
@@ -297,30 +297,27 @@ export class AccumScheduler {
 
     const { renderer, scene, camera, mesh } = ctx;
     const prevAutoClear = renderer.autoClear;
-    const prevToneMapping = renderer.toneMapping;
-    const prevColorSpace = renderer.outputColorSpace;
+    let updatedFrameNodes = false;
 
     if (tileH > 0) {
       mesh.material = ctx.activeAccumMat;
       try {
         renderer.autoClear = false;
-        renderer.toneMapping = THREE.NoToneMapping;
-        renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
         renderer.setRenderTarget?.(writeRT);
         if (K > 1) {
           writeRT.scissor?.set(0, y0, ctx.physW, tileH);
-          renderer.setScissorTest?.(true);
+          writeRT.scissorTest = true;
         } else {
-          renderer.setScissorTest?.(false);
+          writeRT.scissorTest = false;
         }
         resetRendererInfo(renderer);
         updateRendererNodeFrame(renderer);
+        updatedFrameNodes = true;
         renderer.render(scene, camera);
       } finally {
-        renderer.setScissorTest?.(false);
+        writeRT.scissorTest = false;
+        writeRT.scissor?.set(0, 0, ctx.physW, ctx.physH);
         renderer.setRenderTarget?.(null);
-        renderer.toneMapping = prevToneMapping;
-        renderer.outputColorSpace = prevColorSpace;
         renderer.autoClear = prevAutoClear;
         mesh.material = ctx.activeInteractiveMat;
       }
@@ -331,10 +328,11 @@ export class AccumScheduler {
       mesh.material = ctx.blitMat;
       try {
         ctx.flushPendingCanvasResize(renderer);
-        renderer.setScissorTest?.(false);
         renderer.setRenderTarget?.(null);
-        resetRendererInfo(renderer);
-        updateRendererNodeFrame(renderer);
+        if (!updatedFrameNodes) {
+          resetRendererInfo(renderer);
+          updateRendererNodeFrame(renderer);
+        }
         renderer.render(scene, camera);
         ctx.onPresentedFrame();
       } finally {

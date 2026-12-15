@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import {
   WebGPURenderer,
-  MeshBasicNodeMaterial,
+  NodeMaterial,
   RenderTarget,
 } from 'three/webgpu';
 import {
@@ -23,6 +23,7 @@ import {
   createAccumRtOptions,
   createBlitMaterial,
   createFractalUniforms,
+  createFullscreenTriangleGeometry,
   createPlaceholderTex,
   halton,
   writeFractalUniforms,
@@ -44,6 +45,7 @@ import {
   initRenderTargetSafe,
   isRendererDeviceLost,
   isWebGLBackend,
+  resetRendererInfo,
   safeDisposeRenderer,
   stopInternalAnimationLoop,
   updateRendererNodeFrame,
@@ -122,10 +124,10 @@ export function getWallpaperDimensions(): {
  *
  * Creates an isolated offscreen `WebGPURenderer`, allocates ping-pong `HalfFloatType`
  * `RenderTarget`s, accumulates 4 Halton-jittered samples in horizontal scissor strips
- * (`~400k` px / yield every 5 strips in `f32`, or `~80k` px / yield every strip in `df64`
- * with `device.lost` guards), blits once to the tone-mapped `SRGBColorSpace` +
- * `ACESFilmicToneMapping` canvas, synchronously captures & bicubic-downsamples to native
- * screen resolution (capped at `3840px`), and disposes all offscreen resources before `renderer.dispose()`.
+ * (`~400k` px / yield every 5 strips in `f32`, or `~80k` px / yield every 3 strips in `df64`
+ * with `device.lost` guards), blits in a single pass with inline ACES Filmic + sRGB
+ * output, synchronously captures & bicubic-downsamples to native screen resolution
+ * (capped at `3840px`), and disposes all offscreen resources cleanly.
  */
 export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) => {
   const { finalWidth, finalHeight, renderWidth, renderHeight } = getWallpaperDimensions();
@@ -139,14 +141,15 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
   let placeholderTex: THREE.DataTexture | null = null;
   let historyTexNode: ReturnType<typeof textureLoad> | null = null;
   let blitTexNode: ReturnType<typeof textureLoad> | null = null;
-  let accumMat: MeshBasicNodeMaterial | null = null;
-  let blitMat: MeshBasicNodeMaterial | null = null;
+  let accumMat: NodeMaterial | null = null;
+  let blitMat: NodeMaterial | null = null;
   let rts: [RenderTarget, RenderTarget] | null = null;
-  let geometry: THREE.PlaneGeometry | null = null;
+  let geometry: THREE.BufferGeometry | null = null;
   let mesh: THREE.Mesh | null = null;
   let scene: THREE.Scene | null = null;
   let yieldChannel: MessageChannel | null = null;
   let disposed = false;
+  let disposeTask: Promise<void> | null = null;
 
   const yieldToMain = (): Promise<void> => {
     if (typeof MessageChannel !== 'undefined') {
@@ -165,8 +168,8 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     return new Promise<void>((resolve) => setTimeout(resolve, 0));
   };
 
-  const disposeResources = () => {
-    if (disposed) return;
+  const disposeResources = (): Promise<void> | null => {
+    if (disposed) return disposeTask;
     disposed = true;
     if (yieldChannel) {
       yieldChannel.port1.onmessage = null;
@@ -178,12 +181,20 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     if (blitTexNode && placeholderTex) blitTexNode.value = placeholderTex;
     rts?.[0].dispose?.();
     rts?.[1].dispose?.();
-    accumMat?.dispose?.();
-    blitMat?.dispose?.();
-    placeholderTex?.dispose?.();
-    geometry?.dispose?.();
-    if (scene && mesh) scene.remove(mesh);
-    safeDisposeRenderer(renderer);
+    const finishTeardown = () => {
+      accumMat?.dispose?.();
+      blitMat?.dispose?.();
+      placeholderTex?.dispose?.();
+      geometry?.dispose?.();
+      if (scene && mesh) scene.remove(mesh);
+    };
+    const disposePromise = safeDisposeRenderer(renderer);
+    if (disposePromise) {
+      disposeTask = disposePromise.finally(finishTeardown);
+      return disposeTask;
+    }
+    finishTeardown();
+    return null;
   };
 
   try {
@@ -192,9 +203,10 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
       antialias: false,
       alpha: false,
       depth: false,
-    } as any);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      powerPreference: 'high-performance',
+    });
+    renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+    renderer.toneMapping = THREE.NoToneMapping;
     renderer.setSize(renderWidth, renderHeight, false);
     await renderer.init();
 
@@ -285,7 +297,9 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     writeFractalUniforms(uniforms, uniformPayload);
 
     historyTexNode = textureLoad(placeholderTex, (ivec2 as (n: unknown) => any)(screenCoordinate));
+    (historyTexNode as any).mergeable = false;
     blitTexNode = textureLoad(placeholderTex, (ivec2 as (n: unknown) => any)(screenCoordinate));
+    (blitTexNode as any).mergeable = false;
 
     const useFma =
       precisionMode === 1
@@ -313,8 +327,9 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     initRenderTargetSafe(renderer, rts[0]);
     initRenderTargetSafe(renderer, rts[1]);
 
-    geometry = new THREE.PlaneGeometry(2, 2);
+    geometry = createFullscreenTriangleGeometry();
     mesh = new THREE.Mesh(geometry, accumMat);
+    mesh.frustumCulled = false;
     scene = new THREE.Scene();
     scene.add(mesh);
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -5, 5);
@@ -348,22 +363,18 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
         const tileH = y1 - y0;
         if (tileH > 0) {
           const prevAutoClear = renderer.autoClear;
-          const prevToneMapping: THREE.ToneMapping = renderer.toneMapping;
-          const prevColorSpace: string = renderer.outputColorSpace;
           try {
             renderer.autoClear = false;
-            renderer.toneMapping = THREE.NoToneMapping;
-            renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
             renderer.setRenderTarget?.(writeRT);
             writeRT.scissor?.set(0, y0, renderWidth, tileH);
-            renderer.setScissorTest?.(tileCount > 1);
+            writeRT.scissorTest = tileCount > 1;
+            resetRendererInfo(renderer);
             updateRendererNodeFrame(renderer);
             renderer.render(scene, camera);
           } finally {
-            renderer.setScissorTest?.(false);
+            writeRT.scissorTest = false;
+            writeRT.scissor?.set(0, 0, renderWidth, renderHeight);
             renderer.setRenderTarget?.(null);
-            renderer.toneMapping = prevToneMapping;
-            renderer.outputColorSpace = prevColorSpace;
             renderer.autoClear = prevAutoClear;
           }
         }
@@ -379,13 +390,13 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     }
 
     checkDeviceLost();
-    // Final single-pass blit onto tone-mapped SRGBColorSpace canvas, followed immediately by
-    // synchronous 2D canvas readback in the same JS turn before WebGPU expires getCurrentTexture().
+    // Final single-pass blit (inline ACES + sRGB) onto LinearSRGBColorSpace canvas, followed
+    // immediately by synchronous 2D canvas readback in the same JS turn before WebGPU expires getCurrentTexture().
     blitTexNode.value = rts[lastWriteIdx].texture;
     mesh.material = blitMat;
-    renderer.setScissorTest?.(false);
     renderer.setRenderTarget?.(null);
     renderer.autoClear = true;
+    resetRendererInfo(renderer);
     updateRendererNodeFrame(renderer);
     renderer.render(scene, camera);
 
@@ -403,10 +414,15 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     return await new Promise<void>((resolve, reject) => {
       (ctx ? finalCanvas! : renderCanvas).toBlob(
         (blob) => {
-          disposeResources();
+          const pending = disposeResources();
 
           if (!blob) {
-            reject(new Error('Failed to create blob from HD canvas'));
+            const fail = () => reject(new Error('Failed to create blob from HD canvas'));
+            if (pending) {
+              void pending.then(fail, fail);
+            } else {
+              fail();
+            }
             return;
           }
           const url = URL.createObjectURL(blob);
@@ -416,13 +432,23 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
           a.click();
           setTimeout(() => URL.revokeObjectURL(url), 10_000);
 
-          resolve();
+          if (pending) {
+            void pending.then(
+              () => resolve(),
+              () => resolve(),
+            );
+          } else {
+            resolve();
+          }
         },
         'image/jpeg',
         0.95,
       );
     });
   } finally {
-    disposeResources();
+    const pending = disposeResources();
+    if (pending) {
+      await pending;
+    }
   }
 };

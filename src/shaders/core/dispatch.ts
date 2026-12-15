@@ -421,11 +421,14 @@ const WGSL_FRACTAL_DATA_RAY_ARGS = `
 
 /**
  * Generates `fn getFractalDataF32Ray(...)` (used by `renderFractal*` with precomputed
- * per-ray constants) and compatible 15-arg `fn getFractalDataF32(...)` for unit tests.
+ * per-ray constants) and optionally 15-arg `fn getFractalDataF32(...)` for unit tests.
  */
-export function buildGetFractalDataF32(modules: readonly FractalShaderModule[]): string {
+export function buildGetFractalDataF32(
+  modules: readonly FractalShaderModule[],
+  includeTestHelpers = true,
+): string {
   if (modules.length === 1) {
-    return `
+    const rayFn = `
   fn getFractalDataF32Ray(${WGSL_FRACTAL_DATA_RAY_PARAMS}) -> vec2<f32> {
     let pt = originHi + dfBarrier3(originLo + deltaFrac, zeroMask);
     var data: vec2<f32> = ${modules[0].f32RayDispatchCallWgsl};
@@ -433,7 +436,9 @@ export function buildGetFractalDataF32(modules: readonly FractalShaderModule[]):
     ${WGSL_SLICER_CSG_F32}
     return data;
   }
-
+`;
+    if (!includeTestHelpers) return rayFn;
+    return `${rayFn}
   fn getFractalDataF32(${WGSL_FRACTAL_DATA_PARAMS}) -> vec2<f32> {
     let kCone = mix(4.0, 16.0, effectiveSettle);
     let kConeSierp = mix(2.0, 4.0, effectiveSettle);
@@ -454,11 +459,7 @@ export function buildGetFractalDataF32(modules: readonly FractalShaderModule[]):
     .map((m, idx) => `${branchKeyword(idx)} (fractalType == ${m.id}) {\n      data = ${m.f32RayDispatchCallWgsl};\n    }`)
     .join(` `);
 
-  const dispatchBranches = modules
-    .map((m, idx) => `${branchKeyword(idx)} (fractalType == ${m.id}) {\n      data = ${m.f32DispatchCallWgsl};\n    }`)
-    .join(` `);
-
-  return `
+  const rayFn = `
   fn getFractalDataF32Ray(${WGSL_FRACTAL_DATA_RAY_PARAMS}) -> vec2<f32> {
     var data: vec2<f32> = vec2<f32>(10.0, 0.0);
     let pt = originHi + dfBarrier3(originLo + deltaFrac, zeroMask);
@@ -467,7 +468,14 @@ export function buildGetFractalDataF32(modules: readonly FractalShaderModule[]):
     ${WGSL_SLICER_CSG_F32}
     return data;
   }
+`;
+  if (!includeTestHelpers) return rayFn;
 
+  const dispatchBranches = modules
+    .map((m, idx) => `${branchKeyword(idx)} (fractalType == ${m.id}) {\n      data = ${m.f32DispatchCallWgsl};\n    }`)
+    .join(` `);
+
+  return `${rayFn}
   fn getFractalDataF32(${WGSL_FRACTAL_DATA_PARAMS}) -> vec2<f32> {
     var data: vec2<f32> = vec2<f32>(10.0, 0.0);
     let kCone = mix(4.0, 16.0, effectiveSettle);
@@ -487,9 +495,12 @@ export function buildGetFractalDataF32(modules: readonly FractalShaderModule[]):
 
 /**
  * Generates `fn getFractalDataDf64Ray(...)` (with 1-axis Menger `TF72` slicer avoiding
- * 3-axis `makePointDf`) and compatible 15-arg `fn getFractalDataDf64(...)` for unit tests.
+ * 3-axis `makePointDf`) and optionally 15-arg `fn getFractalDataDf64(...)` for unit tests.
  */
-export function buildGetFractalDataDf64(modules: readonly FractalShaderModule[]): string {
+export function buildGetFractalDataDf64(
+  modules: readonly FractalShaderModule[],
+  includeTestHelpers = true,
+): string {
   const tfModules = modules.filter((m) => m.usesTripleFloatOrigin);
   const dfModules = modules.filter((m) => !m.usesTripleFloatOrigin);
 
@@ -502,14 +513,7 @@ export function buildGetFractalDataDf64(modules: readonly FractalShaderModule[])
             .map((m, idx) => `${branchKeyword(idx)} (fractalType == ${m.id}) {\n      data = ${m.df64RayDispatchCallWgsl};\n    }`)
             .join(` `);
 
-    const dfEvalBody =
-      dfModules.length === 1
-        ? `var data: vec2<f32> = ${dfModules[0].df64DispatchCallWgsl};`
-        : `var data: vec2<f32> = vec2<f32>(10.0, 0.0);\n    ` +
-          dfModules
-            .map((m, idx) => `${branchKeyword(idx)} (fractalType == ${m.id}) {\n      data = ${m.df64DispatchCallWgsl};\n    }`)
-            .join(` `);
-    return `
+    const rayFn = `
   // --- Regime 1: Pure df64 / 72-bit tf Fractal Dispatcher & CSG Slicer ---
 
   fn getFractalDataDf64Ray(${WGSL_FRACTAL_DATA_RAY_PARAMS}) -> vec2<f32> {
@@ -520,7 +524,17 @@ export function buildGetFractalDataDf64(modules: readonly FractalShaderModule[])
 
     return data;
   }
+`;
+    if (!includeTestHelpers) return rayFn;
 
+    const dfEvalBody =
+      dfModules.length === 1
+        ? `var data: vec2<f32> = ${dfModules[0].df64DispatchCallWgsl};`
+        : `var data: vec2<f32> = vec2<f32>(10.0, 0.0);\n    ` +
+          dfModules
+            .map((m, idx) => `${branchKeyword(idx)} (fractalType == ${m.id}) {\n      data = ${m.df64DispatchCallWgsl};\n    }`)
+            .join(` `);
+    return `${rayFn}
   fn getFractalDataDf64(${WGSL_FRACTAL_DATA_PARAMS}) -> vec2<f32> {
     let zeroMask = bitcast<u32>(abs(zeroGuard));
     let zoomScale = exp2(log2Zoom);
@@ -557,6 +571,18 @@ export function buildGetFractalDataDf64(modules: readonly FractalShaderModule[])
             )
             .join(` `);
 
+    const rayFn = `
+  // --- Regime 1: Pure df64 / 72-bit tf Fractal Dispatcher & CSG Slicer ---
+
+  fn getFractalDataDf64Ray(${WGSL_FRACTAL_DATA_RAY_PARAMS}) -> vec2<f32> {
+    ${rayTfBody}
+    ${WGSL_SLICER_CSG_TF_1AXIS}
+
+    return data;
+  }
+`;
+    if (!includeTestHelpers) return rayFn;
+
     const tfEvalBody =
       tfModules.length === 1
         ? `var data: vec2<f32> = ${tfModules[0].df64DispatchCallWgsl};
@@ -574,16 +600,7 @@ export function buildGetFractalDataDf64(modules: readonly FractalShaderModule[])
     }`,
             )
             .join(` `);
-    return `
-  // --- Regime 1: Pure df64 / 72-bit tf Fractal Dispatcher & CSG Slicer ---
-
-  fn getFractalDataDf64Ray(${WGSL_FRACTAL_DATA_RAY_PARAMS}) -> vec2<f32> {
-    ${rayTfBody}
-    ${WGSL_SLICER_CSG_TF_1AXIS}
-
-    return data;
-  }
-
+    return `${rayFn}
   fn getFractalDataDf64(${WGSL_FRACTAL_DATA_PARAMS}) -> vec2<f32> {
     let zeroMask = bitcast<u32>(abs(zeroGuard));
     let zoomScale = exp2(log2Zoom);
@@ -610,6 +627,22 @@ export function buildGetFractalDataDf64(modules: readonly FractalShaderModule[])
     .map((m, idx) => `${branchKeyword(idx)} (fractalType == ${m.id}) {\n      data = ${m.df64RayDispatchCallWgsl};\n    }`)
     .join(` `);
 
+  const rayFn = `
+  // --- Regime 1: Pure df64 / 72-bit tf Fractal Dispatcher & CSG Slicer ---
+
+  fn getFractalDataDf64Ray(${WGSL_FRACTAL_DATA_RAY_PARAMS}) -> vec2<f32> {
+    var data: vec2<f32> = vec2<f32>(10.0, 0.0);
+    ${rayTfPreBlock}
+    let ptDf = makePointDf(originHi, originLo, originSub, deltaFrac, zeroMask);
+    ${rayDfBranches}
+
+    ${WGSL_SLICER_CSG_DF64}
+
+    return data;
+  }
+`;
+  if (!includeTestHelpers) return rayFn;
+
   const tfPreBlock = tfModules
     .map(
       (m, idx) => `${branchKeyword(idx)} (fractalType == ${m.id}) {
@@ -624,20 +657,7 @@ export function buildGetFractalDataDf64(modules: readonly FractalShaderModule[])
     .map((m, idx) => `${branchKeyword(idx)} (fractalType == ${m.id}) {\n      data = ${m.df64DispatchCallWgsl};\n    }`)
     .join(` `);
 
-  return `
-  // --- Regime 1: Pure df64 / 72-bit tf Fractal Dispatcher & CSG Slicer ---
-
-  fn getFractalDataDf64Ray(${WGSL_FRACTAL_DATA_RAY_PARAMS}) -> vec2<f32> {
-    var data: vec2<f32> = vec2<f32>(10.0, 0.0);
-    ${rayTfPreBlock}
-    let ptDf = makePointDf(originHi, originLo, originSub, deltaFrac, zeroMask);
-    ${rayDfBranches}
-
-    ${WGSL_SLICER_CSG_DF64}
-
-    return data;
-  }
-
+  return `${rayFn}
   fn getFractalDataDf64(${WGSL_FRACTAL_DATA_PARAMS}) -> vec2<f32> {
     var data: vec2<f32> = vec2<f32>(10.0, 0.0);
     let zeroMask = bitcast<u32>(abs(zeroGuard));

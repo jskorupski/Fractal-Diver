@@ -7,11 +7,13 @@ import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 
 vi.mock('three/webgpu', () => ({
+  NodeUpdateType: { RENDER: 'render' },
   RenderTarget: class MockRenderTarget {
     width: number;
     height: number;
     texture: { isTexture: boolean; id: number };
     scissor = { set: vi.fn() };
+    scissorTest = false;
     setSize = vi.fn((w: number, h: number) => {
       this.width = w;
       this.height = h;
@@ -23,7 +25,7 @@ vi.mock('three/webgpu', () => ({
       this.texture = { isTexture: true, id: Math.random() };
     }
   },
-  MeshBasicNodeMaterial: class MockMaterial {},
+  NodeMaterial: class MockMaterial {},
 }));
 
 import { AccumScheduler, type SettledSliceRenderContext } from './accumScheduler';
@@ -68,7 +70,6 @@ function makeCtx(
     toneMapping: THREE.ACESFilmicToneMapping,
     outputColorSpace: THREE.SRGBColorSpace,
     setRenderTarget: vi.fn(),
-    setScissorTest: vi.fn(),
     render: vi.fn(),
     initRenderTarget: vi.fn(),
     backend: { device: { queue: {} } },
@@ -201,6 +202,31 @@ describe('AccumScheduler', () => {
     expect(blitTexNode.value).toBe(placeholderTex);
   });
 
+  it('sets RenderTarget.scissorTest for tiled passes and resets it afterward and on K === 1', () => {
+    const scheduler = new AccumScheduler();
+    const historyTexNode = { value: null } as any;
+    const blitTexNode = { value: null } as any;
+    const seenOffscreenScissorTests: boolean[] = [];
+    const ctx = makeCtx(scheduler, { historyTexNode, blitTexNode });
+    ctx.renderer.render = vi.fn(() => {
+      const target = (ctx.renderer.setRenderTarget as any).mock.calls.at(-1)?.[0];
+      if (target) {
+        seenOffscreenScissorTests.push(Boolean(target.scissorTest));
+      }
+    });
+    scheduler.initTargets(ctx.renderer, 1280, 720, {} as any, historyTexNode, blitTexNode);
+
+    scheduler.renderSettledSlice({ ...ctx, settledTileCountProp: 2 });
+    expect(seenOffscreenScissorTests).toEqual([true]);
+    expect((scheduler.accumRT![0] as any).scissorTest).toBe(false);
+    expect((scheduler.accumRT![1] as any).scissorTest).toBe(false);
+
+    scheduler.renderSettledSlice({ ...ctx, accumSig: 'sig-k1', settledTileCountProp: 1 });
+    expect(seenOffscreenScissorTests).toEqual([true, false]);
+    expect((scheduler.accumRT![0] as any).scissorTest).toBe(false);
+    expect((scheduler.accumRT![1] as any).scissorTest).toBe(false);
+  });
+
   it('signals onSettledIdle on completion and rejected GPU work-done without pending wake, never mid-accumulation', async () => {
     const scheduler = new AccumScheduler();
     const historyTexNode = { value: null } as any;
@@ -237,7 +263,6 @@ describe('AccumScheduler', () => {
       toneMapping: THREE.ACESFilmicToneMapping,
       outputColorSpace: THREE.SRGBColorSpace,
       setRenderTarget: vi.fn(),
-      setScissorTest: vi.fn(),
       render: vi.fn(),
       initRenderTarget: vi.fn(),
       backend: {
@@ -277,7 +302,6 @@ describe('AccumScheduler', () => {
       toneMapping: THREE.ACESFilmicToneMapping,
       outputColorSpace: THREE.SRGBColorSpace,
       setRenderTarget: vi.fn(),
-      setScissorTest: vi.fn(),
       render: vi.fn(),
       initRenderTarget: vi.fn(),
       backend: {

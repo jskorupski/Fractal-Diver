@@ -4,8 +4,25 @@
  */
 
 import * as THREE from 'three';
-import { MeshBasicNodeMaterial } from 'three/webgpu';
-import { uniform, uv, int, float, vec4, select, equal, mix, max } from 'three/tsl';
+import { NodeMaterial, NodeUpdateType } from 'three/webgpu';
+import {
+  acesFilmicToneMapping,
+  array,
+  equal,
+  float,
+  int,
+  max,
+  mix,
+  screenCoordinate,
+  select,
+  sharedUniformGroup,
+  uniform,
+  uv,
+  vec2,
+  vec4,
+  vertexIndex,
+  workingToColorSpace,
+} from 'three/tsl';
 import type { renderFractalDf64 } from '../shaders/fractalEngine';
 import {
   clampRenderConfig,
@@ -16,13 +33,13 @@ import {
 } from '../renderConfig/types';
 
 /**
- * Shared Three.js TSL uniform bindings, 35-uniform marshaling, `accumSig` builder,
- * node materials, ping-pong render-target options, and Halton sub-pixel sampling
- * helpers shared by live rendering (`FractalRenderSession`) and offscreen wallpaper
- * capture (`screenshot.ts`).
+ * Shared Three.js TSL uniform bindings (34 uniforms + `vUv`), `accumSig` builder,
+ * single-pass `NodeMaterial` builders, ping-pong render-target options, and Halton
+ * sub-pixel sampling helpers shared by live rendering (`FractalRenderSession`) and
+ * offscreen wallpaper capture (`screenshot.ts`).
  */
 
-/** Full 35-uniform contract consumed by `renderFractal*` WGSL entrypoints. */
+/** Full 34-uniform contract (+ `vUv`) consumed by `renderFractal*` WGSL entrypoints. */
 export interface FractalUniformMap {
   uniformResolution: any;
   uniformType: any;
@@ -191,86 +208,130 @@ function encodeRenderFlags(cfg: RenderConfig): number {
 }
 
 /**
- * Allocates the complete 35-uniform TSL map matching `fractalEngine.ts`'s WGSL
- * parameter contract, including 3-limb `float64` eye origin, `uniformZeroGuard = 0.0`,
- * and packed `RenderConfig` appearance uniforms.
+ * Creates a zero-buffer-attribute fullscreen triangle `BufferGeometry` (`drawRange = 0..3`)
+ * paired with `NodeMaterial.vertexNode` (`vertexIndex`).
+ */
+export function createFullscreenTriangleGeometry(): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setDrawRange(0, 3);
+  return geometry;
+}
+
+function createFullscreenTriangleVertexNode(): any {
+  if (typeof array !== 'function' || !vertexIndex) {
+    return null;
+  }
+  const tslArray = array as unknown as (values: number[]) => {
+    element: (index: unknown) => any;
+  };
+  const x = tslArray([-1, -1, 3.0]).element(vertexIndex);
+  const y = tslArray([3.0, -1, -1]).element(vertexIndex);
+  return vec4(x, y, 0.0, 1.0);
+}
+
+/**
+ * Allocates the 34-uniform TSL map matching `fractalEngine.ts`'s WGSL parameter
+ * contract inside a per-session `sharedUniformGroup('fractal', 0, NodeUpdateType.RENDER)`
+ * (3-limb `float64` eye origin, `uniformZeroGuard`, and packed `RenderConfig` uniforms).
  */
 export function createFractalUniforms(init: FractalUniformInit): FractalUniformMap {
   const cfg = init.renderConfig ? clampRenderConfig(init.renderConfig) : DEFAULT_RENDER_CONFIG;
+  const fractalGroup =
+    typeof sharedUniformGroup === 'function'
+      ? sharedUniformGroup('fractal', 0, NodeUpdateType?.RENDER ?? 'render')
+      : null;
+  const bindGroup = <T,>(node: T): T => {
+    if (fractalGroup && typeof (node as any)?.setGroup === 'function') {
+      (node as any).setGroup(fractalGroup);
+    }
+    return node;
+  };
   return {
-    uniformResolution: uniform(new THREE.Vector2(init.width, init.height)),
-    uniformType: intUniform(Math.floor(init.fractalType)),
-    uniformOriginHi: uniform(new THREE.Vector3(...init.hi)),
-    uniformOriginLo: uniform(new THREE.Vector3(...init.lo)),
-    uniformOriginSub: uniform(new THREE.Vector3(...init.sub)),
-    uniformWorldScale: uniform(init.worldScale),
-    uniformLog2Zoom: uniform(init.log2Zoom),
-    uniformRotation: uniform(
-      new THREE.Matrix3().setFromMatrix4(
-        new THREE.Matrix4().makeRotationFromQuaternion(init.rotation),
+    uniformResolution: bindGroup(uniform(new THREE.Vector2(init.width, init.height))),
+    uniformType: bindGroup(intUniform(Math.floor(init.fractalType))),
+    uniformOriginHi: bindGroup(uniform(new THREE.Vector3(...init.hi))),
+    uniformOriginLo: bindGroup(uniform(new THREE.Vector3(...init.lo))),
+    uniformOriginSub: bindGroup(uniform(new THREE.Vector3(...init.sub))),
+    uniformWorldScale: bindGroup(uniform(init.worldScale)),
+    uniformLog2Zoom: bindGroup(uniform(init.log2Zoom)),
+    uniformRotation: bindGroup(
+      uniform(
+        new THREE.Matrix3().setFromMatrix4(
+          new THREE.Matrix4().makeRotationFromQuaternion(init.rotation),
+        ),
       ),
     ),
-    uniformZeroGuard: uniform(0.0),
-    uniformPrecisionMode: intUniform(init.precisionMode),
-    uniformJitter: uniform(new THREE.Vector2(init.jitterX ?? 0, init.jitterY ?? 0)),
-    uniformSampleIndex: intUniform(init.sampleIndex ?? 0),
-    uniformInteracting: uniform(init.interacting),
-    uniformInteractionType: intUniform(Math.floor(init.interactionType)),
-    uniformAdaptiveIterations: uniform(init.adaptiveIterations),
-    uniformAdaptiveSettledIterations: uniform(init.adaptiveSettledIterations),
-    uniformSettleTime: uniform(init.settleTime),
-    uniformInteractiveSteps: uniform(init.interactiveSteps),
-    uniformSettledSteps: uniform(init.settledSteps),
-    uniformInteractiveEpsilon: uniform(init.interactiveEpsilon),
-    uniformSettledEpsilon: uniform(init.settledEpsilon),
-    uniformSlicerEnabled: uniform(init.slicerEnabled ? 1.0 : 0.0),
-    uniformSlicerOffset: uniform(init.slicerOffset),
-    uniformSlicerAxis: intUniform(Math.floor(init.slicerAxis)),
-    uniformParameters: uniform(
-      new THREE.Vector4(init.param0, init.param1, init.param2, init.param3),
-    ),
-    uniformBaseColor: uniform(new THREE.Color(init.baseColor || '#ffffff')),
-    uniformAccentColor: uniform(new THREE.Color(init.accentColor || '#ffffff')),
-    uniformLightMain: uniform(
-      new THREE.Vector4(
-        cfg.lighting.keyDir[0],
-        cfg.lighting.keyDir[1],
-        cfg.lighting.keyDir[2],
-        cfg.lighting.keyIntensity,
+    uniformZeroGuard: bindGroup(uniform(0.0)),
+    uniformPrecisionMode: bindGroup(intUniform(init.precisionMode)),
+    uniformJitter: bindGroup(uniform(new THREE.Vector2(init.jitterX ?? 0, init.jitterY ?? 0))),
+    uniformSampleIndex: bindGroup(intUniform(init.sampleIndex ?? 0)),
+    uniformInteracting: bindGroup(uniform(init.interacting)),
+    uniformInteractionType: bindGroup(intUniform(Math.floor(init.interactionType))),
+    uniformAdaptiveIterations: bindGroup(uniform(init.adaptiveIterations)),
+    uniformAdaptiveSettledIterations: bindGroup(uniform(init.adaptiveSettledIterations)),
+    uniformSettleTime: bindGroup(uniform(init.settleTime)),
+    uniformInteractiveSteps: bindGroup(uniform(init.interactiveSteps)),
+    uniformSettledSteps: bindGroup(uniform(init.settledSteps)),
+    uniformInteractiveEpsilon: bindGroup(uniform(init.interactiveEpsilon)),
+    uniformSettledEpsilon: bindGroup(uniform(init.settledEpsilon)),
+    uniformSlicerEnabled: bindGroup(uniform(init.slicerEnabled ? 1.0 : 0.0)),
+    uniformSlicerOffset: bindGroup(uniform(init.slicerOffset)),
+    uniformSlicerAxis: bindGroup(intUniform(Math.floor(init.slicerAxis))),
+    uniformParameters: bindGroup(
+      uniform(
+        new THREE.Vector4(init.param0, init.param1, init.param2, init.param3),
       ),
     ),
-    uniformLightFill: uniform(
-      new THREE.Vector4(
-        cfg.lighting.fillIntensity,
-        cfg.lighting.ambient,
-        cfg.lighting.specPower,
-        cfg.lighting.specStrength,
+    uniformBaseColor: bindGroup(uniform(new THREE.Color(init.baseColor || '#ffffff'))),
+    uniformAccentColor: bindGroup(uniform(new THREE.Color(init.accentColor || '#ffffff'))),
+    uniformLightMain: bindGroup(
+      uniform(
+        new THREE.Vector4(
+          cfg.lighting.keyDir[0],
+          cfg.lighting.keyDir[1],
+          cfg.lighting.keyDir[2],
+          cfg.lighting.keyIntensity,
+        ),
       ),
     ),
-    uniformColorOpts: uniform(
-      new THREE.Vector4(
-        cfg.material.exposure,
-        cfg.lighting.rimStrength,
-        cfg.material.variationMix,
-        cfg.material.trapBias,
+    uniformLightFill: bindGroup(
+      uniform(
+        new THREE.Vector4(
+          cfg.lighting.fillIntensity,
+          cfg.lighting.ambient,
+          cfg.lighting.specPower,
+          cfg.lighting.specStrength,
+        ),
       ),
     ),
-    uniformAtmosphere: uniform(
-      new THREE.Vector4(
-        cfg.atmosphere.fogDensity,
-        cfg.atmosphere.fogStart,
-        cfg.atmosphere.fogScaleExp,
-        cfg.atmosphere.aoStrength,
+    uniformColorOpts: bindGroup(
+      uniform(
+        new THREE.Vector4(
+          cfg.material.exposure,
+          cfg.lighting.rimStrength,
+          cfg.material.variationMix,
+          cfg.material.trapBias,
+        ),
       ),
     ),
-    uniformFogColor: uniform(new THREE.Color(cfg.atmosphere.fogColor || '#000000')),
-    uniformSkyColor: uniform(new THREE.Color(cfg.atmosphere.skyColor || '#000000')),
-    uniformRenderFlags: intUniform(encodeRenderFlags(cfg)),
+    uniformAtmosphere: bindGroup(
+      uniform(
+        new THREE.Vector4(
+          cfg.atmosphere.fogDensity,
+          cfg.atmosphere.fogStart,
+          cfg.atmosphere.fogScaleExp,
+          cfg.atmosphere.aoStrength,
+        ),
+      ),
+    ),
+    uniformFogColor: bindGroup(uniform(new THREE.Color(cfg.atmosphere.fogColor || '#000000'))),
+    uniformSkyColor: bindGroup(uniform(new THREE.Color(cfg.atmosphere.skyColor || '#000000'))),
+    uniformRenderFlags: bindGroup(intUniform(encodeRenderFlags(cfg))),
   };
 }
 
 /**
- * Writes all per-frame/per-capture values into the shared 35-uniform TSL map
+ * Writes all per-frame/per-capture values into the shared 34-uniform TSL map
  * with zero allocations, ensuring live rendering and wallpaper capture stay bit-identical.
  */
 export function writeFractalUniforms(
@@ -436,15 +497,26 @@ export function createAccumRtOptions(useFloat32: boolean) {
   };
 }
 
-/** Binds all 35 shared TSL uniforms onto a `wgslFn` raymarching entrypoint. */
+/**
+ * Binds `screenCoordinate`-derived `vUv` and all 34 shared TSL uniforms onto a
+ * `wgslFn` raymarching entrypoint (matching top-left UV orientation `vUv.y = 1 - y/H`).
+ */
 export function buildFractalColorNode(
   shaderFn: typeof renderFractalDf64,
   u: FractalUniformMap,
 ) {
+  const sc = screenCoordinate as any;
+  let fragUv: any;
+  if (sc && typeof sc?.x?.div === 'function' && typeof vec2 === 'function') {
+    const safeRes = max(u.uniformResolution, vec2(1.0, 1.0)) as any;
+    fragUv = vec2(sc.x.div(safeRes.x), float(1.0).sub(sc.y.div(safeRes.y)));
+  } else {
+    fragUv = uv();
+  }
   return shaderFn({
-    vUv: uv(),
+    vUv: fragUv,
     uniformResolution: u.uniformResolution,
-    uniformType: int(u.uniformType),
+    uniformType: u.uniformType,
     uniformOriginHi: u.uniformOriginHi,
     uniformOriginLo: u.uniformOriginLo,
     uniformOriginSub: u.uniformOriginSub,
@@ -452,11 +524,11 @@ export function buildFractalColorNode(
     uniformLog2Zoom: u.uniformLog2Zoom,
     uniformRotation: u.uniformRotation,
     uniformZeroGuard: u.uniformZeroGuard,
-    uniformPrecisionMode: int(u.uniformPrecisionMode),
+    uniformPrecisionMode: u.uniformPrecisionMode,
     uniformJitter: u.uniformJitter,
-    uniformSampleIndex: int(u.uniformSampleIndex),
+    uniformSampleIndex: u.uniformSampleIndex,
     uniformInteracting: u.uniformInteracting,
-    uniformInteractionType: int(u.uniformInteractionType),
+    uniformInteractionType: u.uniformInteractionType,
     uniformAdaptiveIterations: u.uniformAdaptiveIterations,
     uniformAdaptiveSettledIterations: u.uniformAdaptiveSettledIterations,
     uniformSettleTime: u.uniformSettleTime,
@@ -466,7 +538,7 @@ export function buildFractalColorNode(
     uniformSettledEpsilon: u.uniformSettledEpsilon,
     uniformSlicerEnabled: u.uniformSlicerEnabled,
     uniformSlicerOffset: u.uniformSlicerOffset,
-    uniformSlicerAxis: int(u.uniformSlicerAxis),
+    uniformSlicerAxis: u.uniformSlicerAxis,
     uniformParameters: u.uniformParameters,
     uniformBaseColor: u.uniformBaseColor,
     uniformAccentColor: u.uniformAccentColor,
@@ -476,21 +548,53 @@ export function buildFractalColorNode(
     uniformAtmosphere: u.uniformAtmosphere,
     uniformFogColor: u.uniformFogColor,
     uniformSkyColor: u.uniformSkyColor,
-    uniformRenderFlags: int(u.uniformRenderFlags),
+    uniformRenderFlags: u.uniformRenderFlags,
   });
 }
 
+function applyDisplayOutput(linearHdrColor: any): any {
+  const rgb = linearHdrColor?.rgb ?? linearHdrColor;
+  const toneMapped =
+    typeof acesFilmicToneMapping === 'function'
+      ? acesFilmicToneMapping(rgb, float(1.0))
+      : rgb;
+  const displayVec4 = vec4(toneMapped, 1.0);
+  return typeof workingToColorSpace === 'function'
+    ? workingToColorSpace(displayVec4, THREE.SRGBColorSpace)
+    : displayVec4;
+}
+
 /**
- * Builds the ping-pong progressive accumulation material. Uses `select()` around
- * `historyTexNode` and the running mean weight `1 / (sampleIndex + 1)` so Three.js
- * TSL never duplicates the raymarching shader body across branches.
+ * Builds the direct-to-screen interactive `NodeMaterial` with fullscreen triangle
+ * geometry and inline ACES Filmic + sRGB display output (single GPU pass).
+ */
+export function createInteractiveMaterial(
+  shaderFn: typeof renderFractalDf64,
+  u: FractalUniformMap,
+): NodeMaterial {
+  const mat = new NodeMaterial();
+  const vertexNode = createFullscreenTriangleVertexNode();
+  if (vertexNode) mat.vertexNode = vertexNode;
+  mat.fragmentNode = applyDisplayOutput(buildFractalColorNode(shaderFn, u)) as any;
+  mat.blending = THREE.NoBlending;
+  mat.depthTest = false;
+  mat.depthWrite = false;
+  return mat;
+}
+
+/**
+ * Builds the ping-pong progressive accumulation `NodeMaterial` (linear HDR output).
+ * Uses `select()` around `historyTexNode` and running mean `1 / (sampleIndex + 1)`
+ * so Three.js TSL never duplicates the raymarching shader body across branches.
  */
 export function createAccumMaterial(
   shaderFn: typeof renderFractalDf64,
   u: FractalUniformMap,
   historyTexNode: unknown,
-): MeshBasicNodeMaterial {
-  const mat = new MeshBasicNodeMaterial();
+): NodeMaterial {
+  const mat = new NodeMaterial();
+  const vertexNode = createFullscreenTriangleVertexNode();
+  if (vertexNode) mat.vertexNode = vertexNode;
   const sampleColor = buildFractalColorNode(shaderFn, u) as any;
   const isFirstSample = equal(u.uniformSampleIndex, int(0));
   const prevColor = select(isFirstSample, vec4(0.0, 0.0, 0.0, 0.0), historyTexNode as any);
@@ -499,7 +603,7 @@ export function createAccumMaterial(
     float(1.0),
     float(1.0).div(max(float(1.0), float(u.uniformSampleIndex).add(1.0))),
   );
-  mat.colorNode = mix(prevColor, sampleColor, sampleWeight) as any;
+  mat.fragmentNode = mix(prevColor, sampleColor, sampleWeight) as any;
   mat.blending = THREE.NoBlending;
   mat.depthTest = false;
   mat.depthWrite = false;
@@ -507,12 +611,15 @@ export function createAccumMaterial(
 }
 
 /**
- * Builds the single-pass screen blit material that reads linear HDR pixels via
- * `textureLoad(blitTexNode, ivec2(screenCoordinate))` for Three.js ACES/sRGB output.
+ * Builds the true single-pass screen blit `NodeMaterial` reading linear HDR pixels
+ * via `textureLoad(blitTexNode, ivec2(screenCoordinate))` and applying ACES Filmic
+ * + sRGB transfer inline without allocating a hidden `frameBufferTarget`.
  */
-export function createBlitMaterial(blitTexNode: unknown): MeshBasicNodeMaterial {
-  const mat = new MeshBasicNodeMaterial();
-  mat.colorNode = blitTexNode as any;
+export function createBlitMaterial(blitTexNode: unknown): NodeMaterial {
+  const mat = new NodeMaterial();
+  const vertexNode = createFullscreenTriangleVertexNode();
+  if (vertexNode) mat.vertexNode = vertexNode;
+  mat.fragmentNode = applyDisplayOutput(blitTexNode) as any;
   mat.blending = THREE.NoBlending;
   mat.depthTest = false;
   mat.depthWrite = false;

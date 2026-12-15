@@ -46,7 +46,11 @@ function assembleSharedHeader(modules: readonly FractalShaderModule[] = FRACTAL_
 }
 
 /** Assembles the pure-`f32` WGSL shader (`renderFractalF32` or per-fractal specialization). */
-export function assembleF32Shader(fnName = 'renderFractalF32', fractalId?: number): string {
+export function assembleF32Shader(
+  fnName = 'renderFractalF32',
+  fractalId?: number,
+  includeTestHelpers = false,
+): string {
   const modules = resolveShaderModules(fractalId);
   const entry = buildRenderFractalEntry(
     fnName,
@@ -61,12 +65,17 @@ export function assembleF32Shader(fnName = 'renderFractalF32', fractalId?: numbe
     assembleSharedHeader(modules) +
     f32Math +
     f32Kernels +
-    buildGetFractalDataF32(modules)
+    buildGetFractalDataF32(modules, includeTestHelpers)
   );
 }
 
 /** Assembles the pure-`df64`/72-bit `tf` WGSL shader (`renderFractalDf64`, `FMA`, or per-fractal specialization). */
-export function assembleDf64Shader(useFma = false, fnName?: string, fractalId?: number): string {
+export function assembleDf64Shader(
+  useFma = false,
+  fnName?: string,
+  fractalId?: number,
+  includeTestHelpers = false,
+): string {
   const modules = resolveShaderModules(fractalId);
   const resolvedName = fnName ?? (useFma ? 'renderFractalDf64Fma' : 'renderFractalDf64');
   const entry = buildRenderFractalEntry(
@@ -83,7 +92,7 @@ export function assembleDf64Shader(useFma = false, fnName?: string, fractalId?: 
     buildDf64Helpers(useFma, modules) +
     tfHelpers +
     df64Kernels +
-    buildGetFractalDataDf64(modules)
+    buildGetFractalDataDf64(modules, includeTestHelpers)
   );
 }
 
@@ -107,9 +116,9 @@ export function assembleDualShader(useFma = false, fnName = 'renderFractal', fra
     tfHelpers +
     f32Math +
     f32Kernels +
-    buildGetFractalDataF32(modules) +
+    buildGetFractalDataF32(modules, true) +
     df64Kernels +
-    buildGetFractalDataDf64(modules) +
+    buildGetFractalDataDf64(modules, true) +
     WGSL_GET_FRACTAL_DATA_DUAL
   );
 }

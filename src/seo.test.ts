@@ -386,6 +386,7 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
       expect(cssFiles.length).toBeGreaterThan(0);
       for (const name of cssFiles) {
         const compiledCss = fs.readFileSync(path.join(distAssetsDir, name), 'utf8');
+        assertOnlyDialogBlur(compiledCss, `dist/assets/${name}`, propRe);
         assertOnlyDialogBlur(compiledCss, `dist/assets/${name}`, propBlurRe);
         expect(
           [...compiledCss.matchAll(twBlurRe)],

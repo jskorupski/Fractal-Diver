@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { StrictMode } from 'react';
 import { render, screen, act } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import FractalCanvas from './FractalCanvas';
@@ -19,7 +20,6 @@ function createMockRenderer(overrides: Record<string, any> = {}) {
     setPixelRatio: vi.fn(),
     setSize: vi.fn(),
     setRenderTarget: vi.fn(),
-    setScissorTest: vi.fn(),
     initRenderTarget: vi.fn(),
     hasFeature: vi.fn().mockReturnValue(false),
     render: vi.fn(),
@@ -36,15 +36,17 @@ function createMockRenderer(overrides: Record<string, any> = {}) {
   };
 }
 
-// Mock WebGPURenderer, MeshBasicNodeMaterial, and RenderTarget
+// Mock WebGPURenderer, NodeMaterial, and RenderTarget
 vi.mock('three/webgpu', () => {
   return {
+    NodeUpdateType: { RENDER: 'render' },
     WebGPURenderer: vi.fn().mockImplementation(function () {
       return createMockRenderer();
     }),
-    MeshBasicNodeMaterial: vi.fn().mockImplementation(function () {
+    NodeMaterial: vi.fn().mockImplementation(function () {
       return {
-        colorNode: null,
+        fragmentNode: null,
+        vertexNode: null,
         blending: 1,
         depthTest: true,
         depthWrite: true,
@@ -58,6 +60,7 @@ vi.mock('three/webgpu', () => {
         options,
         texture: { isRenderTargetTexture: true, width: w, height: h },
         scissor: { set: vi.fn() },
+        scissorTest: false,
         setSize: vi.fn(function (this: any, nw: number, nh: number) {
           this.width = nw;
           this.height = nh;
@@ -70,24 +73,39 @@ vi.mock('three/webgpu', () => {
 
 // Mock TSL
 vi.mock('three/tsl', () => ({
-  uniform: vi.fn((val, type) => ({
-    value: val,
-    _raw: val,
-    _type: type,
-  })),
+  uniform: vi.fn((val, type) => {
+    const u: any = {
+      value: val,
+      _raw: val,
+      _type: type,
+    };
+    u.setGroup = vi.fn(() => u);
+    return u;
+  }),
+  sharedUniformGroup: vi.fn((name, order, updateType) => ({ name, order, updateType })),
+  acesFilmicToneMapping: vi.fn((c) => c),
+  workingToColorSpace: vi.fn((c) => c),
+  array: vi.fn((arr) => ({ element: vi.fn(() => arr[0]) })),
+  vertexIndex: { isVertexIndex: true },
   uv: vi.fn(),
   int: vi.fn((v) => v),
   float: vi.fn((v) => {
     const node: any = {
       value: v,
       add: vi.fn(() => node),
+      sub: vi.fn(() => node),
       div: vi.fn(() => node),
     };
     return node;
   }),
+  vec2: vi.fn((x, y) => ({ x, y })),
   vec4: vi.fn((x, y, z, w) => ({ x, y, z, w })),
   ivec2: vi.fn((v) => ({ value: v })),
-  screenCoordinate: { isScreenCoordinate: true },
+  screenCoordinate: {
+    isScreenCoordinate: true,
+    x: { div: vi.fn(() => 0.5) },
+    y: { div: vi.fn(() => 0.5) },
+  },
   textureLoad: vi.fn((tex) => ({ value: tex })),
   select: vi.fn((c, a, b) => ({ c, a, b })),
   equal: vi.fn((a, b) => ({ a, b })),
@@ -144,8 +162,8 @@ describe('FractalCanvas Component', () => {
 
     const canvas = document.querySelector('canvas');
     expect(canvas).toBeInTheDocument();
-    expect(rendererMock.outputColorSpace).toBe(THREE.SRGBColorSpace);
-    expect(rendererMock.toneMapping).toBe(THREE.ACESFilmicToneMapping);
+    expect(rendererMock.outputColorSpace).toBe(THREE.LinearSRGBColorSpace);
+    expect(rendererMock.toneMapping).toBe(THREE.NoToneMapping);
     expect(rendererMock._animation.stop).toHaveBeenCalledTimes(1);
 
     unmount();
@@ -588,7 +606,7 @@ describe('FractalCanvas Component', () => {
   });
 
   it('pre-warms compileAsync, accumulates scissor-tiled slices, fires onAccumulationInvalidated on resize, and disposes RTs, renderer, materials, and placeholderTex in order', async () => {
-    const { WebGPURenderer, RenderTarget, MeshBasicNodeMaterial } = await import('three/webgpu');
+    const { WebGPURenderer, RenderTarget, NodeMaterial } = await import('three/webgpu');
     const callOrder: string[] = [];
     const origPlaceholderDispose = THREE.DataTexture.prototype.dispose;
     const placeholderDisposeSpy = vi
@@ -597,11 +615,12 @@ describe('FractalCanvas Component', () => {
         callOrder.push('placeholderTex.dispose');
         return origPlaceholderDispose.call(this);
       });
-    const origMatImpl = (MeshBasicNodeMaterial as any).getMockImplementation();
+    const origMatImpl = (NodeMaterial as any).getMockImplementation();
     const createdMats: any[] = [];
-    (MeshBasicNodeMaterial as any).mockImplementation(function () {
+    (NodeMaterial as any).mockImplementation(function () {
       const mat = {
-        colorNode: null,
+        fragmentNode: null,
+        vertexNode: null,
         blending: 1,
         depthTest: true,
         depthWrite: true,
@@ -611,9 +630,19 @@ describe('FractalCanvas Component', () => {
       return mat;
     });
     const compileAsync = vi.fn().mockResolvedValue(undefined);
+    let currentTarget: any = null;
+    const offscreenScissorTests: boolean[] = [];
     const rendererMock = createMockRenderer({
       hasFeature: vi.fn((f: string) => f === 'float32-filterable'),
       compileAsync,
+      setRenderTarget: vi.fn((rt: unknown) => {
+        currentTarget = rt ?? null;
+      }),
+      render: vi.fn(() => {
+        if (currentTarget) {
+          offscreenScissorTests.push(Boolean(currentTarget.scissorTest));
+        }
+      }),
       dispose: vi.fn(() => callOrder.push('renderer.dispose')),
       backend: {
         device: {
@@ -707,7 +736,8 @@ describe('FractalCanvas Component', () => {
 
     // Slice (sample 0, tile 0 of 2): renders offscreen scissor band without blitting to screen
     runNextRaf(120);
-    expect(rendererMock.setScissorTest).toHaveBeenCalledWith(true);
+    expect(offscreenScissorTests).toEqual([true]);
+    expect(createdRTs[0].scissorTest).toBe(false);
     expect(settleTimeRef.current).toBeCloseTo(0.25);
     expect(onFrameTime).toHaveBeenLastCalledWith(
       expect.any(Number),
@@ -785,7 +815,7 @@ describe('FractalCanvas Component', () => {
       expect(placeholderDisposeIdx).toBeGreaterThan(rendererDisposeIdx);
     } finally {
       if (origMatImpl) {
-        (MeshBasicNodeMaterial as any).mockImplementation(origMatImpl);
+        (NodeMaterial as any).mockImplementation(origMatImpl);
       }
       placeholderDisposeSpy.mockRestore();
       cancelSpy.mockRestore();
@@ -793,10 +823,170 @@ describe('FractalCanvas Component', () => {
     }
   });
 
-  it('pre-warms screen passes against _getFrameBufferTarget, warms df64 in background with sync restore, gates df64 until compiled, guards post-unmount finally, and keeps sampleIdx monotonic when K increases', async () => {
+  it('waits for async Three.js 0.187 Renderer.dispose() on unmount while init is pending before disposing materials', async () => {
+    const { WebGPURenderer, NodeMaterial } = await import('three/webgpu');
+    const order: string[] = [];
+    let resolveR1Init!: () => void;
+    let resolveR1Dispose!: () => void;
+
+    const origMatImpl = (NodeMaterial as any).getMockImplementation();
+    (NodeMaterial as any).mockImplementation(function () {
+      return {
+        fragmentNode: null,
+        vertexNode: null,
+        blending: 1,
+        depthTest: true,
+        depthWrite: true,
+        dispose: vi.fn(() => order.push('mat.dispose')),
+      };
+    });
+
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      return createMockRenderer({
+        init: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveR1Init = resolve;
+            }),
+        ),
+        dispose: vi.fn(() => {
+          order.push('r1.dispose:start');
+          return new Promise<void>((resolve) => {
+            resolveR1Dispose = () => {
+              order.push('r1.dispose:end');
+              resolve();
+            };
+          });
+        }),
+      });
+    });
+
+    try {
+      const { unmount } = render(<FractalCanvas {...defaultProps} />);
+      unmount();
+
+      const flush = async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      };
+      resolveR1Init();
+      await act(flush);
+      expect(order).toContain('r1.dispose:start');
+      expect(order).not.toContain('mat.dispose');
+
+      resolveR1Dispose();
+      await act(flush);
+      expect(order.indexOf('r1.dispose:end')).toBeLessThan(order.indexOf('mat.dispose'));
+    } finally {
+      if (origMatImpl) {
+        (NodeMaterial as any).mockImplementation(origMatImpl);
+      }
+    }
+  });
+
+  it('serializes React StrictMode remount across async Three.js 0.187 Renderer.dispose() without disposing live remounted materials', async () => {
+    const { WebGPURenderer, NodeMaterial } = await import('three/webgpu');
+    const order: string[] = [];
+    let resolveR1Init!: () => void;
+    let resolveR1Dispose!: () => void;
+    let resolveR2Dispose!: () => void;
+    let r2InitCalled = false;
+
+    const origMatImpl = (NodeMaterial as any).getMockImplementation();
+    (NodeMaterial as any).mockImplementation(function () {
+      return {
+        fragmentNode: null,
+        vertexNode: null,
+        blending: 1,
+        depthTest: true,
+        depthWrite: true,
+        dispose: vi.fn(() => order.push('mat.dispose')),
+      };
+    });
+
+    (WebGPURenderer as any)
+      .mockImplementationOnce(function () {
+        return createMockRenderer({
+          init: vi.fn(
+            () =>
+              new Promise<void>((resolve) => {
+                resolveR1Init = resolve;
+              }),
+          ),
+          dispose: vi.fn(() => {
+            order.push('r1.dispose:start');
+            return new Promise<void>((resolve) => {
+              resolveR1Dispose = () => {
+                order.push('r1.dispose:end');
+                resolve();
+              };
+            });
+          }),
+        });
+      })
+      .mockImplementationOnce(function () {
+        return createMockRenderer({
+          init: vi.fn(() => {
+            r2InitCalled = true;
+            order.push('r2.init');
+            return Promise.resolve();
+          }),
+          dispose: vi.fn(() => {
+            order.push('r2.dispose:start');
+            return new Promise<void>((resolve) => {
+              resolveR2Dispose = () => {
+                order.push('r2.dispose:end');
+                resolve();
+              };
+            });
+          }),
+        });
+      });
+
+    try {
+      const { unmount } = render(
+        <StrictMode>
+          <FractalCanvas {...defaultProps} />
+        </StrictMode>,
+      );
+
+      // StrictMode unmounted & remounted on the same FractalRenderSession while r1.init is pending
+      expect(r2InitCalled).toBe(false);
+      expect(order).not.toContain('mat.dispose');
+
+      const flush = async () => {
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      };
+      resolveR1Init();
+      await act(flush);
+      expect(order).toContain('r1.dispose:start');
+      expect(r2InitCalled).toBe(false);
+      expect(order).not.toContain('mat.dispose');
+
+      resolveR1Dispose();
+      await act(flush);
+      expect(r2InitCalled).toBe(true);
+      expect(order.indexOf('r1.dispose:end')).toBeLessThan(order.indexOf('r2.init'));
+      // Crucial: remount canceled deferred pipelineManager.dispose() so live r2 materials stayed intact
+      expect(order).not.toContain('mat.dispose');
+
+      unmount();
+      await act(flush);
+      expect(order).toContain('r2.dispose:start');
+      expect(order).not.toContain('mat.dispose');
+
+      resolveR2Dispose();
+      await act(flush);
+      expect(order.indexOf('r2.dispose:end')).toBeLessThan(order.indexOf('mat.dispose'));
+    } finally {
+      if (origMatImpl) {
+        (NodeMaterial as any).mockImplementation(origMatImpl);
+      }
+    }
+  });
+
+  it('pre-warms screen passes against null target, keeps warmRT bound until compileAsync resolves, gates df64 until compiled, guards post-unmount finally, and keeps sampleIdx monotonic when K increases', async () => {
     const { WebGPURenderer, RenderTarget } = await import('three/webgpu');
     const tsl = await import('three/tsl');
-    const fbTarget = { isFrameBufferTarget: true };
     const compileSnapshots: Array<{ target: unknown; depth: unknown; tone: unknown }> = [];
     const renderedPrecisionModes: number[] = [];
     let currentTarget: unknown = null;
@@ -804,8 +994,7 @@ describe('FractalCanvas Component', () => {
 
     (tsl.uniform as any).mockClear();
     const rendererMock = createMockRenderer({
-      depth: true,
-      _getFrameBufferTarget: vi.fn(() => fbTarget),
+      depth: false,
       setRenderTarget: vi.fn((rt: unknown) => {
         currentTarget = rt;
       }),
@@ -879,9 +1068,9 @@ describe('FractalCanvas Component', () => {
     await act(flushMicrotasks);
     expect(compileSnapshots.length).toBe(1);
     expect(compileSnapshots[0]).toEqual({
-      target: fbTarget,
-      depth: true,
-      tone: THREE.ACESFilmicToneMapping,
+      target: null,
+      depth: false,
+      tone: THREE.NoToneMapping,
     });
 
     await act(async () => {
@@ -901,9 +1090,9 @@ describe('FractalCanvas Component', () => {
     });
     expect(compileSnapshots.length).toBe(3);
     expect(compileSnapshots[2]).toEqual({
-      target: fbTarget,
-      depth: true,
-      tone: THREE.ACESFilmicToneMapping,
+      target: null,
+      depth: false,
+      tone: THREE.NoToneMapping,
     });
 
     // Resolve #3 (blit) -> triggers finishReady() WITHOUT eagerly compiling df64 at 1x boot
@@ -972,13 +1161,12 @@ describe('FractalCanvas Component', () => {
     await act(flushMicrotasks);
     expect(compileSnapshots.length).toBe(4);
     expect(compileSnapshots[3]).toEqual({
-      target: fbTarget,
-      depth: true,
-      tone: THREE.ACESFilmicToneMapping,
+      target: null,
+      depth: false,
+      tone: THREE.NoToneMapping,
     });
-    // Must restore renderer state synchronously BEFORE background compileAsync #4 resolves
     expect(currentTarget).toBeNull();
-    expect(rendererMock.depth).toBe(true);
+    expect(rendererMock.depth).toBe(false);
 
     // Jumping > 2400x (focusDist=0.001 -> zoom=5000) while pInteractive/pAccum are still unresolved must render f32 preview without spinning RAFs or locking
     rerender(
@@ -1011,7 +1199,7 @@ describe('FractalCanvas Component', () => {
       await flushMicrotasks();
     });
 
-    // Resolve #4 -> starts background df64 #5 (accumDf64) against isolated 1x1 warmRT and restores synchronously before #5 resolves
+    // Resolve #4 -> starts background df64 #5 (accumDf64) against isolated 1x1 warmRT and keeps warmRT bound until #5 resolves
     await act(async () => {
       pendingResolvers.shift()!();
       await flushMicrotasks();
@@ -1026,20 +1214,21 @@ describe('FractalCanvas Component', () => {
       tone: THREE.NoToneMapping,
     });
     expect(createdRTs[2].dispose).not.toHaveBeenCalled();
-    expect(currentTarget).toBeNull();
-    expect(rendererMock.depth).toBe(true);
-    expect(rendererMock.toneMapping).toBe(THREE.ACESFilmicToneMapping);
+    expect(currentTarget).toBe(createdRTs[2]);
+    expect(rendererMock.depth).toBe(false);
+    expect(rendererMock.toneMapping).toBe(THREE.NoToneMapping);
 
     // While pAccum (#5) is still pending at settled DPR, mustWaitForPrecision pauses safely on f32 preview without spinning RAFs
     runNextRaf(2450);
     expect(renderedPrecisionModes[renderedPrecisionModes.length - 1]).toBe(0);
     expect(rafCallbacks.length).toBe(0);
 
-    // Resolve #5 -> keeps reusable 1x1 warmRT for future warmups, wakes loop, and accumulates cleanly in df64 (1)
+    // Resolve #5 -> resets render target to null, keeps reusable 1x1 warmRT for future warmups, wakes loop, and accumulates cleanly in df64 (1)
     await act(async () => {
       pendingResolvers.shift()!();
       await flushMicrotasks();
     });
+    expect(currentTarget).toBeNull();
     expect(createdRTs[2].dispose).not.toHaveBeenCalled();
     expect(rafCallbacks.length).toBe(1);
     runNextRaf(2470);
@@ -1062,8 +1251,7 @@ describe('FractalCanvas Component', () => {
     pendingResolvers.length = 0;
     const setRenderTargetCallsBeforeUnmount: number[] = [];
     const midUnmountMock = createMockRenderer({
-      depth: true,
-      _getFrameBufferTarget: vi.fn(() => fbTarget),
+      depth: false,
       compileAsync: vi.fn(
         () =>
           new Promise<void>((resolve) => {
@@ -1228,12 +1416,13 @@ describe('FractalCanvas Component', () => {
   });
 
   it('re-seeds macro f32 approach on cross-fractal switch from deep zoom without rendering target fractal in df64', async () => {
-    const { WebGPURenderer, MeshBasicNodeMaterial } = await import('three/webgpu');
+    const { WebGPURenderer, NodeMaterial } = await import('three/webgpu');
     const tsl = await import('three/tsl');
     const createdMats: any[] = [];
-    (MeshBasicNodeMaterial as any).mockImplementation(function () {
+    (NodeMaterial as any).mockImplementation(function () {
       const mat = {
-        colorNode: null,
+        fragmentNode: null,
+        vertexNode: null,
         blending: 1,
         depthTest: true,
         depthWrite: true,
@@ -1341,11 +1530,12 @@ describe('FractalCanvas Component', () => {
   });
 
   it('defers settled canvas resize until Sample 0 blits, repaints atomically on re-interaction, and never uses f32 preview at deep zoom', async () => {
-    const { WebGPURenderer, MeshBasicNodeMaterial, RenderTarget } = await import('three/webgpu');
+    const { WebGPURenderer, NodeMaterial, RenderTarget } = await import('three/webgpu');
     const createdMats: any[] = [];
-    (MeshBasicNodeMaterial as any).mockImplementation(function () {
+    (NodeMaterial as any).mockImplementation(function () {
       const mat = {
-        colorNode: null,
+        fragmentNode: null,
+        vertexNode: null,
         blending: 1,
         depthTest: true,
         depthWrite: true,
@@ -2221,7 +2411,8 @@ describe('FractalCanvas Component', () => {
       );
       const yMid = Math.floor((2 * physH) / 4);
       const yQ3 = Math.floor((3 * physH) / 4);
-      expect(createdRTs[0].scissor.set).toHaveBeenLastCalledWith(0, yMid, physW, yQ3 - yMid);
+      expect(createdRTs[0].scissor.set).toHaveBeenCalledWith(0, yMid, physW, yQ3 - yMid);
+      expect(createdRTs[0].scissor.set).toHaveBeenLastCalledWith(0, 0, physW, physH);
 
       // Final slice of Sample 0 covers [3*physH/4, physH) without restarting Sample 0
       runNextRaf(160);
@@ -2236,7 +2427,8 @@ describe('FractalCanvas Component', () => {
           sampleIndex: 0,
         }),
       );
-      expect(createdRTs[0].scissor.set).toHaveBeenLastCalledWith(0, yQ3, physW, physH - yQ3);
+      expect(createdRTs[0].scissor.set).toHaveBeenCalledWith(0, yQ3, physW, physH - yQ3);
+      expect(createdRTs[0].scissor.set).toHaveBeenLastCalledWith(0, 0, physW, physH);
 
       unmount();
     } finally {
@@ -2586,7 +2778,7 @@ describe('FractalCanvas Component', () => {
   });
 
   it('probes hardware FMA on compute-capable WebGPU devices, activates FMA df64 materials, and disposes cleanly', async () => {
-    const { WebGPURenderer, MeshBasicNodeMaterial } = await import('three/webgpu');
+    const { WebGPURenderer, NodeMaterial } = await import('three/webgpu');
 
     const makeFmaDevice = (passFma: boolean) => {
       let written: Float32Array | null = null;
@@ -2638,7 +2830,7 @@ describe('FractalCanvas Component', () => {
       };
     };
 
-    const matCountBefore = (MeshBasicNodeMaterial as any).mock.results.length;
+    const matCountBefore = (NodeMaterial as any).mock.results.length;
     const fmaRenderer = createMockRenderer({ backend: { device: makeFmaDevice(true) } });
     (WebGPURenderer as any).mockImplementationOnce(function () {
       return fmaRenderer;
@@ -2653,7 +2845,7 @@ describe('FractalCanvas Component', () => {
     });
 
     expect(onDf64KernelChange).toHaveBeenCalledWith('fma');
-    const createdMatsInitial = (MeshBasicNodeMaterial as any).mock.results
+    const createdMatsInitial = (NodeMaterial as any).mock.results
       .slice(matCountBefore)
       .map((r: any) => r.value);
     // At zoom=1 (f32), only f32 interactive/accum + blitMat (3 materials) are allocated until df64 is needed
@@ -2664,7 +2856,7 @@ describe('FractalCanvas Component', () => {
     }
 
     // Deep-zoom boot lazily allocates only the verified hardware-FMA df64 pair (+2 = 5 total)
-    const deepFmaMatBefore = (MeshBasicNodeMaterial as any).mock.results.length;
+    const deepFmaMatBefore = (NodeMaterial as any).mock.results.length;
     const deepFmaRenderer = createMockRenderer({ backend: { device: makeFmaDevice(true) } });
     (WebGPURenderer as any).mockImplementationOnce(function () {
       return deepFmaRenderer;
@@ -2682,7 +2874,7 @@ describe('FractalCanvas Component', () => {
       for (let i = 0; i < 12; i++) await Promise.resolve();
     });
     expect(onDeepFmaKernel).toHaveBeenCalledWith('fma');
-    const createdDeepMats = (MeshBasicNodeMaterial as any).mock.results
+    const createdDeepMats = (NodeMaterial as any).mock.results
       .slice(deepFmaMatBefore)
       .map((r: any) => r.value);
     expect(createdDeepMats.length).toBe(5);
@@ -2692,7 +2884,7 @@ describe('FractalCanvas Component', () => {
     }
 
     // Double-rounding GPU stays on lean SPLIT and skips lazy FMA material allocation
-    const splitMatCountBefore = (MeshBasicNodeMaterial as any).mock.results.length;
+    const splitMatCountBefore = (NodeMaterial as any).mock.results.length;
     const splitRenderer = createMockRenderer({ backend: { device: makeFmaDevice(false) } });
     (WebGPURenderer as any).mockImplementationOnce(function () {
       return splitRenderer;
@@ -2711,7 +2903,7 @@ describe('FractalCanvas Component', () => {
     });
     expect(onSplitKernel).toHaveBeenCalledWith('split');
     expect(
-      (MeshBasicNodeMaterial as any).mock.results.slice(splitMatCountBefore).length,
+      (NodeMaterial as any).mock.results.slice(splitMatCountBefore).length,
     ).toBe(5);
     splitView.unmount();
   });
@@ -3264,15 +3456,16 @@ describe('FractalCanvas Component', () => {
   });
 
   it('compiles specialized per-fractal pipelines on demand without stale renders or RAF spin, serializes rapid switching, and disposes every fractal material', async () => {
-    const { WebGPURenderer, MeshBasicNodeMaterial, RenderTarget } = await import('three/webgpu');
+    const { WebGPURenderer, NodeMaterial, RenderTarget } = await import('three/webgpu');
     const createdMats: any[] = [];
     const callOrder: string[] = [];
     const pendingResolvers: Array<{ resolve: () => void; target: unknown; matIdx: number }> = [];
     let currentTarget: unknown = null;
 
-    (MeshBasicNodeMaterial as any).mockImplementation(function () {
+    (NodeMaterial as any).mockImplementation(function () {
       const mat = {
-        colorNode: null,
+        fragmentNode: null,
+        vertexNode: null,
         blending: 1,
         depthTest: true,
         depthWrite: true,
@@ -3282,11 +3475,9 @@ describe('FractalCanvas Component', () => {
       return mat;
     });
 
-    const fbTarget = { isFrameBufferTarget: true };
     const renderedMatIndices: number[] = [];
     const rendererMock = createMockRenderer({
-      depth: true,
-      _getFrameBufferTarget: vi.fn(() => fbTarget),
+      depth: false,
       setRenderTarget: vi.fn((rt: unknown) => {
         currentTarget = rt;
       }),
@@ -3379,10 +3570,9 @@ describe('FractalCanvas Component', () => {
       expect(createdMats.length).toBe(5);
       expect(pendingResolvers.length).toBe(1);
       expect(pendingResolvers[0].matIdx).toBe(3);
-      expect(pendingResolvers[0].target).toBe(fbTarget);
-      // Sync restore must reset target/depth/toneMapping before compileAsync resolves
+      expect(pendingResolvers[0].target).toBeNull();
       expect(currentTarget).toBeNull();
-      expect(rendererMock.depth).toBe(true);
+      expect(rendererMock.depth).toBe(false);
 
       // Scheduled RAF while fractal 4 is still compiling must NOT render fractal 0 or spin RAFs
       const renderCountBeforeWait = renderedMatIndices.length;

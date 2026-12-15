@@ -1,4 +1,6 @@
-@import "tailwindcss";
+@import "tailwindcss" source("../src");
+@source "../index.html";
+@source not "../src/**/*.test.*";
 
 @theme inline {
   --font-serif: 'Baskerville', 'Hoefler Text', Georgia, ui-serif, serif;

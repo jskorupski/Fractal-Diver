@@ -7,8 +7,8 @@
 ```mermaid
 flowchart TD
   UI["Copperplate Folio HUD + useFractalInteraction -> src/interaction/*\nReact.memo panels, React.lazy Debug/Help, cached FolioColorPicker rect"] --> App["src/App.tsx + Memoized Hooks\nuseFractalViews, useCameraNavigation, useViewPersistence (V2 #v=), debugBridge"]
-  App -->|3-limb origin, focusDist, focalLength, params, slicer, renderConfig, K| Canvas["src/components/FractalCanvas.tsx -> src/engine/fractalRenderSession.ts\nWebGPURenderer (depth: false), WeakMap caches, MessageChannel tiles, ACES/sRGB blit"]
-  Canvas -->|35 TSL uniforms + fullscreen quad| Shader["src/shaders/fractalEngine.ts <- src/shaders/assemble.ts\nPer-fractal specialization + dead-helper/stepper pruning + wgslCompactPlugin"]
+  App -->|3-limb origin, focusDist, focalLength, params, slicer, renderConfig, K| Canvas["src/components/FractalCanvas.tsx -> src/engine/fractalRenderSession.ts\nWebGPURenderer (depth: false), WeakMap caches, MessageChannel tiles, inline ACES/sRGB NodeMaterial"]
+  Canvas -->|34 TSL sharedUniformGroup + fullscreen triangle| Shader["src/shaders/fractalEngine.ts <- src/shaders/assemble.ts\nPer-fractal specialization + dead-helper/stepper pruning + includeTestHelpers:false + wgslCompactPlugin"]
   Canvas -->|onFrameTime| Pulse["useFrameTiming.ts"]
   Pulse --> Adapt["usePerformanceAdaptation.ts -> src/engine/performanceController.ts\n4-tier interactive + gpuProbePending + forceInteractiveF32 + settled-slice K split"]
   Adapt --> App

@@ -5,7 +5,7 @@
 
 import * as THREE from 'three';
 import {
-  MeshBasicNodeMaterial,
+  NodeMaterial,
   RenderTarget,
   type WebGPURenderer,
 } from 'three/webgpu';
@@ -16,11 +16,11 @@ import {
   getRenderFractalF32ForType,
 } from '../shaders/fractalEngine';
 import {
-  buildFractalColorNode,
   createAccumMaterial,
   createAccumRtOptions,
   createBlitMaterial,
   createFractalUniforms,
+  createInteractiveMaterial,
   createPlaceholderTex,
   type FractalUniformInit,
   type FractalUniformMap,
@@ -28,16 +28,13 @@ import {
 import type { Df64KernelMode } from '../utils/gpuTier';
 import {
   compileSceneAsync,
-  getRendererDepthFlag,
-  getScreenCompileTarget,
   hasCompileAsync,
   initRenderTargetSafe,
-  setRendererDepthFlag,
 } from './threeWebGpuInterop';
 
 export interface FractalMaterialPair {
-  interactiveMat: MeshBasicNodeMaterial;
-  accumMat: MeshBasicNodeMaterial;
+  interactiveMat: NodeMaterial;
+  accumMat: NodeMaterial;
 }
 
 interface FractalPipelineEntry {
@@ -59,16 +56,16 @@ function normalizeFractalId(fractalType: number): number {
 }
 
 /**
- * Owns the 35-uniform TSL map, per-fractal `f32`/`df64`/`fma` + shared `blit` node
- * materials, initial `compileAsync` warmup, lazy hardware-`FMA` swap, and serialized
- * background shader compilation with synchronous renderer state restore.
+ * Owns the 34-uniform TSL map (`sharedUniformGroup`), per-fractal `f32`/`df64`/`fma`
+ * + shared `blit` `NodeMaterial`s, initial `compileAsync` warmup, lazy hardware-`FMA`
+ * swap, and serialized background shader compilation with post-`await` target cleanup.
  */
 export class PipelineManager {
   readonly placeholderTex: THREE.DataTexture;
   readonly historyTexNode: ReturnType<typeof textureLoad>;
   readonly blitTexNode: ReturnType<typeof textureLoad>;
   readonly uniforms: FractalUniformMap;
-  readonly blitMat: MeshBasicNodeMaterial;
+  readonly blitMat: NodeMaterial;
 
   private readonly entries = new Map<number, FractalPipelineEntry>();
   private supportsCompileAsync: boolean | null = null;
@@ -86,10 +83,12 @@ export class PipelineManager {
       this.placeholderTex,
       (ivec2 as (n: unknown) => any)(screenCoordinate),
     );
+    (this.historyTexNode as any).mergeable = false;
     this.blitTexNode = textureLoad(
       this.placeholderTex,
       (ivec2 as (n: unknown) => any)(screenCoordinate),
     );
+    (this.blitTexNode as any).mergeable = false;
     this.uniforms = createFractalUniforms(uniformInit);
 
     // Instantiate the initial fractal's f32 pair + shared blitMat; df64 pairs are created lazily on demand.
@@ -102,18 +101,15 @@ export class PipelineManager {
   private createMatPair(
     shaderFn: ReturnType<typeof getRenderFractalDf64ForType>,
   ): FractalMaterialPair {
-    const interactiveMat = new MeshBasicNodeMaterial();
-    interactiveMat.colorNode = buildFractalColorNode(shaderFn, this.uniforms) as any;
     return {
-      interactiveMat,
+      interactiveMat: createInteractiveMaterial(shaderFn, this.uniforms),
       accumMat: createAccumMaterial(shaderFn, this.uniforms, this.historyTexNode),
     };
   }
 
   private createEntry(fractalType: number): FractalPipelineEntry {
     const f32ShaderFn = getRenderFractalF32ForType(fractalType);
-    const f32InteractiveMat = new MeshBasicNodeMaterial();
-    f32InteractiveMat.colorNode = buildFractalColorNode(f32ShaderFn, this.uniforms) as any;
+    const f32InteractiveMat = createInteractiveMaterial(f32ShaderFn, this.uniforms);
     const f32AccumMat = createAccumMaterial(f32ShaderFn, this.uniforms, this.historyTexNode);
 
     const readyDefault = this.supportsCompileAsync === false;
@@ -167,7 +163,7 @@ export class PipelineManager {
     return precisionMode === 1 ? this.getDf64Pair(entry) : entry.f32;
   }
 
-  getF32InteractiveMat(fractalType: number): MeshBasicNodeMaterial {
+  getF32InteractiveMat(fractalType: number): NodeMaterial {
     return this.getOrCreateEntry(fractalType).f32.interactiveMat;
   }
 
@@ -291,8 +287,8 @@ export class PipelineManager {
     scene: THREE.Scene;
     camera: THREE.OrthographicCamera;
     mesh: THREE.Mesh;
-    initInteractiveMat: MeshBasicNodeMaterial;
-    initAccumMat: MeshBasicNodeMaterial;
+    initInteractiveMat: NodeMaterial;
+    initAccumMat: NodeMaterial;
     rt0: RenderTarget;
     sessionActive: () => boolean;
     onFinishReady: () => void;
@@ -339,29 +335,25 @@ export class PipelineManager {
     else entry.hasWarmedF32 = true;
 
     (async () => {
-      const prevDepth = getRendererDepthFlag(renderer);
-      const prevToneMapping = renderer.toneMapping;
-      const prevColorSpace = renderer.outputColorSpace;
       try {
-        renderer.setRenderTarget?.(getScreenCompileTarget(renderer));
+        renderer.setRenderTarget?.(null);
         mesh.material = initInteractiveMat;
         await compileSceneAsync(renderer, scene, camera);
         if (!sessionActive()) return;
         markInitInteractiveReady();
 
-        setRendererDepthFlag(renderer, false);
-        renderer.toneMapping = THREE.NoToneMapping;
-        renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-        renderer.setRenderTarget?.(rt0);
-        mesh.material = initAccumMat;
-        await compileSceneAsync(renderer, scene, camera);
+        try {
+          renderer.setRenderTarget?.(rt0);
+          mesh.material = initAccumMat;
+          await compileSceneAsync(renderer, scene, camera);
+        } finally {
+          if (sessionActive()) {
+            renderer.setRenderTarget?.(null);
+          }
+        }
         if (!sessionActive()) return;
         markInitAccumReady();
 
-        if (prevDepth !== undefined) setRendererDepthFlag(renderer, prevDepth);
-        renderer.toneMapping = prevToneMapping;
-        renderer.outputColorSpace = prevColorSpace;
-        renderer.setRenderTarget?.(getScreenCompileTarget(renderer));
         mesh.material = this.blitMat;
         await compileSceneAsync(renderer, scene, camera);
       } catch {
@@ -372,9 +364,6 @@ export class PipelineManager {
         }
       } finally {
         if (sessionActive()) {
-          if (prevDepth !== undefined) setRendererDepthFlag(renderer, prevDepth);
-          renderer.toneMapping = prevToneMapping;
-          renderer.outputColorSpace = prevColorSpace;
           renderer.setRenderTarget?.(null);
           mesh.material = initInteractiveMat;
         }
@@ -388,7 +377,7 @@ export class PipelineManager {
     mode: 0 | 1;
     renderer: WebGPURenderer;
     camera: THREE.OrthographicCamera;
-    geometry: THREE.PlaneGeometry | null;
+    geometry: THREE.BufferGeometry | null;
     rtOptions: ReturnType<typeof createAccumRtOptions>;
     sessionActive: () => boolean;
     isReady: () => boolean;
@@ -472,6 +461,7 @@ export class PipelineManager {
       let warmScene = this.warmScene;
       if (!warmMesh || !warmScene) {
         warmMesh = new THREE.Mesh(geometry, pair.interactiveMat);
+        warmMesh.frustumCulled = false;
         warmScene = new THREE.Scene();
         warmScene.add(warmMesh);
         this.warmMesh = warmMesh;
@@ -489,23 +479,8 @@ export class PipelineManager {
           mode === 1 ? entry.df64InteractiveReady : entry.f32InteractiveReady;
 
         if (!interactiveReady) {
-          const savedDepth = getRendererDepthFlag(renderer);
-          const savedTone = renderer.toneMapping;
-          const savedColorSpace = renderer.outputColorSpace;
-
-          let pInteractive: Promise<unknown> | undefined;
-          try {
-            renderer.setRenderTarget?.(getScreenCompileTarget(renderer));
-            pInteractive = compileSceneAsync(renderer, warmScene, camera);
-          } finally {
-            if (sessionActive()) {
-              if (savedDepth !== undefined) setRendererDepthFlag(renderer, savedDepth);
-              renderer.toneMapping = savedTone;
-              renderer.outputColorSpace = savedColorSpace;
-              renderer.setRenderTarget?.(null);
-            }
-          }
-          await pInteractive;
+          renderer.setRenderTarget?.(null);
+          await compileSceneAsync(renderer, warmScene, camera);
           if (!sessionActive()) return;
           markInteractiveReady();
           if (
@@ -540,25 +515,14 @@ export class PipelineManager {
             initRenderTargetSafe(renderer, warmRT);
             this.warmRT = warmRT;
           }
-          let pAccum: Promise<unknown> | undefined;
-          const curDepth = getRendererDepthFlag(renderer);
-          const curTone = renderer.toneMapping;
-          const curColorSpace = renderer.outputColorSpace;
           try {
-            setRendererDepthFlag(renderer, false);
-            renderer.toneMapping = THREE.NoToneMapping;
-            renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
             renderer.setRenderTarget?.(warmRT);
-            pAccum = compileSceneAsync(renderer, warmScene, camera);
+            await compileSceneAsync(renderer, warmScene, camera);
           } finally {
             if (sessionActive()) {
-              if (curDepth !== undefined) setRendererDepthFlag(renderer, curDepth);
-              renderer.toneMapping = curTone;
-              renderer.outputColorSpace = curColorSpace;
               renderer.setRenderTarget?.(null);
             }
           }
-          await pAccum;
           if (!sessionActive()) return;
           markAccumReady();
           if (

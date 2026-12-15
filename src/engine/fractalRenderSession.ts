@@ -9,6 +9,7 @@ import { splitVec3To3Limbs, type Vec3Tuple } from '../utils/cpuFractalDE';
 import {
   buildAccumSignature,
   createAccumRtOptions,
+  createFullscreenTriangleGeometry,
   writeFractalUniforms,
 } from '../utils/fractalPipeline';
 import type { RenderConfig } from '../renderConfig/types';
@@ -128,6 +129,9 @@ export class FractalRenderSession {
   private initFailureCount = 0;
   private rendererSession = 0;
   private initChain: Promise<void> | null = null;
+  private pendingDisposePromise: Promise<void> | null = null;
+  private disposed = false;
+  private disposeEpoch = 0;
   private warmModeFn: ((fractalType: number, mode: 0 | 1) => void) | null = null;
   private interactiveGpuProbeInFlight = false;
   private lastInteractiveGpuDeltaSec = 0;
@@ -1036,7 +1040,6 @@ export class FractalRenderSession {
         }
         try {
           this.flushPendingCanvasResize(renderer);
-          renderer.setScissorTest?.(false);
           renderer.setRenderTarget?.(null);
           resetRendererInfo(renderer);
           updateRendererNodeFrame(renderer);
@@ -1105,7 +1108,6 @@ export class FractalRenderSession {
 
       try {
         this.flushPendingCanvasResize(renderer);
-        renderer.setScissorTest?.(false);
         renderer.setRenderTarget?.(null);
         resetRendererInfo(renderer);
         updateRendererNodeFrame(renderer);
@@ -1239,6 +1241,8 @@ export class FractalRenderSession {
    * the session's `RenderTarget`s, geometry, and renderer in strict order.
    */
   attachCanvas(canvas: HTMLCanvasElement, container: HTMLDivElement | null): () => void {
+    this.disposed = false;
+    this.disposeEpoch += 1;
     this.canvasEl = canvas;
     this.containerEl = container;
     this.viewportSizer.resetForNewSession();
@@ -1250,9 +1254,10 @@ export class FractalRenderSession {
 
     const sessionToken = ++this.rendererSession;
     let active = true;
+    let initSettled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let localRenderer: WebGPURenderer | null = null;
-    let geometry: THREE.PlaneGeometry | null = null;
+    let geometry: THREE.BufferGeometry | null = null;
 
     const startRenderer = () => {
       if (!active) return;
@@ -1267,36 +1272,55 @@ export class FractalRenderSession {
         this.tier,
       );
 
-      const r = new WebGPURenderer({ canvas, antialias: false, depth: false });
-      r.outputColorSpace = THREE.SRGBColorSpace;
-      r.toneMapping = THREE.ACESFilmicToneMapping;
+      const r = new WebGPURenderer({
+        canvas,
+        antialias: false,
+        alpha: false,
+        depth: false,
+        powerPreference: 'high-performance',
+      });
+      r.outputColorSpace = THREE.LinearSRGBColorSpace;
+      r.toneMapping = THREE.NoToneMapping;
       setDrawingBufferSizeFallback(r, preInit.safeW, preInit.safeH, preInit.dpr);
 
       localRenderer = r;
       this.renderer = r;
 
       const initTask = r.init();
-      const chainPromise = initTask
-        .then(
-          () => {},
-          () => {},
-        )
-        .finally(() => {
+      let resolveChain!: () => void;
+      const chainPromise = new Promise<void>((resolve) => {
+        resolveChain = resolve;
+      });
+      this.initChain = chainPromise;
+
+      const finishChain = (disposePromise?: Promise<void>) => {
+        const settleChain = () => {
           if (this.initChain === chainPromise) {
             this.initChain = null;
           }
-        });
-      this.initChain = chainPromise;
+          resolveChain();
+        };
+        if (disposePromise) {
+          this.pendingDisposePromise = disposePromise;
+          disposePromise.finally(() => {
+            if (this.pendingDisposePromise === disposePromise) {
+              this.pendingDisposePromise = null;
+            }
+            settleChain();
+          });
+        } else {
+          settleChain();
+        }
+      };
 
       initTask
         .then(() => {
+          initSettled = true;
+          stopInternalAnimationLoop(r);
           if (!active) {
-            stopInternalAnimationLoop(r);
-            r.dispose?.();
+            finishChain(safeDisposeRenderer(r));
             return;
           }
-
-          stopInternalAnimationLoop(r);
 
           if (isWebGLBackend(r)) {
             this.isReady = false;
@@ -1305,11 +1329,13 @@ export class FractalRenderSession {
               'WEBGPU IS NOT AVAILABLE IN THIS BROWSER OR CONTEXT.',
               true,
             );
-            r.dispose?.();
             if (localRenderer === r) localRenderer = null;
             if (this.renderer === r) this.renderer = null;
+            finishChain(safeDisposeRenderer(r));
             return;
           }
+
+          finishChain();
 
           this.initFailureCount = 0;
           this.callbacks.onStatusChange('INITIALIZING WEBGPU...', false);
@@ -1358,13 +1384,14 @@ export class FractalRenderSession {
               this.callbacks.onDf64KernelChange?.(kernelMode);
             }
 
-            geometry = new THREE.PlaneGeometry(2, 2);
+            geometry = createFullscreenTriangleGeometry();
             const initPrecision = this.cameraSmoother.precisionMode;
             const initFractalType = this.props.fractalType;
             const { interactiveMat: initInteractiveMat, accumMat: initAccumMat } =
               this.pipelineManager.getActiveMaterials(initFractalType, initPrecision);
 
             const mesh = new THREE.Mesh(geometry, initInteractiveMat);
+            mesh.frustumCulled = false;
             const scene = new THREE.Scene();
             scene.add(mesh);
             const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -5, 5);
@@ -1383,7 +1410,13 @@ export class FractalRenderSession {
               detectedTier,
             );
 
-            setDrawingBufferSizeFallback(r, initBuf.safeW, initBuf.safeH, initBuf.dpr);
+            if (
+              initBuf.safeW !== preInit.safeW ||
+              initBuf.safeH !== preInit.safeH ||
+              initBuf.dpr !== preInit.dpr
+            ) {
+              setDrawingBufferSizeFallback(r, initBuf.safeW, initBuf.safeH, initBuf.dpr);
+            }
             this.pipelineManager.uniforms.uniformResolution.value.set(
               initBuf.physW,
               initBuf.physH,
@@ -1487,7 +1520,12 @@ export class FractalRenderSession {
           }
         })
         .catch((err) => {
-          if (!active) return;
+          initSettled = true;
+          if (!active) {
+            finishChain(safeDisposeRenderer(r));
+            return;
+          }
+          finishChain();
           console.error('WebGPU Initialization Failed:', err);
           const hasWebGpuApi =
             typeof navigator !== 'undefined' && Boolean((navigator as { gpu?: unknown }).gpu);
@@ -1513,8 +1551,9 @@ export class FractalRenderSession {
         });
     };
 
-    if (this.initChain !== null) {
-      this.initChain.then(() => {
+    const waitBeforeStart = this.initChain ?? this.pendingDisposePromise;
+    if (waitBeforeStart !== null) {
+      void waitBeforeStart.finally(() => {
         if (active) startRenderer();
       });
     } else {
@@ -1548,7 +1587,24 @@ export class FractalRenderSession {
       this.mesh = null;
       this.scene = null;
       this.camera = null;
-      safeDisposeRenderer(localRenderer);
+      if (initSettled && localRenderer) {
+        const disposePromise = safeDisposeRenderer(localRenderer);
+        if (disposePromise) {
+          this.pendingDisposePromise = disposePromise;
+          const prevChain = this.initChain ?? Promise.resolve();
+          const chainWithDispose = prevChain
+            .then(() => disposePromise)
+            .finally(() => {
+              if (this.pendingDisposePromise === disposePromise) {
+                this.pendingDisposePromise = null;
+              }
+              if (this.initChain === chainWithDispose) {
+                this.initChain = null;
+              }
+            });
+          this.initChain = chainWithDispose;
+        }
+      }
       if (this.renderer === localRenderer) {
         this.renderer = null;
       }
@@ -1558,9 +1614,11 @@ export class FractalRenderSession {
 
   /**
    * Final teardown called on component unmount strictly after `attachCanvas`'s cleanup
-   * has disposed `accumRT` and `WebGPURenderer`.
+   * has disposed `accumRT` and `WebGPURenderer` (waits for async `Renderer.dispose()` when pending).
    */
   dispose(): void {
+    this.disposed = true;
+    const epoch = ++this.disposeEpoch;
     this.interactiveGpuProbeGen += 1;
     this.interactiveGpuProbeInFlight = false;
     this.lastInteractiveGpuDeltaSec = 0;
@@ -1568,6 +1626,18 @@ export class FractalRenderSession {
     this.viewportSizer.clearDprSettleTimer();
     this.cancelScheduledFrame();
     this.closeOffscreenTileChannel();
-    this.pipelineManager.dispose();
+    const waitTeardown = this.pendingDisposePromise ?? this.initChain;
+    if (waitTeardown) {
+      void waitTeardown.finally(() => {
+        if (this.pendingDisposePromise === waitTeardown) {
+          this.pendingDisposePromise = null;
+        }
+        if (this.disposed && this.disposeEpoch === epoch) {
+          this.pipelineManager.dispose();
+        }
+      });
+    } else {
+      this.pipelineManager.dispose();
+    }
   }
 }

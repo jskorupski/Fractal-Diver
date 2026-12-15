@@ -10,37 +10,42 @@ import type { RenderTarget, WebGPURenderer } from 'three/webgpu';
  * Centralized Three.js `WebGPURenderer` internal interop helpers.
  *
  * Isolates private/undocumented Three.js WebGPU properties (`_animation`,
- * `_initialized`, `_isDeviceLost`, `_nodes.nodeFrame`, `_getFrameBufferTarget`,
- * `backend.isWebGLBackend`, `backend.device`, `backend.adapter`,
- * `initRenderTarget`, `setDrawingBufferSize`, `compileAsync`) in one audited
- * module shared by `FractalRenderSession`, `screenshot.ts`, and `gpuTier.ts`.
+ * `_initialized`, `_isDeviceLost`, `_nodes.nodeFrame`,
+ * `backend.isWebGLBackend`, `backend.device`, `backend.adapter`) alongside
+ * `WebGPURenderer` lifecycle/resize guards in one audited module shared by
+ * `FractalRenderSession`, `screenshot.ts`, and `gpuTier.ts`.
  */
 
 type RendererLike = {
-  _animation?: { stop?: () => void; dispose?: () => void };
+  _animation?: { start?: () => void; stop?: () => void; dispose?: () => void };
+  initialized?: boolean;
   _initialized?: boolean;
   _isDeviceLost?: boolean;
-  _nodes?: { nodeFrame?: { update?: () => void } };
-  _getFrameBufferTarget?: () => RenderTarget | null;
-  depth?: boolean;
-  info?: { autoReset?: boolean; reset?: () => void };
+  _nodes?: { nodeFrame?: { update?: () => void; frameId?: number } };
+  info?: { autoReset?: boolean; frame?: number; reset?: () => void };
   hasFeature?: (feature: string) => boolean;
   initRenderTarget?: (rt: RenderTarget) => void;
   setDrawingBufferSize?: (width: number, height: number, dpr: number) => void;
   compileAsync?: (scene: THREE.Scene, camera: THREE.Camera) => Promise<unknown>;
-  dispose?: () => void;
+  dispose?: () => Promise<void> | void;
   backend?: {
     isWebGLBackend?: boolean;
     adapter?: any;
     adapterInfo?: any;
     device?: any;
-    dispose?: () => void;
+    dispose?: () => Promise<void> | void;
   };
 };
 
-/** Stops Three.js's internal 60Hz animation RAF so rendering stays demand-driven. */
+/**
+ * Stops Three.js's internal 60Hz animation RAF and neutralizes `start()` so
+ * `renderer.render()` in Three.js >= 0.187 does not restart the idle loop.
+ */
 export function stopInternalAnimationLoop(renderer: unknown): void {
-  (renderer as RendererLike | null | undefined)?._animation?.stop?.();
+  const anim = (renderer as RendererLike | null | undefined)?._animation;
+  if (!anim) return;
+  anim.stop?.();
+  anim.start = () => {};
 }
 
 /** Returns `true` when `renderer` fell back to a WebGL backend instead of WebGPU. */
@@ -77,16 +82,25 @@ export function getRendererQueue(renderer: unknown): GPUQueue | undefined {
 /** Checks a WebGPU device feature via `renderer.hasFeature` or `device.features.has`. */
 export function hasRendererFeature(renderer: unknown, feature: string): boolean {
   const r = renderer as RendererLike | null | undefined;
-  if (typeof r?.hasFeature === 'function') {
+  const isInit = r ? (r.initialized !== undefined ? r.initialized : r._initialized !== false) : false;
+  if (isInit && typeof r?.hasFeature === 'function') {
     return Boolean(r.hasFeature(feature));
   }
   const device = r?.backend?.device;
   return typeof device?.features?.has === 'function' ? Boolean(device.features.has(feature)) : false;
 }
 
-/** Advances Three.js's internal TSL `nodeFrame` before a manual `renderer.render`. */
+/**
+ * Advances Three.js's internal TSL `nodeFrame` and syncs `info.frame` before a
+ * manual `renderer.render()` when `_animation` is stopped.
+ */
 export function updateRendererNodeFrame(renderer: unknown): void {
-  (renderer as RendererLike | null | undefined)?._nodes?.nodeFrame?.update?.();
+  const r = renderer as RendererLike | null | undefined;
+  const nodeFrame = r?._nodes?.nodeFrame;
+  nodeFrame?.update?.();
+  if (r?.info && typeof nodeFrame?.frameId === 'number') {
+    r.info.frame = nodeFrame.frameId;
+  }
 }
 
 /** Resets Three.js render info counters when `info.autoReset` is enabled. */
@@ -97,26 +111,13 @@ export function resetRendererInfo(renderer: unknown): void {
   }
 }
 
-/** Returns Three.js's internal framebuffer render target used for tone-mapped screen pre-warms. */
-export function getFrameBufferTarget(renderer: unknown): RenderTarget | null {
-  return (renderer as RendererLike | null | undefined)?._getFrameBufferTarget?.() ?? null;
-}
-
-/**
- * Resolves the screen compile target for `compileAsync`: returns `_getFrameBufferTarget()`
- * when tone mapping or non-linear output color space is active, otherwise `null`.
- */
-export function getScreenCompileTarget(renderer: WebGPURenderer): RenderTarget | null {
-  renderer.setRenderTarget?.(null);
-  return renderer.toneMapping !== THREE.NoToneMapping ||
-    renderer.outputColorSpace !== THREE.LinearSRGBColorSpace
-    ? getFrameBufferTarget(renderer)
-    : null;
-}
-
 /** Eagerly allocates GPU backing textures for an offscreen `RenderTarget`. */
 export function initRenderTargetSafe(renderer: unknown, rt: RenderTarget): void {
-  (renderer as RendererLike | null | undefined)?.initRenderTarget?.(rt);
+  const r = renderer as RendererLike | null | undefined;
+  const isInit = r ? (r.initialized !== undefined ? r.initialized : r._initialized !== false) : false;
+  if (isInit) {
+    r?.initRenderTarget?.(rt);
+  }
 }
 
 /** Returns `true` when `renderer.compileAsync` is available. */
@@ -132,17 +133,6 @@ export function compileSceneAsync(
 ): Promise<unknown> | undefined {
   const r = renderer as RendererLike | null | undefined;
   return typeof r?.compileAsync === 'function' ? r.compileAsync(scene, camera) : undefined;
-}
-
-/** Reads the internal `renderer.depth` toggle used during render-target pre-warms. */
-export function getRendererDepthFlag(renderer: unknown): boolean | undefined {
-  return (renderer as RendererLike | null | undefined)?.depth;
-}
-
-/** Sets the internal `renderer.depth` toggle when defined on `WebGPURenderer`. */
-export function setRendererDepthFlag(renderer: unknown, depth: boolean): void {
-  const r = renderer as RendererLike | null | undefined;
-  if (r) r.depth = depth;
 }
 
 /**
@@ -169,15 +159,43 @@ export function setDrawingBufferSizeFallback(
 
 /**
  * Safely disposes a `WebGPURenderer` even if `renderer.init()` rejected before
- * `_initialized` became `true` (avoiding Three.js's null-backend throw).
+ * `_initialized` became `true` (avoiding Three.js's null-backend throw) and
+ * captures async disposal Promises returned by Three.js >= 0.187.
  */
-export function safeDisposeRenderer(renderer: unknown): void {
-  if (!renderer) return;
+export function safeDisposeRenderer(renderer: unknown): Promise<void> | undefined {
+  if (!renderer) return undefined;
   const r = renderer as RendererLike;
-  if (r._initialized !== false) {
-    r.dispose?.();
-  } else {
-    r._animation?.dispose?.();
-    r.backend?.dispose?.();
+  const isInit = r.initialized !== undefined ? r.initialized : r._initialized !== false;
+  if (isInit) {
+    try {
+      const res = r.dispose?.();
+      if (res && typeof (res as Promise<unknown>).then === 'function') {
+        return (res as Promise<unknown>).then(
+          () => {},
+          () => {},
+        );
+      }
+    } catch {
+      // Ignore teardown errors
+    }
+    return undefined;
   }
+
+  try {
+    r._animation?.dispose?.();
+  } catch {
+    // Ignore animation teardown errors
+  }
+  try {
+    const res = r.backend?.dispose?.();
+    if (res && typeof (res as Promise<unknown>).then === 'function') {
+      return (res as Promise<unknown>).then(
+        () => {},
+        () => {},
+      );
+    }
+  } catch {
+    // Ignore uninitialized backend teardown errors (e.g. WebGLBackend with renderer === null)
+  }
+  return undefined;
 }

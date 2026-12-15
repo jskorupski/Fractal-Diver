@@ -7,14 +7,16 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import * as THREE from 'three';
 
 const mockState = vi.hoisted(() => ({
-  createdMats: [] as Array<{ colorNode: unknown; dispose: ReturnType<typeof vi.fn> }>,
+  createdMats: [] as Array<{ fragmentNode: unknown; vertexNode: unknown; dispose: ReturnType<typeof vi.fn> }>,
   createdRTs: [] as Array<{ width: number; height: number; dispose: ReturnType<typeof vi.fn> }>,
 }));
 
 vi.mock('three/webgpu', () => ({
-  MeshBasicNodeMaterial: vi.fn().mockImplementation(function () {
+  NodeUpdateType: { RENDER: 'render' },
+  NodeMaterial: vi.fn().mockImplementation(function () {
     const mat = {
-      colorNode: null as unknown,
+      fragmentNode: null as unknown,
+      vertexNode: null as unknown,
       blending: 1,
       depthTest: true,
       depthWrite: true,
@@ -216,6 +218,78 @@ describe('PipelineManager', () => {
     active = false;
     pm.dispose();
     expect(mockState.createdRTs[0].dispose).toHaveBeenCalledTimes(1);
+    geometry.dispose();
+  });
+
+  it('sets mergeable = false on dynamic textureLoad nodes and keeps warmRT bound across pending compileAsync until resolution', async () => {
+    const pm = new PipelineManager(makeUniformInit(0));
+    expect((pm.historyTexNode as any).mergeable).toBe(false);
+    expect((pm.blitTexNode as any).mergeable).toBe(false);
+
+    let resolveCompile!: () => void;
+    const renderer = makeMockRenderer(
+      () =>
+        new Promise<void>((res) => {
+          resolveCompile = res;
+        }),
+    );
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -5, 5);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setDrawRange(0, 3);
+
+    const readyPromise = new Promise<void>((resolve) => {
+      pm.compileInitialPipelines({
+        fractalType: 0,
+        initPrecision: 0,
+        renderer,
+        scene: new THREE.Scene(),
+        camera,
+        mesh: new THREE.Mesh(geometry, pm.getActiveMaterials(0, 0).interactiveMat),
+        initInteractiveMat: pm.getActiveMaterials(0, 0).interactiveMat,
+        initAccumMat: pm.getActiveMaterials(0, 0).accumMat,
+        rt0: { width: 64, height: 64 } as any,
+        sessionActive: () => true,
+        onFinishReady: resolve,
+      });
+    });
+
+    // Resolve #1 (interactive), #2 (accum), #3 (blit)
+    for (let i = 0; i < 3; i++) {
+      await Promise.resolve();
+      resolveCompile();
+      await Promise.resolve();
+    }
+    await readyPromise;
+
+    pm.warmFractalMode({
+      fractalType: 2,
+      mode: 0,
+      renderer,
+      camera,
+      geometry,
+      rtOptions: {} as any,
+      sessionActive: () => true,
+      isReady: () => true,
+      getCurrentFractalType: () => 2,
+      getCurrentPrecisionMode: () => 0,
+      getForceInteractiveF32: () => false,
+      isVisible: () => true,
+      onAltAccumInvalidated: vi.fn(),
+      onScheduleFrame: vi.fn(),
+    });
+
+    await Promise.resolve();
+    // Resolve interactive compile -> enters accum compile with warmRT bound
+    resolveCompile();
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+
+    // Critical 0.187.0 invariant: warmRT must remain bound while compileAsync is suspended
+    expect(renderer.getRenderTarget()).toBe(mockState.createdRTs[0]);
+
+    resolveCompile();
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(renderer.getRenderTarget()).toBeNull();
+    pm.dispose();
     geometry.dispose();
   });
 });
