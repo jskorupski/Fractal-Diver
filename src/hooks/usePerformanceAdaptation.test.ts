@@ -908,16 +908,16 @@ describe('usePerformanceAdaptation Hook', () => {
     });
     expect(result.current.forceInteractiveF32).toBe(true);
 
-    // Recover knobs to 100% past the 2s DPR hold while still inside the 3s f32 cooldown
+    // Recover knobs to 100% (across 0.50 -> 0.625 -> 0.75 -> 1.00) past the 2s DPR hold while still inside the 3s f32 cooldown
     for (let i = 0; i < 30; i++) {
       now += 20; // 600ms total: decays EMA fast to ~6ms
       act(() => {
         result.current.onFrameTime(0.005, now, { mode: 'interactive' });
       });
     }
-    now += 1500; // t = 2100ms (past 2s DPR hold, inside 3s f32 cooldown)
-    for (let i = 0; i < 10; i++) {
-      now += 70; // t = 2800ms < 3000ms: recovers interactiveResolutionScale to 1.0
+    now += 1410; // t = 2010ms (just past 2s DPR hold, leaving ~990ms inside 3s f32 cooldown)
+    for (let i = 0; i < 13; i++) {
+      now += 68; // +884ms -> t = 2894ms < 3000ms: clears both 400ms step cooldowns cleanly to 1.0
       act(() => {
         result.current.onFrameTime(0.005, now, { mode: 'interactive' });
       });
@@ -928,7 +928,7 @@ describe('usePerformanceAdaptation Hook', () => {
 
     // Pull smoothedDelta cleanly INTO the ±15% deadband (33.3ms) BEFORE the 3s f32 cooldown expires (t < 3000ms)
     for (let i = 0; i < 25; i++) {
-      now += 5; // +125ms -> t = 2925ms < 3000ms; lagging relative uses window=10 -> EMA reaches ~31.3ms
+      now += 4; // +100ms -> t = 2994ms < 3000ms; lagging relative uses window=10 -> EMA reaches ~31.3ms
       act(() => {
         result.current.onFrameTime(1 / 30, now, { mode: 'interactive' });
       });

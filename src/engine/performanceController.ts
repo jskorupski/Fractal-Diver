@@ -12,6 +12,7 @@ import {
   UPWARD_DPR_HYSTERESIS,
   quantizeDprValue,
   stepDownDprValue,
+  stepUpDprValue,
 } from '../utils/dpr';
 import type { GpuTierId } from '../utils/gpuTier';
 
@@ -64,6 +65,7 @@ export interface FrameTimeSliceMeta {
   isMoving?: boolean;
   isSyntheticFirstFrame?: boolean;
   gpuProbePending?: boolean;
+  gpuDeltaSec?: number;
 }
 
 export interface PerformanceAdaptationOptions {
@@ -107,6 +109,12 @@ export interface PerformanceSnapshot extends AdaptationState {
 function clampFiniteNum(val: unknown, min: number, max: number, fallback: number): number {
   if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
   return Math.max(min, Math.min(max, val));
+}
+
+function clearDprStepUpBackoff(extra: ExtraFractalState): void {
+  extra.dprStepUpHoldUntil = 0;
+  extra.dprStepUpStreak = 0;
+  extra.lastDprStepUpAt = 0;
 }
 
 export function resolveScaleFloors(options?: PerformanceAdaptationOptions): {
@@ -440,12 +448,7 @@ export function applyInteractiveRecovery(
     const effMaxDpr = dprSteps / 4;
     const curDpr = prevEff * effMaxDpr;
     const desired = Math.min(1.0, prevEff * Math.sqrt(budget));
-    const nextRungDpr = Math.min(
-      effMaxDpr,
-      curDpr < 0.5 - 1e-6
-        ? Math.ceil((curDpr + 1e-4) * 8) / 8
-        : Math.ceil((curDpr + 1e-4) * 4) / 4,
-    );
+    const nextRungDpr = Math.min(effMaxDpr, stepUpDprValue(curDpr));
     let targetRungDpr = Math.min(
       effMaxDpr,
       nextRungDpr,
@@ -642,6 +645,8 @@ export class PerformanceController {
   private needsRateLimitAnchor = false;
   private smoothedDelta = 0;
   private sampleCount = 0;
+  private smoothedGpuDelta = 0;
+  private gpuSampleCount = 0;
   private consecutiveSlowCount = 0;
   private consecutiveSevereStallCount = 0;
   private lastMoving = false;
@@ -650,6 +655,7 @@ export class PerformanceController {
   private lastFractalType: number;
   private lastCameraJumpId: number | undefined = undefined;
   private lastPrecisionDemand = 0;
+  private lastIsDeepZoom = false;
   private dprDrainFrames = 0;
   private dirty = false;
 
@@ -689,6 +695,8 @@ export class PerformanceController {
   private resetEmaCounters(anchorRateLimit: boolean): void {
     this.sampleCount = 0;
     this.smoothedDelta = 1 / 30;
+    this.smoothedGpuDelta = 0;
+    this.gpuSampleCount = 0;
     this.consecutiveSlowCount = 0;
     this.consecutiveSevereStallCount = 0;
     this.dprDrainFrames = 0;
@@ -774,22 +782,36 @@ export class PerformanceController {
         if (extra.lastSettledTileCount > 1) {
           extra.lastSettledTileCount = 1;
         }
+        clearDprStepUpBackoff(extra);
       }
       this.lastCameraJumpId = options.cameraJumpId;
     }
+    const nextIsDeepZoom = Boolean(options?.isDeepZoom);
     if (fractalChanged) {
       this.lastPrecisionDemand = effectiveDemand && effectiveDemand > 0 ? effectiveDemand : 0;
-    } else if (effectiveDemand !== undefined && effectiveDemand > 0) {
-      if (this.lastPrecisionDemand > 0 && extra.lastSettledTileCount > 1) {
-        const logJump = Math.abs(Math.log2(effectiveDemand / this.lastPrecisionDemand));
-        if (logJump >= 2.0) {
-          extra.lastSettledTileCount =
-            effectiveDemand < this.lastPrecisionDemand * 0.25
-              ? 1
-              : Math.max(1, Math.floor(extra.lastSettledTileCount / 4));
-        }
+      this.lastIsDeepZoom = nextIsDeepZoom;
+    } else {
+      if (this.lastIsDeepZoom && !nextIsDeepZoom) {
+        clearDprStepUpBackoff(extra);
       }
-      this.lastPrecisionDemand = effectiveDemand;
+      this.lastIsDeepZoom = nextIsDeepZoom;
+      if (effectiveDemand !== undefined && effectiveDemand > 0) {
+        if (this.lastPrecisionDemand > 0) {
+          const logJump = Math.abs(Math.log2(effectiveDemand / this.lastPrecisionDemand));
+          if (logJump >= 2.0) {
+            if (effectiveDemand < this.lastPrecisionDemand * 0.25) {
+              clearDprStepUpBackoff(extra);
+            }
+            if (extra.lastSettledTileCount > 1) {
+              extra.lastSettledTileCount =
+                effectiveDemand < this.lastPrecisionDemand * 0.25
+                  ? 1
+                  : Math.max(1, Math.floor(extra.lastSettledTileCount / 4));
+            }
+          }
+        }
+        this.lastPrecisionDemand = effectiveDemand;
+      }
     }
     const zoomTooDeepForF32 =
       effectiveDemand !== undefined && effectiveDemand >= MAX_F32_FALLBACK_ZOOM;
@@ -924,6 +946,8 @@ export class PerformanceController {
       this.lastInteractionState = effectiveInteracting;
       this.sampleCount = 0;
       this.smoothedDelta = !effectiveInteracting ? Math.min(delta, 1 / 30) : delta;
+      this.smoothedGpuDelta = 0;
+      this.gpuSampleCount = 0;
       this.consecutiveSlowCount = 0;
       this.consecutiveSevereStallCount = 0;
     } else if (effectiveInteracting && this.needsRateLimitAnchor) {
@@ -983,6 +1007,22 @@ export class PerformanceController {
 
     this.sampleCount++;
 
+    if (
+      effectiveInteracting &&
+      typeof sliceMeta?.gpuDeltaSec === 'number' &&
+      Number.isFinite(sliceMeta.gpuDeltaSec) &&
+      sliceMeta.gpuDeltaSec > 0
+    ) {
+      this.gpuSampleCount += 1;
+      if (this.gpuSampleCount === 1) {
+        this.smoothedGpuDelta = sliceMeta.gpuDeltaSec;
+      } else {
+        const gpuAlpha = sliceMeta.gpuDeltaSec > this.smoothedGpuDelta ? 0.35 : 0.25;
+        this.smoothedGpuDelta =
+          this.smoothedGpuDelta * (1 - gpuAlpha) + sliceMeta.gpuDeltaSec * gpuAlpha;
+      }
+    }
+
     if (this.sampleCount === 1) {
       this.smoothedDelta = !effectiveInteracting ? Math.min(delta, 1 / 30) : delta;
     } else {
@@ -992,7 +1032,24 @@ export class PerformanceController {
         ? Math.max(2, baseWindowSize / 3)
         : baseWindowSize;
       let alpha = 1.0 / Math.min(this.sampleCount, effectiveWindowSize);
-      const fastRecoveryFloor = Math.max(currentTargetSec * 0.65, 0.0185);
+      let fastRecoveryFloor = Math.max(currentTargetSec * 0.65, 0.0185);
+      if (effectiveInteracting) {
+        const dprStepsForEma = inferInteractiveDprSteps(
+          minInteractiveScale,
+          opts?.maxInteractiveDpr,
+        );
+        const curDprForEma =
+          quantizeInteractiveScale(
+            state.interactiveResolutionScale,
+            dprStepsForEma,
+            minInteractiveScale,
+          ) *
+          (dprStepsForEma / 4);
+        fastRecoveryFloor =
+          curDprForEma < 0.5 - 1e-6
+            ? Math.max(currentTargetSec * 0.65, 0.0185)
+            : Math.max(currentTargetSec * 0.48, 0.0185);
+      }
 
       if (
         delta > this.smoothedDelta * 1.5 &&
@@ -1012,7 +1069,7 @@ export class PerformanceController {
         this.smoothedDelta > fastRecoveryFloor &&
         delta < fastRecoveryFloor
       ) {
-        alpha = Math.max(alpha, 0.15);
+        alpha = Math.max(alpha, 0.18);
       }
 
       this.smoothedDelta = this.smoothedDelta * (1 - alpha) + delta * alpha;
@@ -1222,6 +1279,10 @@ export class PerformanceController {
             extra.dprStepUpHoldUntil = now + baseHoldMs * (1 << effectiveStreak);
             const reduction = prevEff > nextEff + 1e-6 ? (prevEff / nextEff) ** 2 : 1.5;
             this.smoothedDelta = Math.max(targetFrameTime * 0.95, this.smoothedDelta / reduction);
+            if (this.smoothedGpuDelta > 0) {
+              this.smoothedGpuDelta = Math.max(0.001, this.smoothedGpuDelta / reduction);
+            }
+            this.gpuSampleCount = 0;
             this.sampleCount = 0;
             this.consecutiveSlowCount = 0;
             this.dprDrainFrames = 2;
@@ -1232,14 +1293,29 @@ export class PerformanceController {
         const curDpr =
           quantizeInteractiveScale(state.interactiveResolutionScale, dprSteps, minInteractiveScale) *
           effMaxDpr;
-        const recoveryHeadroomRatio =
-          curDpr < 0.5 - 1e-6 ? 0.65 : state.interactiveResolutionScale < 0.75 ? 0.5 : 0.6;
-        const dprRecoveryCeiling = Math.max(
-          interactiveTargetSec * recoveryHeadroomRatio,
-          0.0185,
-        );
+        const nextRungDpr = Math.min(effMaxDpr, stepUpDprValue(curDpr));
+        const rungCostRatio =
+          curDpr > 1e-6 && nextRungDpr > curDpr + 1e-6 ? (nextRungDpr / curDpr) ** 2 : 1.5;
+        const hasGpuProbe =
+          this.gpuSampleCount >= 2 &&
+          this.smoothedGpuDelta > 0;
+        let canStepUpByLoad = false;
+        if (hasGpuProbe) {
+          const predictiveMargin = extra.dprStepUpStreak >= 1 ? 0.72 : 0.82;
+          canStepUpByLoad =
+            this.smoothedDelta <= interactiveTargetSec * 0.9 &&
+            this.smoothedGpuDelta * rungCostRatio <= interactiveTargetSec * predictiveMargin;
+        } else {
+          const recoveryHeadroomRatio =
+            curDpr < 0.5 - 1e-6 ? 0.65 : Math.min(0.62, Math.max(0.5, 0.82 / rungCostRatio));
+          const dprRecoveryCeiling = Math.max(
+            interactiveTargetSec * recoveryHeadroomRatio,
+            0.0185,
+          );
+          canStepUpByLoad = this.smoothedDelta < dprRecoveryCeiling;
+        }
         const canRecoverResolutionScale =
-          now >= extra.dprStepUpHoldUntil && this.smoothedDelta < dprRecoveryCeiling;
+          now >= extra.dprStepUpHoldUntil && canStepUpByLoad;
         updated = applyInteractiveRecovery(
           state,
           quality,
@@ -1259,6 +1335,13 @@ export class PerformanceController {
           const expansion =
             prevEff > 1e-6 && nextEff > prevEff + 1e-6 ? (nextEff / prevEff) ** 2 : 1.5;
           this.smoothedDelta = Math.min(targetFrameTime * 0.95, this.smoothedDelta * expansion);
+          if (this.smoothedGpuDelta > 0) {
+            this.smoothedGpuDelta = Math.min(
+              targetFrameTime * 0.95,
+              this.smoothedGpuDelta * expansion,
+            );
+          }
+          this.gpuSampleCount = 0;
           this.sampleCount = 0;
           this.consecutiveSlowCount = 0;
           this.consecutiveSevereStallCount = 0;

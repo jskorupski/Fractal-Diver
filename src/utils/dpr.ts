@@ -109,32 +109,44 @@ export function getDprBounds(
 export const UPWARD_DPR_HYSTERESIS = 0.05;
 
 /**
- * Quantizes a raw DPR target to `0.25×` rungs at `>= 0.50×` (and always when settled),
- * inserting an intermediate `0.375×` (`1/8`th) rung below `0.50×` during interactive
- * dragging so deep-zoom mobile sessions avoid the steep `4×` pixel cliff straight to `0.25×`.
+ * Quantizes a raw DPR target to `0.25×` rungs at `>= 0.75×` (and always when settled),
+ * inserting intermediate `0.375×` (`3/8`) and `0.625×` (`5/8`) rungs below `0.75×` during
+ * interactive dragging so phones/laptops avoid steep pixel cliffs (`0.50 → 0.75` `2.25×`
+ * and `0.50 → 0.25` `4×`).
  */
 export function quantizeDprValue(rawDpr: number, isSettled: boolean = true): number {
-  if (!isSettled && rawDpr < 0.5 - 1e-6) {
+  if (!isSettled && rawDpr < 0.75 - 1e-6) {
     return Math.floor(rawDpr * 8 + 1e-6) / 8;
   }
   return Math.floor(rawDpr * 4 + 1e-6) / 4;
 }
 
 /**
- * Steps an interactive DPR down by one quantized rung (`0.50 → 0.375 → 0.25` below `0.50`,
- * `0.25` steps above `0.50`).
+ * Steps an interactive DPR down by one quantized rung (`1/8` steps below `0.75×`:
+ * `0.75 → 0.625 → 0.50 → 0.375 → 0.25`; `0.25×` steps above `0.75×`).
  */
 export function stepDownDprValue(dpr: number): number {
-  if (dpr > 0.5 + 1e-6) {
+  if (dpr > 0.75 + 1e-6) {
     return Math.floor(dpr * 4 - 1e-4) / 4;
   }
   return Math.floor(dpr * 8 - 1e-4) / 8;
 }
 
 /**
+ * Steps an interactive DPR up by one quantized rung (`1/8` steps below `0.75×`:
+ * `0.25 → 0.375 → 0.50 → 0.625 → 0.75`; `0.25×` steps at `>= 0.75×`).
+ */
+export function stepUpDprValue(dpr: number): number {
+  if (dpr < 0.75 - 1e-6) {
+    return Math.ceil((dpr + 1e-4) * 8) / 8;
+  }
+  return Math.ceil((dpr + 1e-4) * 4) / 4;
+}
+
+/**
  * Computes an adaptive device pixel ratio bounded by a total physical-pixel budget and
- * scaled by the controller's continuous `resolutionScale` (`[0, 1]`), quantized to `0.25` increments
- * (with an intermediate `0.375` interactive rung between `0.50` and `0.25`).
+ * scaled by the controller's continuous `resolutionScale` (`[0, 1]`), quantized to `0.25`
+ * increments at `>= 0.75×` (with `0.375` and `0.625` interactive `1/8` rungs below `0.75×`).
  * When `prevDpr` is supplied during interactive mode, upward step transitions require extra
  * headroom (`UPWARD_DPR_HYSTERESIS`) to prevent swapchain oscillation across rung boundaries.
  */

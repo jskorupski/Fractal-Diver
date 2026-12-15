@@ -1167,6 +1167,7 @@ export class FractalRenderSession {
         isMoving: isStillSmoothing,
         ...(isSyntheticFirstFrame ? { isSyntheticFirstFrame: true } : {}),
         ...(gpuProbePending ? { gpuProbePending: true } : {}),
+        ...(measuredGpuDelta > 0 ? { gpuDeltaSec: measuredGpuDelta } : {}),
       });
 
       const latest = this.props;

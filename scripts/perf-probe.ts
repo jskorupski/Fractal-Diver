@@ -146,6 +146,22 @@ export interface GpuPrecisionAuditResult {
   passed: boolean;
 }
 
+export interface DprSweetSpotResult {
+  viewport: string;
+  deepZoomMinDpr: number;
+  macroStartDpr: number;
+  macroEndDpr: number;
+  macroPeakDpr: number;
+  seenRungs: number[];
+  dprTransitions: number;
+  reversals: number;
+  fps: number;
+  meanMs: number;
+  p95Ms: number;
+  runtimeErrors: number;
+  passed: boolean;
+}
+
 export interface PerfProbeReport {
   generatedAt: string;
   bundle: BundleReport;
@@ -154,6 +170,7 @@ export interface PerfProbeReport {
   flyHolds?: FlyHoldPerfResult[];
   df64Smoke?: Df64SmokeResult;
   gpuPrecisionAudit?: GpuPrecisionAuditResult;
+  dprSweetSpot?: DprSweetSpotResult;
   baselineComparison?: {
     baselinePath: string;
     jsBrotliReductionPct: number;
@@ -643,6 +660,216 @@ async function runDf64SmokeCheck(
     settledLock: state.settledLock,
     nonBlackPct: pixelStats.nonBlackPct,
     meanLuma: pixelStats.meanLuma,
+    runtimeErrors,
+    passed,
+  };
+}
+
+async function runDprSweetSpotCheck(
+  page: Page,
+  errors: RuntimeErrorCollector,
+  preset: ViewportPreset,
+): Promise<DprSweetSpotResult> {
+  await resetDebugView(page, 0);
+  await waitForFractalSettled(page);
+
+  // Phase A: Push mobile Mandelbulb past the 2400x DF64 precision threshold and orbit for ~1s
+  // to observe low deep-zoom interactive DPR under real GPU load.
+  for (let i = 0; i < 65; i++) {
+    const z = (await getDebugState(page)).view?.zoom ?? 1;
+    if (z >= 2800) break;
+    await page.evaluate(() => {
+      const main = document.querySelector('[data-testid="app-container"]');
+      if (!main) return;
+      const r = main.getBoundingClientRect();
+      main.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: -240,
+          clientX: r.left + r.width * 0.5,
+          clientY: r.top + r.height * 0.5,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await page.waitForTimeout(35);
+  }
+  await waitForFractalSettled(page, { timeoutMs: 20000 });
+
+  const deepZoomMinDpr = await page.evaluate(
+    () =>
+      new Promise<number>((resolve, reject) => {
+        const canvas = document.querySelector('canvas');
+        const dbg = (window as unknown as {
+          __FRACTAL_DIVER_DEBUG__: { getState: () => { dpr: number } };
+        }).__FRACTAL_DIVER_DEBUG__;
+        if (!canvas || !dbg) {
+          reject(new Error('Missing canvas or debug bridge for DPR deep-zoom check'));
+          return;
+        }
+        const rect = canvas.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        canvas.dispatchEvent(
+          new MouseEvent('mousedown', { clientX: cx, clientY: cy, button: 0, bubbles: true }),
+        );
+        let frames = 0;
+        let lastInputTs = 0;
+        let minDpr = Infinity;
+        const tick = (ts: number) => {
+          frames += 1;
+          if (ts - lastInputTs >= 17) {
+            lastInputTs = ts;
+            canvas.dispatchEvent(
+              new MouseEvent('mousemove', {
+                clientX: cx + Math.sin(frames * 0.14) * 85,
+                clientY: cy + Math.cos(frames * 0.11) * 50,
+                buttons: 1,
+                bubbles: true,
+              }),
+            );
+          }
+          const dpr = Number(dbg.getState().dpr ?? 1);
+          if (dpr > 0 && dpr < minDpr) minDpr = dpr;
+          if (frames < 65) {
+            window.requestAnimationFrame(tick);
+            return;
+          }
+          canvas.dispatchEvent(
+            new MouseEvent('mouseup', { clientX: cx, clientY: cy, button: 0, bubbles: true }),
+          );
+          resolve(Number.isFinite(minDpr) ? Number(minDpr.toFixed(3)) : 1);
+        };
+        window.requestAnimationFrame(tick);
+      }),
+  );
+
+  // Phase B: Exit deep zoom via real UI "Fit" (cameraJumpId + DF64->F32), then run a 2.5s (~150f)
+  // orbit sweep and confirm sweet-spot recovery without oscillation or stuck low DPR.
+  await page.getByTestId('surface-overview-btn').click();
+  await page.waitForFunction(
+    () => {
+      const dbg = (window as unknown as {
+        __FRACTAL_DIVER_DEBUG__?: { getState: () => { view?: { zoom?: number } } };
+      }).__FRACTAL_DIVER_DEBUG__;
+      return (dbg?.getState().view?.zoom ?? 999) < 10;
+    },
+    undefined,
+    { timeout: 5000 },
+  );
+  await page.waitForTimeout(200);
+
+  const macroStats = await page.evaluate(
+    () =>
+      new Promise<{
+        macroStartDpr: number;
+        macroEndDpr: number;
+        macroPeakDpr: number;
+        seenRungs: number[];
+        dprTransitions: number;
+        reversals: number;
+        fps: number;
+        meanMs: number;
+        p95Ms: number;
+      }>((resolve, reject) => {
+        const canvas = document.querySelector('canvas');
+        const dbg = (window as unknown as {
+          __FRACTAL_DIVER_DEBUG__: { getState: () => { dpr: number } };
+        }).__FRACTAL_DIVER_DEBUG__;
+        if (!canvas || !dbg) {
+          reject(new Error('Missing canvas or debug bridge for DPR sweet-spot recovery'));
+          return;
+        }
+        const rect = canvas.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        canvas.dispatchEvent(
+          new MouseEvent('mousedown', { clientX: cx, clientY: cy, button: 0, bubbles: true }),
+        );
+        let frames = 0;
+        let lastInputTs = 0;
+        let prevTs = 0;
+        let startDpr = -1;
+        let endDpr = -1;
+        let peakDpr = 0;
+        let prevDpr = -1;
+        let dprTransitions = 0;
+        const seenRungs: number[] = [];
+        const deltas: number[] = [];
+
+        const tick = (ts: number) => {
+          frames += 1;
+          if (ts - lastInputTs >= 17) {
+            lastInputTs = ts;
+            canvas.dispatchEvent(
+              new MouseEvent('mousemove', {
+                clientX: cx + Math.sin(frames * 0.11) * 95,
+                clientY: cy + Math.cos(frames * 0.08) * 55,
+                buttons: 1,
+                bubbles: true,
+              }),
+            );
+          }
+          if (prevTs > 0) {
+            deltas.push(ts - prevTs);
+          }
+          prevTs = ts;
+          const dpr = Number((dbg.getState().dpr ?? 1).toFixed(3));
+          if (startDpr < 0) startDpr = dpr;
+          endDpr = dpr;
+          if (dpr > peakDpr) peakDpr = dpr;
+          if (prevDpr > 0 && Math.abs(dpr - prevDpr) > 0.005) {
+            dprTransitions += 1;
+          }
+          prevDpr = dpr;
+          if (seenRungs.length === 0 || Math.abs(seenRungs[seenRungs.length - 1] - dpr) > 0.005) {
+            seenRungs.push(dpr);
+          }
+          if (frames < 150) {
+            window.requestAnimationFrame(tick);
+            return;
+          }
+          canvas.dispatchEvent(
+            new MouseEvent('mouseup', { clientX: cx, clientY: cy, button: 0, bubbles: true }),
+          );
+
+          let reversals = 0;
+          for (let i = 2; i < seenRungs.length; i++) {
+            const d1 = seenRungs[i - 1] - seenRungs[i - 2];
+            const d2 = seenRungs[i] - seenRungs[i - 1];
+            if (d1 * d2 < -1e-6) reversals += 1;
+          }
+          const sorted = [...deltas].sort((a, b) => a - b);
+          const meanMs = deltas.reduce((acc, v) => acc + v, 0) / Math.max(1, deltas.length);
+          const p95Ms = sorted[Math.floor((sorted.length - 1) * 0.95)] ?? 0;
+          resolve({
+            macroStartDpr: startDpr,
+            macroEndDpr: endDpr,
+            macroPeakDpr: peakDpr,
+            seenRungs,
+            dprTransitions,
+            reversals,
+            fps: meanMs > 0 ? Number((1000 / meanMs).toFixed(1)) : 0,
+            meanMs: Number(meanMs.toFixed(2)),
+            p95Ms: Number(p95Ms.toFixed(2)),
+          });
+        };
+        window.requestAnimationFrame(tick);
+      }),
+  );
+
+  await waitForFractalSettled(page);
+  const runtimeErrors = drainRuntimeErrorCount(errors);
+  const passed =
+    runtimeErrors === 0 &&
+    macroStats.reversals <= 1 &&
+    (macroStats.fps < 45 || macroStats.macroEndDpr >= 0.5) &&
+    macroStats.macroEndDpr >= macroStats.macroStartDpr - 1e-6;
+
+  return {
+    viewport: preset.name,
+    deepZoomMinDpr,
+    ...macroStats,
     runtimeErrors,
     passed,
   };
@@ -1227,6 +1454,7 @@ async function main(): Promise<void> {
   const flyHolds: FlyHoldPerfResult[] = [];
   let df64Smoke: Df64SmokeResult | undefined;
   let gpuPrecisionAudit: GpuPrecisionAuditResult | undefined;
+  let dprSweetSpot: DprSweetSpotResult | undefined;
 
   await withHarnessSession(
     { port: opts.port, skipDistCheck: opts.skipDistCheck },
@@ -1277,6 +1505,11 @@ async function main(): Promise<void> {
               .join(', ');
             console.log(
               `[perf-probe] desktop:gpu-precision-audit: transMaxErr=${gpuPrecisionAudit.transcendentalMaxRelErr}, passed=${gpuPrecisionAudit.passed} [${summary}]`,
+            );
+          } else if (preset.name === 'mobile') {
+            dprSweetSpot = await runDprSweetSpotCheck(session.page, session.errors, preset);
+            console.log(
+              `[perf-probe] mobile:dpr-sweet-spot: deepMinDpr=${dprSweetSpot.deepZoomMinDpr}, macroDpr=${dprSweetSpot.macroStartDpr}->${dprSweetSpot.macroEndDpr} (rungs=[${dprSweetSpot.seenRungs.join('->')}], trans=${dprSweetSpot.dprTransitions}, reversals=${dprSweetSpot.reversals}, ${dprSweetSpot.fps}fps, p95=${dprSweetSpot.p95Ms}ms, errs=${dprSweetSpot.runtimeErrors}, passed=${dprSweetSpot.passed})`,
             );
           }
         } finally {
@@ -1338,6 +1571,13 @@ async function main(): Promise<void> {
   if (gpuPrecisionAudit && !gpuPrecisionAudit.passed) {
     console.error(
       `[perf-probe] FAIL live WebGPU precision audit: transMaxErr=${gpuPrecisionAudit.transcendentalMaxRelErr}, failed=[${gpuPrecisionAudit.fractals.filter((f) => !f.passed).map((f) => `${f.slug}:${f.kernel}:err=${f.maxAbsErr}/flat=${f.zeroDiffSteps}/nan=${f.nonFiniteCount}`).join(', ')}]`,
+    );
+    failed = true;
+  }
+
+  if (dprSweetSpot && !dprSweetSpot.passed) {
+    console.error(
+      `[perf-probe] FAIL mobile DPR sweet-spot check: deepMin=${dprSweetSpot.deepZoomMinDpr}, macro=${dprSweetSpot.macroStartDpr}->${dprSweetSpot.macroEndDpr}, reversals=${dprSweetSpot.reversals}, fps=${dprSweetSpot.fps}, errs=${dprSweetSpot.runtimeErrors}`,
     );
     failed = true;
   }
@@ -1448,6 +1688,7 @@ async function main(): Promise<void> {
     flyHolds,
     ...(df64Smoke ? { df64Smoke } : {}),
     ...(gpuPrecisionAudit ? { gpuPrecisionAudit } : {}),
+    ...(dprSweetSpot ? { dprSweetSpot } : {}),
     ...(baselineComparison ? { baselineComparison } : {}),
   };
   fs.writeFileSync(opts.outFile, JSON.stringify(report, null, 2));

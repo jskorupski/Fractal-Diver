@@ -255,8 +255,15 @@ describe('PerformanceController (pure engine)', () => {
     expect(ctrl.getSnapshot().interactiveResolutionScale).toBeCloseTo(0.5, 6);
 
     let now = 2_000;
-    // Moderate lag (~45ms vs 33.3ms target) steps cleanly 0.75x (0.5) -> 0.50x (1/3)
+    // Moderate lag (~45ms vs 33.3ms target) steps cleanly 0.75x (0.5) -> 0.625x (5/12) -> 0.50x (1/3) -> 0.375x (0.25)
     for (let i = 0; i < 3; i++) {
+      now += 100;
+      ctrl.onFrameTime(0.045, now, { mode: 'interactive', isMoving: true });
+    }
+    expect(ctrl.getSnapshot().interactiveResolutionScale).toBeCloseTo(0.625 / 1.5, 6);
+    expect(ctrl.getSnapshot().interactiveSteps).toBe(def2.perfProfile.quality.interactiveSteps);
+
+    for (let i = 0; i < 6; i++) {
       now += 100;
       ctrl.onFrameTime(0.045, now, { mode: 'interactive', isMoving: true });
     }
@@ -290,7 +297,8 @@ describe('PerformanceController (pure engine)', () => {
     const lowCtrl = new PerformanceController(2, true, mobileLowOpts);
     lowCtrl.syncContext(2, true, mobileLowOpts);
     expect(lowCtrl.getSnapshot().interactiveResolutionScale).toBeCloseTo(0.5, 6);
-    for (let i = 0; i < 4; i++) {
+    // Step down 0.625x (0.5) -> 0.50x (0.4) -> 0.375x (0.3) across sustained lag past 2-frame drain guards
+    for (let i = 0; i < 8; i++) {
       now += 100;
       lowCtrl.onFrameTime(0.06, now, { mode: 'interactive', isMoving: true });
     }
@@ -454,7 +462,7 @@ describe('PerformanceController (pure engine)', () => {
         expect(curDpr).toBeGreaterThanOrEqual(0.5);
 
         // Continued 60 FPS (16.7ms) past subsequent 2s holdoffs recovers all the way to bounds.maxDpr
-        for (let step = 0; step < 5 && curDpr < bounds.maxDpr; step++) {
+        for (let step = 0; step < 6 && curDpr < bounds.maxDpr; step++) {
           now += 2_200;
           for (let i = 0; i < 8; i++) {
             ctrl.onFrameTime(0.0167, (now += 100), { mode: 'interactive', isMoving: true });
@@ -522,7 +530,7 @@ describe('PerformanceController (pure engine)', () => {
         }
 
         // Past holdoff, 60 FPS (16.7ms < 18.5ms headroom) recovers all the way back to maxDpr, while 50 FPS (20ms) holds stably at >= 0.50x (0.75x for fid 0)
-        for (let step = 0; step < 5 && curDpr < bounds.maxDpr; step++) {
+        for (let step = 0; step < 6 && curDpr < bounds.maxDpr; step++) {
           now += 2_200;
           for (let i = 0; i < 10; i++) {
             ctrl.onFrameTime(frameIntervalSec, (now += 100), { mode: 'interactive', isMoving: true });
@@ -692,6 +700,194 @@ describe('PerformanceController (pure engine)', () => {
         curDpr = computeDpr(ctrl.getSnapshot().interactiveResolutionScale, curDpr);
       }
       expect(curDpr).toBe(0.5);
+    }
+  });
+
+  it('uses sub-vsync gpuDeltaSec to find the DPR sweet spot without ping-pong oscillation and clears backoff on scene changes', () => {
+    const mobileTier = getGpuTierConfig('mobile-high');
+    const bounds = getDprBounds(412, 915, 3.5, false, mobileTier.dprBudget);
+    const makeOpts = (extra?: Partial<{ cameraJumpId: number; isDeepZoom: boolean; zoom: number }>) => ({
+      minInteractiveScale: bounds.minDpr / bounds.maxDpr,
+      minSettledScale: 1 / 2.25,
+      maxInteractiveDpr: bounds.maxDpr,
+      tierId: mobileTier.id,
+      interactiveTargetMs: mobileTier.interactiveTargetMs, // 33.33ms
+      sliceBudgetMs: mobileTier.sliceBudgetMs,
+      maxTileCount: mobileTier.maxTileCount,
+      ...extra,
+    });
+    const computeDpr = (scale: number, prevDpr?: number) =>
+      calculateTargetDpr(412, 915, 3.5, false, scale, mobileTier.dprBudget, prevDpr);
+
+    // 1. Mobile 60Hz display (delta = 16.7ms): starting at 0.50x with 8ms GPU work climbs
+    //    0.50 -> 0.625 (~12.5ms) -> 0.75 (~18ms), then holds steadily at 0.75x because 18 * 1.778 = 32ms > 27.3ms (0.82 * 33.3ms).
+    {
+      const opts = makeOpts();
+      const ctrl = new PerformanceController(0, true, opts);
+      ctrl.syncContext(0, true, opts);
+      ctrl.overrideKnobs({ interactiveResolutionScale: 0.5 / bounds.maxDpr });
+      let curDpr = computeDpr(ctrl.getSnapshot().interactiveResolutionScale);
+      expect(curDpr).toBe(0.5);
+
+      let now = 1_000;
+      const seenDprs: number[] = [];
+      for (let i = 0; i < 45; i++) {
+        now += 100;
+        const simulatedGpuSec = 0.008 * (curDpr / 0.5) ** 2;
+        ctrl.onFrameTime(Math.max(0.0167, simulatedGpuSec), now, {
+          mode: 'interactive',
+          isMoving: true,
+          gpuDeltaSec: simulatedGpuSec,
+        });
+        curDpr = computeDpr(ctrl.getSnapshot().interactiveResolutionScale, curDpr);
+        seenDprs.push(curDpr);
+      }
+      expect(seenDprs).toContain(0.625);
+      expect(curDpr).toBe(0.75);
+      expect(Math.max(...seenDprs)).toBe(0.75); // never over-stepped to 1.00 and bounced back
+    }
+
+    // 2. Desktop-high 60Hz (target = 22.2ms): 13ms GPU at 0.75x holds cleanly without ping-ponging to 1.00x; 8ms steps to 1.00x
+    {
+      const deskTier = getGpuTierConfig('desktop-high');
+      const dBounds = getDprBounds(1440, 900, 2.0, false, deskTier.dprBudget);
+      const dOpts = {
+        minInteractiveScale: dBounds.minDpr / dBounds.maxDpr,
+        minSettledScale: 1 / 2.25,
+        maxInteractiveDpr: dBounds.maxDpr,
+        tierId: deskTier.id,
+        interactiveTargetMs: deskTier.interactiveTargetMs, // 22.22ms
+        sliceBudgetMs: deskTier.sliceBudgetMs,
+        maxTileCount: deskTier.maxTileCount,
+      };
+      const ctrl = new PerformanceController(0, true, dOpts);
+      ctrl.syncContext(0, true, dOpts);
+      ctrl.overrideKnobs({ interactiveResolutionScale: 0.75 / dBounds.maxDpr });
+
+      let now = 2_000;
+      for (let i = 0; i < 20; i++) {
+        ctrl.onFrameTime(0.0167, (now += 100), {
+          mode: 'interactive',
+          isMoving: true,
+          gpuDeltaSec: 0.013, // 13ms * 1.778 = 23.1ms > 18.2ms ceiling
+        });
+      }
+      expect(ctrl.getSnapshot().interactiveResolutionScale * dBounds.maxDpr).toBeCloseTo(0.75, 4);
+
+      for (let i = 0; i < 12; i++) {
+        ctrl.onFrameTime(0.0167, (now += 100), {
+          mode: 'interactive',
+          isMoving: true,
+          gpuDeltaSec: 0.008, // 8ms * 1.778 = 14.2ms <= 18.2ms ceiling
+        });
+      }
+      expect(ctrl.getSnapshot().interactiveResolutionScale * dBounds.maxDpr).toBeCloseTo(1.0, 4);
+    }
+
+    // 3. EMA dead-zone fix: after shedding 0.75x -> 0.50x (smoothedDelta ~ 31.6ms), 60Hz frames recover promptly without stalling above 18.5ms
+    {
+      const opts = makeOpts();
+      const ctrl = new PerformanceController(4, true, opts);
+      ctrl.syncContext(4, true, opts);
+      let curDpr = computeDpr(ctrl.getSnapshot().interactiveResolutionScale);
+      let now = 3_000;
+      for (let i = 0; i < 6 && curDpr > 0.625; i++) {
+        ctrl.onFrameTime(0.06, (now += 100), { mode: 'interactive', isMoving: true });
+        curDpr = computeDpr(ctrl.getSnapshot().interactiveResolutionScale, curDpr);
+      }
+      expect(curDpr).toBe(0.625);
+
+      now += 2_100;
+      for (let i = 0; i < 10 && curDpr < 0.75; i++) {
+        ctrl.onFrameTime(0.0167, (now += 80), { mode: 'interactive', isMoving: true });
+        curDpr = computeDpr(ctrl.getSnapshot().interactiveResolutionScale, curDpr);
+      }
+      expect(curDpr).toBe(0.75);
+    }
+
+    // 4. Scene changes (cameraJumpId, >=4x zoom-out, exiting isDeepZoom) clear long step-up backoff immediately
+    {
+      const opts = makeOpts({ cameraJumpId: 1, isDeepZoom: true, zoom: 5000 });
+      const ctrl = new PerformanceController(0, true, opts);
+      ctrl.syncContext(0, true, opts);
+      let now = 5_000;
+      // Trigger step-up backoff
+      ctrl.overrideKnobs({ interactiveResolutionScale: 0.5 / bounds.maxDpr });
+      let curDpr = 0.5;
+      for (let i = 0; i < 4; i++) {
+        ctrl.onFrameTime(0.055, (now += 100), { mode: 'interactive', isMoving: true });
+        curDpr = computeDpr(ctrl.getSnapshot().interactiveResolutionScale, curDpr);
+      }
+      expect(curDpr).toBeLessThan(0.5);
+
+      // Without waiting 1-8s holdoff, cameraJumpId clears holdoff so 60 FPS immediately begins recovery
+      ctrl.syncContext(0, true, makeOpts({ cameraJumpId: 2, isDeepZoom: false, zoom: 1.5 }));
+      const dprAtJump = computeDpr(ctrl.getSnapshot().interactiveResolutionScale);
+      for (let i = 0; i < 10; i++) {
+        ctrl.onFrameTime(0.0167, (now += 80), {
+          mode: 'interactive',
+          isMoving: true,
+          gpuDeltaSec: 0.005,
+        });
+      }
+      expect(computeDpr(ctrl.getSnapshot().interactiveResolutionScale, dprAtJump)).toBeGreaterThan(
+        dprAtJump,
+      );
+    }
+
+    // 5. Post-bounce tightened 0.72 predictive margin when dprStepUpStreak >= 1
+    {
+      const opts = makeOpts();
+      const ctrl = new PerformanceController(0, true, opts);
+      ctrl.syncContext(0, true, opts);
+      ctrl.overrideKnobs({ interactiveResolutionScale: 0.5 / bounds.maxDpr });
+      let curDpr = computeDpr(ctrl.getSnapshot().interactiveResolutionScale);
+      let now = 7_000;
+
+      // Step up 0.50 -> 0.625 with 5ms GPU work, then immediately fail at 0.625 -> drops back to 0.50 (sets dprStepUpStreak = 1)
+      for (let i = 0; i < 6 && curDpr < 0.625; i++) {
+        ctrl.onFrameTime(0.0167, (now += 100), {
+          mode: 'interactive',
+          isMoving: true,
+          gpuDeltaSec: 0.005,
+        });
+        curDpr = computeDpr(ctrl.getSnapshot().interactiveResolutionScale, curDpr);
+      }
+      expect(curDpr).toBe(0.625);
+
+      for (let i = 0; i < 4 && curDpr > 0.5; i++) {
+        ctrl.onFrameTime(0.05, (now += 100), {
+          mode: 'interactive',
+          isMoving: true,
+          gpuDeltaSec: 0.05,
+        });
+        curDpr = computeDpr(ctrl.getSnapshot().interactiveResolutionScale, curDpr);
+      }
+      expect(curDpr).toBe(0.5);
+
+      // Past 4s streak-1 holdoff, 16.5ms GPU * (0.625/0.5)^2 (1.5625) = 25.8ms: passes 0.82*33.3=27.3ms, but BLOCKED by tightened 0.72*33.3=24.0ms!
+      now += 4_100;
+      for (let i = 0; i < 8; i++) {
+        ctrl.onFrameTime(0.0167, (now += 100), {
+          mode: 'interactive',
+          isMoving: true,
+          gpuDeltaSec: 0.0165,
+        });
+        curDpr = computeDpr(ctrl.getSnapshot().interactiveResolutionScale, curDpr);
+      }
+      expect(curDpr).toBe(0.5);
+
+      // With plenty of headroom (12ms * 1.5625 = 18.75ms <= 24.0ms), it recovers smoothly to 0.625
+      // and holds at 0.625 (18.75ms * 1.44 = 27.0ms > 24.0ms) without over-stepping to 0.75
+      for (let i = 0; i < 8; i++) {
+        ctrl.onFrameTime(0.0167, (now += 100), {
+          mode: 'interactive',
+          isMoving: true,
+          gpuDeltaSec: 0.012 * (curDpr / 0.5) ** 2,
+        });
+        curDpr = computeDpr(ctrl.getSnapshot().interactiveResolutionScale, curDpr);
+      }
+      expect(curDpr).toBe(0.625);
     }
   });
 });
