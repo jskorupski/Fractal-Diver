@@ -210,7 +210,12 @@ export function buildRenderFractalEntry(
     let peelDepthWorld = max(0.42, 5.0 + uniformSlicerOffset * 2.5);
     let focalLength = select(1.5, clamp(uniformParameters.x, 0.5, 3.0), uniformParameters.x > 0.1);
     let focalOctaves = log2(focalLength / 1.5);
-    let coneOctaveBase = uniformLog2Zoom + focalOctaves + 2.32192809;
+    let isInteractiveDf64 = uniformInteracting > 0.5 && uniformPrecisionMode == 1;
+    let resFocalFloor = select(720.0, 120.0, isInteractiveDf64);
+    let effectiveResFocal = max(resFocalFloor, resolution.y * focalLength);
+    let pixelScale = 1.0 / effectiveResFocal;
+    let resOctaveBias = select(0.0, clamp(log2(effectiveResFocal / 720.0), -2.5, 0.0), isInteractiveDf64);
+    let coneOctaveBase = uniformLog2Zoom + focalOctaves + resOctaveBias + 2.32192809;
     let rayDirection = uniformRotation * normalize(vec3<f32>(uvCoords, focalLength));
 
     var totalDist = 0.25;
@@ -237,7 +242,6 @@ export function buildRenderFractalEntry(
     let baseSteps = mix(interactiveTargetSteps, settledTargetSteps, clampedSettle);
     var maxSteps = i32(baseSteps);${df64StepCapBlock}
 
-    let pixelScale = 1.0 / max(720.0, resolution.y * focalLength);
     let effectiveEpsilon = max(pixelScale * 0.35, mix(uniformInteractiveEpsilon, uniformSettledEpsilon, clampedSettle));
     let effectiveSettle = select(clampedSettle, 0.0, uniformInteracting > 0.5);${df64IterCapBlock}
     let baseIter = mix(uniformAdaptiveIterations, uniformAdaptiveSettledIterations, effectiveSettle);

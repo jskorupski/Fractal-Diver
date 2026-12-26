@@ -4394,5 +4394,206 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         expect(Math.abs(gotFma.x - gotSplit.x)).toBeLessThan(Math.max(1e-5, Math.abs(gotSplit.x) * 1e-5));
       }
     });
+
+    it('scales interactive DF64 pixelScale and coneOctaveBase to render resolution while preserving settled and f32 invariance', () => {
+      // 1. Structural assertions
+      expect(wgslDf64Code).toContain('let isInteractiveDf64 = uniformInteracting > 0.5 && uniformPrecisionMode == 1;');
+      expect(wgslDf64Code).toContain('let resFocalFloor = select(720.0, 120.0, isInteractiveDf64);');
+      expect(wgslDf64Code).toContain('let resOctaveBias = select(0.0, clamp(log2(effectiveResFocal / 720.0), -2.5, 0.0), isInteractiveDf64);');
+
+      // 2. Instrument hitIterFloat & stepCount to verify exact math and work reduction on 103x229 vs 412x915
+      const rawDual = assembleFractalShader({ regime: 'dual' });
+      const instDual = rawDual
+        .replace(
+          'let coneOctaveBase = uniformLog2Zoom + focalOctaves + resOctaveBias + 2.32192809;',
+          'let coneOctaveBase = uniformLog2Zoom + focalOctaves + resOctaveBias + 2.32192809;\n    let _dbgBias = resOctaveBias;\n    let _dbgPx = pixelScale;',
+        )
+        .replace(
+          'return vec4<f32>(finalColor, 1.0);',
+          'return vec4<f32>(hitIterFloat, f32(stepCount), _dbgBias, _dbgPx);',
+        );
+      const instMod = compileWGSLModule(instDual, { f32Mode: true });
+      const quatToMat = (q: [number, number, number, number]) => {
+        const [x, y, z, w] = q;
+        const x2 = x + x, y2 = y + y, z2 = z + z;
+        const xx = x * x2, xy = x * y2, xz = x * z2;
+        const yy = y * y2, yz = y * z2, zz = z * z2;
+        const wx = w * x2, wy = w * y2, wz = w * z2;
+        return instMod.mat3x3(
+          1 - (yy + zz), xy + wz, xz - wy,
+          xy - wz, 1 - (xx + zz), yz + wx,
+          xz + wy, yz - wx, 1 - (xx + yy),
+        );
+      };
+
+      const s24Views: Array<{
+        type: number;
+        pos: [number, number, number];
+        d: number;
+        q: [number, number, number, number];
+        params: [number, number, number, number];
+        iters: [number, number];
+        steps: [number, number];
+        eps: [number, number];
+      }> = [
+        {
+          type: 4,
+          pos: [-3.1798866419431735, -5.091716334607283, -3.3369081025571603],
+          d: 0.0008169231665010546,
+          q: [-0.6582007096586242, 0.31942872513811826, 0.1627233415517244, 0.6620107472509499],
+          params: [1.5, 2.0, 0.135, 1.0],
+          iters: [18, 36],
+          steps: [56, 600],
+          eps: [0.0011, 0.0001],
+        },
+        {
+          type: 0,
+          pos: [0.2863288812827612, -0.509514646478503, -0.6671306802947019],
+          d: 0.00006920194664200596,
+          q: [0.011449254499471356, -0.07219187839710628, 0.0018823034175282454, 0.9973232696567088],
+          params: [1.5, 8.0, 0.0, 0.0],
+          iters: [12, 14],
+          steps: [52, 800],
+          eps: [0.0011, 0.0001],
+        },
+        {
+          type: 2,
+          pos: [-0.10182814237877624, -0.13281175273878587, -0.00014333687613009128],
+          d: 0.00014660155037013337,
+          q: [-0.10436403276039033, 0.01670886450056721, 0.001753629633652228, 0.9943972482344257],
+          params: [1.5, 0.1, -0.8, 0.156],
+          iters: [144, 152],
+          steps: [56, 320],
+          eps: [0.0006, 0.0001],
+        },
+      ];
+
+      for (const view of s24Views) {
+        const zoom = 5.0 / view.d;
+        const o = splitOrigin3(view.pos, instMod.vec3);
+        const mat = quatToMat(view.q);
+        const runProbe = (res: [number, number], precisionMode: number, interacting: number, settle: number) =>
+          instMod.renderFractal(
+            instMod.vec2(0.5, 0.5),
+            instMod.vec2(res[0], res[1]),
+            view.type,
+            o.hi,
+            o.lo,
+            o.sub,
+            view.d / 5.0,
+            Math.log2(zoom),
+            mat,
+            0.0,
+            precisionMode,
+            instMod.vec2(0, 0),
+            0,
+            interacting,
+            interacting > 0.5 ? 1 : 0,
+            view.iters[0],
+            view.iters[1],
+            settle,
+            view.steps[0],
+            view.steps[1],
+            view.eps[0],
+            view.eps[1],
+            0.0,
+            0.0,
+            2,
+            instMod.vec4(...view.params),
+            instMod.vec3(0.7, 0.5, 0.4),
+            instMod.vec3(0.3, 0.4, 0.7),
+            instMod.vec4(0.48507125, 0.72760688, -0.48507125, 0.65),
+            instMod.vec4(0.22, 0.13, 32.0, 0.12),
+            instMod.vec4(1.35, 0.15, 0.0, 0.0),
+            instMod.vec4(0.0, 5.5, 0.88, 1.0),
+            instMod.vec3(0, 0, 0),
+            instMod.vec3(0, 0, 0),
+            1,
+          );
+
+        // Settled DF64 @ low res keeps exact 720.0 floor & resOctaveBias === 0.0
+        const settledLow = runProbe([103, 229], 1, 0.0, 1.0);
+        expect(settledLow.z).toBe(0.0);
+        expect(settledLow.w).toBeCloseTo(1.0 / 720.0, 6);
+
+        // Interactive F32 @ low res keeps exact 720.0 floor & resOctaveBias === 0.0
+        const f32Low = runProbe([103, 229], 0, 1.0, 0.0);
+        expect(f32Low.z).toBe(0.0);
+        expect(f32Low.w).toBeCloseTo(1.0 / 720.0, 6);
+
+        // Interactive DF64 @ 103x229 reduces iterFloat & stays finite/lit with zero NaNs
+        const fullDf = runProbe([412, 915], 1, 1.0, 0.0);
+        const lowDf = runProbe([103, 229], 1, 1.0, 0.0);
+        expect(fullDf.z).toBe(0.0);
+        expect(lowDf.z).toBeCloseTo(Math.log2((229 * 1.5) / 720.0), 5);
+        expect(lowDf.w).toBeCloseTo(1.0 / (229 * 1.5), 6);
+        expect(lowDf.x).toBeLessThan(fullDf.x);
+        expect(lowDf.y).toBeLessThanOrEqual(fullDf.y);
+      }
+
+      // 3. 100% hit retention & zero NaNs across a 3x5 portrait grid on real shader output
+      const realMod = shaderF32;
+      const quatToRealMat = (q: [number, number, number, number]) => {
+        const [x, y, z, w] = q;
+        const x2 = x + x, y2 = y + y, z2 = z + z;
+        const xx = x * x2, xy = x * y2, xz = x * z2;
+        const yy = y * y2, yz = y * z2, zz = z * z2;
+        const wx = w * x2, wy = w * y2, wz = w * z2;
+        return realMod.mat3x3(
+          1 - (yy + zz), xy + wz, xz - wy,
+          xy - wz, 1 - (xx + zz), yz + wx,
+          xz + wy, yz - wx, 1 - (xx + yy),
+        );
+      };
+      for (const view of s24Views) {
+        const o = splitOrigin3(view.pos, realMod.vec3);
+        const mat = quatToRealMat(view.q);
+        let hits = 0;
+        for (let gy = 0; gy < 5; gy++) {
+          for (let gx = 0; gx < 3; gx++) {
+            const px = realMod.renderFractal(
+              realMod.vec2((gx + 0.5) / 3, (gy + 0.5) / 5),
+              realMod.vec2(103, 229),
+              view.type,
+              o.hi,
+              o.lo,
+              o.sub,
+              view.d / 5.0,
+              Math.log2(5.0 / view.d),
+              mat,
+              0.0,
+              1,
+              realMod.vec2(0, 0),
+              0,
+              1.0,
+              1,
+              view.iters[0],
+              view.iters[1],
+              0.0,
+              view.steps[0],
+              view.steps[1],
+              view.eps[0],
+              view.eps[1],
+              0.0,
+              0.0,
+              2,
+              realMod.vec4(...view.params),
+              realMod.vec3(0.7, 0.5, 0.4),
+              realMod.vec3(0.3, 0.4, 0.7),
+              realMod.vec4(0.48507125, 0.72760688, -0.48507125, 0.65),
+              realMod.vec4(0.22, 0.13, 32.0, 0.12),
+              realMod.vec4(1.35, 0.15, 0.0, 0.0),
+              realMod.vec4(0.0, 5.5, 0.88, 1.0),
+              realMod.vec3(0, 0, 0),
+              realMod.vec3(0, 0, 0),
+              3,
+            );
+            expect(px.every((c: number) => Number.isFinite(c) && c >= 0)).toBe(true);
+            if (px.x + px.y + px.z > 0.001) hits++;
+          }
+        }
+        expect(hits).toBe(15);
+      }
+    }, 30000);
   });
 });
