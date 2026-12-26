@@ -70,6 +70,30 @@ export const WGSL_DF64_TWO_PROD_SPLIT = `
     return vec2<f32>(p, dfBarrier(e2 + al * al, g));
   }
 
+  fn dfSplitScalar(a: f32, g: u32) -> vec2<f32> {
+    let ah = bitcast<f32>(bitcast<u32>(a) & 0xfffff000u);
+    return vec2<f32>(ah, dfBarrier(a - ah, g));
+  }
+
+  fn dfMulPreSplit(a: vec2<f32>, ah: f32, al: f32, b: vec2<f32>, g: u32) -> vec2<f32> {
+    let p = dfBarrier(a.x * b.x, g);
+    let bh = bitcast<f32>(bitcast<u32>(b.x) & 0xfffff000u);
+    let bl = dfBarrier(b.x - bh, g);
+    let e1 = dfBarrier(ah * bh - p, g);
+    let e2 = dfBarrier(e1 + ah * bl, g);
+    let e3 = dfBarrier(e2 + al * bh, g);
+    let plo = dfBarrier(e3 + al * bl, g);
+    return dfQuickTwoSum(p, dfBarrier(plo + (a.x * b.y + a.y * b.x), g), g);
+  }
+
+  fn dfSqrPreSplit(a: vec2<f32>, ah: f32, al: f32, g: u32) -> vec2<f32> {
+    let p = dfBarrier(a.x * a.x, g);
+    let e1 = dfBarrier(ah * ah - p, g);
+    let e2 = dfBarrier(e1 + (2.0 * ah) * al, g);
+    let plo = dfBarrier(e2 + al * al, g);
+    return dfQuickTwoSum(p, dfBarrier(plo + (2.0 * a.x) * a.y, g), g);
+  }
+
   fn df3MulF32(a: df3, b: f32, g: u32) -> df3 {
     let p = dfBarrier3(a.hi * b, g);
     let ah = vec3<f32>(
@@ -116,6 +140,18 @@ export const WGSL_DF64_TWO_PROD_FMA = `
   fn dfTwoSqr(a: f32, g: u32) -> vec2<f32> {
     let p = dfBarrier(a * a, g);
     return vec2<f32>(p, dfBarrier(fma(a, a, -p), g));
+  }
+
+  fn dfSplitScalar(a: f32, g: u32) -> vec2<f32> {
+    return vec2<f32>(0.0, 0.0);
+  }
+
+  fn dfMulPreSplit(a: vec2<f32>, ah: f32, al: f32, b: vec2<f32>, g: u32) -> vec2<f32> {
+    return dfMul(a, b, g);
+  }
+
+  fn dfSqrPreSplit(a: vec2<f32>, ah: f32, al: f32, g: u32) -> vec2<f32> {
+    return dfSqr(a, g);
   }
 
   fn df3MulF32(a: df3, b: f32, g: u32) -> df3 {

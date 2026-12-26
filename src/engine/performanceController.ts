@@ -753,10 +753,12 @@ export class PerformanceController {
       changed = true;
     }
 
-    if (tierId !== undefined && (tierChanged || fractalChanged)) {
+    const nextIsDeepZoom = Boolean(options?.isDeepZoom);
+    const enteredDeepZoom = nextIsDeepZoom && !this.lastIsDeepZoom;
+    if (tierId !== undefined && (tierChanged || fractalChanged || enteredDeepZoom)) {
       if (
         (tierId === 'mobile-high' || tierId === 'mobile-low') &&
-        perfProfile.heavyF32PreSplit &&
+        (perfProfile.heavyF32PreSplit || nextIsDeepZoom) &&
         !extra.coldInteractiveSeeded &&
         !extra.manualSettledOverride
       ) {
@@ -769,7 +771,7 @@ export class PerformanceController {
           }
         }
       }
-      if (!isInteracting && !extra.manualSettledOverride) {
+      if ((tierChanged || fractalChanged) && !isInteracting && !extra.manualSettledOverride) {
         const maxTileCount = Math.round(clampFiniteNum(options?.maxTileCount, 1, 32, 16));
         applySettledSliceEntry(state, extra, perfProfile, tierId, maxTileCount);
         changed = true;
@@ -786,7 +788,6 @@ export class PerformanceController {
       }
       this.lastCameraJumpId = options.cameraJumpId;
     }
-    const nextIsDeepZoom = Boolean(options?.isDeepZoom);
     if (fractalChanged) {
       this.lastPrecisionDemand = effectiveDemand && effectiveDemand > 0 ? effectiveDemand : 0;
       this.lastIsDeepZoom = nextIsDeepZoom;

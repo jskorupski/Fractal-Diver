@@ -349,7 +349,7 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
       df64TileFloor: ALWAYS_HIGH_DF64_TILE_FLOOR,
       deepZoomSettledStepCap: STANDARD_DEEP_ZOOM_SETTLED_STEP_CAP,
       quality: {
-        minInteractiveIterations: 144,
+        minInteractiveIterations: 96,
         defaultInteractiveIterations: 152,
         maxInteractiveIterations: 168,
         minSettledIterations: 148,
@@ -360,7 +360,7 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
         settledSteps: 320,
         minInteractiveEpsilon: 0.0001,
         defaultInteractiveEpsilon: 0.00035,
-        maxInteractiveEpsilon: 0.0006,
+        maxInteractiveEpsilon: 0.0011,
         minSettledEpsilon: 0.00005,
         defaultSettledEpsilon: 0.0001,
         maxSettledEpsilon: 0.0015,

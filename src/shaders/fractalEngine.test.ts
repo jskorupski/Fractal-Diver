@@ -4462,9 +4462,9 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           d: 0.00014660155037013337,
           q: [-0.10436403276039033, 0.01670886450056721, 0.001753629633652228, 0.9943972482344257],
           params: [1.5, 0.1, -0.8, 0.156],
-          iters: [144, 152],
+          iters: [96, 152],
           steps: [56, 320],
-          eps: [0.0006, 0.0001],
+          eps: [0.0011, 0.0001],
         },
       ];
 
@@ -4714,9 +4714,9 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
           d: 0.00014660155037013337,
           q: [-0.10436403276039033, 0.01670886450056721, 0.001753629633652228, 0.9943972482344257],
           params: [1.5, 0.1, -0.8, 0.156],
-          iters: [144, 152],
+          iters: [96, 152],
           steps: [56, 320],
-          eps: [0.0006, 0.0001],
+          eps: [0.0011, 0.0001],
         },
       ];
 
@@ -4840,5 +4840,148 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         expect(ratio).toBeLessThan(1.30);
       }
     }, 60000);
+
+    it('matches dfMulPreSplit/dfSqrPreSplit bit-for-bit in SPLIT and FMA, keeps settled Julia 560 cap, and renders Tier-4 Julia cleanly with fewer loop iters', () => {
+      // 1. Structural assertions: zero-barrier FMA pass-through & updated Julia cap
+      const fmaCode = getWgslCode(getRenderFractalDf64(true));
+      expect(fmaCode).toContain('fn dfSplitScalar(a: f32, g: u32) -> vec2<f32> {\n    return vec2<f32>(0.0, 0.0);\n  }');
+      expect(wgslDf64Code).toContain('maxIterCap = mix(clamp(160.0 + uniformLog2Zoom * 8.0, 200.0, 480.0), 560.0, effectiveSettle);');
+      expect(fmaCode).toContain('maxIterCap = mix(clamp(160.0 + uniformLog2Zoom * 8.0, 200.0, 480.0), 560.0, effectiveSettle);');
+
+      // 2. Bit-exact parity between dfMulPreSplit/dfSqrPreSplit and dfMul/dfSqr across SPLIT & FMA
+      const modFma = compileWGSLModule(fmaCode, { f32Mode: true });
+      const pairs: Array<[[number, number], [number, number]]> = [
+        [[-0.101828142, 3.17e-9], [-0.132811753, -4.2e-9]],
+        [[1.2345679, -1.73e-8], [-0.9876543, 2.41e-8]],
+        [[0.000314159, 6.5e-11], [2.7182817, -9.1e-8]],
+        [[-3.456789, 1.1e-7], [-0.000143337, -5.2e-12]],
+      ];
+      for (const [a, b] of pairs) {
+        const av = shaderF32.vec2(a[0], a[1]);
+        const bv = shaderF32.vec2(b[0], b[1]);
+        const sp = shaderF32.dfSplitScalar(av.x, 0);
+        const mulPre = shaderF32.dfMulPreSplit(av, sp.x, sp.y, bv, 0);
+        const mulRef = shaderF32.dfMul(av, bv, 0);
+        expect(mulPre.x).toBe(mulRef.x);
+        expect(mulPre.y).toBe(mulRef.y);
+
+        const sqrPre = shaderF32.dfSqrPreSplit(av, sp.x, sp.y, 0);
+        const sqrRef = shaderF32.dfSqr(av, 0);
+        expect(sqrPre.x).toBe(sqrRef.x);
+        expect(sqrPre.y).toBe(sqrRef.y);
+
+        const af = modFma.vec2(a[0], a[1]);
+        const bf = modFma.vec2(b[0], b[1]);
+        const spf = modFma.dfSplitScalar(af.x, 0);
+        expect(spf.x).toBe(0);
+        expect(spf.y).toBe(0);
+        const mulPreF = modFma.dfMulPreSplit(af, spf.x, spf.y, bf, 0);
+        const mulRefF = modFma.dfMul(af, bf, 0);
+        expect(mulPreF.x).toBe(mulRefF.x);
+        expect(mulPreF.y).toBe(mulRefF.y);
+
+        const sqrPreF = modFma.dfSqrPreSplit(af, spf.x, spf.y, 0);
+        const sqrRefF = modFma.dfSqr(af, 0);
+        expect(sqrPreF.x).toBe(sqrRefF.x);
+        expect(sqrPreF.y).toBe(sqrRefF.y);
+      }
+
+      // 3. Julia View 3 (34k×) Tier-4 budget (eps=0.0011, iter=96) renders cleanly with substantially fewer loop iters
+      const rawDual = assembleFractalShader({ regime: 'dual' });
+      const instSrc = rawDual
+        .replace(
+          'let finalColor = clamp(rawColor * uniformColorOpts.x, vec3<f32>(0.0), vec3<f32>(4.0));',
+          'let finalColor = clamp(vec3<f32>(hitIterFloat, f32(stepCount), 0.0), vec3<f32>(0.0), vec3<f32>(4000.0));',
+        )
+        .replace(
+          'return vec4<f32>(mix(uniformFogColor, finalColor, fogFactor), 1.0);',
+          'return vec4<f32>(finalColor, 1.0);',
+        );
+      const instJulia = compileWGSLModule(instSrc, { f32Mode: true });
+      const instOldJulia = compileWGSLModule(
+        instSrc.replace(
+          'maxIterCap = mix(clamp(160.0 + uniformLog2Zoom * 8.0, 200.0, 480.0), 560.0, effectiveSettle);',
+          'maxIterCap = mix(clamp(192.0 + uniformLog2Zoom * 10.0, 280.0, 560.0), 560.0, effectiveSettle);',
+        ),
+        { f32Mode: true },
+      );
+      const juliaPos: [number, number, number] = [-0.10182814237877624, -0.13281175273878587, -0.00014333687613009128];
+      const juliaD = 0.00014660155037013337;
+      const juliaQ: [number, number, number, number] = [-0.10436403276039033, 0.01670886450056721, 0.001753629633652228, 0.9943972482344257];
+      const quatMat = (mod: typeof shaderF32, q: [number, number, number, number]) => {
+        const [x, y, z, w] = q;
+        const x2 = x + x, y2 = y + y, z2 = z + z;
+        const xx = x * x2, xy = x * y2, xz = x * z2;
+        const yy = y * y2, yz = y * z2, zz = z * z2;
+        const wx = w * x2, wy = w * y2, wz = w * z2;
+        return mod.mat3x3(
+          1 - (yy + zz), xy + wz, xz - wy,
+          xy - wz, 1 - (xx + zz), yz + wx,
+          xz + wy, yz - wx, 1 - (xx + yy),
+        );
+      };
+      const runJulia = (mod: typeof shaderF32, uv: [number, number], iter: number, eps: number, steps: number) => {
+        const o = splitOrigin3(juliaPos, mod.vec3);
+        return mod.renderFractal(
+          mod.vec2(uv[0], uv[1]),
+          mod.vec2(103, 229),
+          2,
+          o.hi,
+          o.lo,
+          o.sub,
+          juliaD / 5.0,
+          Math.log2(5.0 / juliaD),
+          quatMat(mod, juliaQ),
+          0.0,
+          1,
+          mod.vec2(0, 0),
+          0,
+          1.0,
+          1,
+          iter,
+          152,
+          0.0,
+          steps,
+          320,
+          eps,
+          0.0001,
+          0.0,
+          0.0,
+          2,
+          mod.vec4(1.5, 0.1, -0.8, 0.156),
+          mod.vec3(0.7, 0.5, 0.4),
+          mod.vec3(0.3, 0.4, 0.7),
+          mod.vec4(0.48507125, 0.72760688, -0.48507125, 0.65),
+          mod.vec4(0.22, 0.13, 32.0, 0.12),
+          mod.vec4(1.35, 0.15, 0.0, 0.0),
+          mod.vec4(0.0, 5.5, 0.88, 1.0),
+          mod.vec3(0, 0, 0),
+          mod.vec3(0, 0, 0),
+          3,
+        );
+      };
+
+      let hits = 0;
+      let oldDefIters = 0;
+      let newDefIters = 0;
+      let t4Iters = 0;
+      for (let gy = 0; gy < 3; gy++) {
+        for (let gx = 0; gx < 2; gx++) {
+          const uv: [number, number] = [(gx + 0.5) / 2, (gy + 0.5) / 3];
+          const px = runJulia(shaderF32, uv, 96, 0.0011, 56);
+          expect(px.every((c: number) => Number.isFinite(c) && c >= 0)).toBe(true);
+          if (px.x + px.y + px.z > 0.001) hits++;
+          const dOldDef = runJulia(instOldJulia, uv, 152, 0.00035, 96);
+          const dNewDef = runJulia(instJulia, uv, 152, 0.00035, 96);
+          const dT4 = runJulia(instJulia, uv, 96, 0.0011, 56);
+          oldDefIters += dOldDef.x * Math.max(1, dOldDef.y);
+          newDefIters += dNewDef.x * Math.max(1, dNewDef.y);
+          t4Iters += dT4.x * Math.max(1, dT4.y);
+        }
+      }
+      expect(hits).toBe(6);
+      expect(t4Iters).toBeLessThan(newDefIters);
+      expect(t4Iters).toBeLessThan(oldDefIters * 0.85);
+    }, 30000);
   });
 });

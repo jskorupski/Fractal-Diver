@@ -890,4 +890,42 @@ describe('PerformanceController (pure engine)', () => {
       expect(curDpr).toBe(0.625);
     }
   });
+
+  it('cold-seeds deep-zoom Mandelbulb on mobile tiers while preserving crisp macro f32 start', () => {
+    const baseOpts = {
+      minInteractiveScale: 0.25,
+      tierId: 'mobile-high' as const,
+      interactiveTargetMs: 1000 / 30,
+      sliceBudgetMs: 24,
+      maxTileCount: 16,
+    };
+
+    // 1. Fresh mount directly into deep-zoom Mandelbulb (id=0, heavyF32PreSplit=false) cold-seeds <= 0.5
+    const deepMount = new PerformanceController(0, false, { ...baseOpts, isDeepZoom: true, zoom: 72_252 });
+    deepMount.syncContext(0, false, { ...baseOpts, isDeepZoom: true, zoom: 72_252 });
+    expect(deepMount.getSnapshot().interactiveResolutionScale).toBeLessThanOrEqual(0.5);
+    expect(deepMount.getSnapshot().interactiveResolutionScale).toBe(0.5);
+
+    // 2. Macro f32 Mandelbulb stays at 1.0, then cold-seeds 0.5 the moment zoom enters DF64
+    const zoomIn = new PerformanceController(0, true, { ...baseOpts, isDeepZoom: false, zoom: 1.2 });
+    zoomIn.syncContext(0, true, { ...baseOpts, isDeepZoom: false, zoom: 1.2 });
+    expect(zoomIn.getSnapshot().interactiveResolutionScale).toBe(1.0);
+    zoomIn.syncContext(0, true, { ...baseOpts, isDeepZoom: true, zoom: 3_000 });
+    expect(zoomIn.getSnapshot().interactiveResolutionScale).toBe(0.5);
+
+    // 3. Desktop-high stays at 1.0 even in deep zoom
+    const desktop = new PerformanceController(0, false, {
+      ...baseOpts,
+      tierId: 'desktop-high',
+      isDeepZoom: true,
+      zoom: 72_252,
+    });
+    desktop.syncContext(0, false, {
+      ...baseOpts,
+      tierId: 'desktop-high',
+      isDeepZoom: true,
+      zoom: 72_252,
+    });
+    expect(desktop.getSnapshot().interactiveResolutionScale).toBe(1.0);
+  });
 });

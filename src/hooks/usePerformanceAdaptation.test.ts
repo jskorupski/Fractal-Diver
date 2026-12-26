@@ -612,7 +612,7 @@ describe('usePerformanceAdaptation Hook', () => {
 
   it('prevents Julia Set settled carryover lock after deep degradation, keeps settled fidelity path-independent across all 6 fractals, and clamps lag floors to config bounds', () => {
     const juliaCfg = FRACTAL_CONFIGS['2'];
-    expect(juliaCfg.minInteractiveIterations).toBe(144);
+    expect(juliaCfg.minInteractiveIterations).toBe(96);
     expect(juliaCfg.defaultInteractiveIterations).toBe(152);
     expect(juliaCfg.minSettledIterations).toBe(148);
     expect(juliaCfg.defaultSettledIterations).toBe(152);
@@ -638,16 +638,16 @@ describe('usePerformanceAdaptation Hook', () => {
       { initialProps: { isInteracting: true, maxTileCount: 16 } }
     );
 
-    // Exhaust all 4 interactive tiers on Julia down to minInteractiveIterations (144), minInteractiveSteps (56), maxInteractiveEpsilon (0.0006)
+    // Exhaust all 4 interactive tiers on Julia down to minInteractiveIterations (96), minInteractiveSteps (56), maxInteractiveEpsilon (0.0011)
     for (let i = 0; i < 45; i++) {
       now += 100;
       act(() => {
         result.current.onFrameTime(0.25, now, { mode: 'interactive' });
       });
     }
-    expect(result.current.interactiveIterations).toBe(144);
+    expect(result.current.interactiveIterations).toBe(96);
     expect(result.current.interactiveSteps).toBe(56);
-    expect(result.current.interactiveEpsilon).toBeCloseTo(0.0006, 9);
+    expect(result.current.interactiveEpsilon).toBeCloseTo(0.0011, 9);
 
     // Release into settled-slice mode: settled fidelity stays tier-deterministic while pre-seeding K=8 on heavy mobile Julia
     rerender({ isInteracting: false, maxTileCount: 16 });
@@ -725,7 +725,7 @@ describe('usePerformanceAdaptation Hook', () => {
         minScaleHook.result.current.onFrameTime(0.25, now, { mode: 'interactive' });
       });
     }
-    expect(minScaleHook.result.current.interactiveIterations).toBe(144);
+    expect(minScaleHook.result.current.interactiveIterations).toBe(96);
     minScaleHook.rerender({ interacting: false });
     for (let i = 0; i < 2; i++) {
       now += 120;
