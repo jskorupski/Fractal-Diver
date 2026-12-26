@@ -589,22 +589,40 @@ export async function auditViewportGeometry(
       }
     }
 
-    const panelA = document.querySelector('[data-testid="parameters-panel"]')?.getBoundingClientRect();
-    const panelB = document.querySelector('[data-testid="slicer-panel"]')?.getBoundingClientRect();
-    if (panelA && panelB) {
+    const checkOverlap = (
+      selA: string,
+      nameA: string,
+      selB: string,
+      nameB: string,
+      severity: 'error' | 'warn' = 'error',
+    ) => {
+      const a = document.querySelector(selA)?.getBoundingClientRect();
+      const b = document.querySelector(selB)?.getBoundingClientRect();
+      if (!a || !b || a.width === 0 || a.height === 0 || b.width === 0 || b.height === 0) return;
       const overlaps = !(
-        panelA.right <= panelB.left ||
-        panelA.left >= panelB.right ||
-        panelA.bottom <= panelB.top ||
-        panelA.top >= panelB.bottom
+        a.right <= b.left + 1 ||
+        a.left >= b.right - 1 ||
+        a.bottom <= b.top + 1 ||
+        a.top >= b.bottom - 1
       );
       if (overlaps) {
         issues.push({
-          severity: 'error',
-          message: 'Parameter panel overlaps Slicer panel.',
+          severity,
+          message: `${nameA} overlaps ${nameB} (${vw}x${vh}).`,
         });
       }
-    }
+    };
+
+    checkOverlap('[data-testid="parameters-panel"]', 'Parameter panel', '[data-testid="slicer-panel"]', 'Slicer panel');
+    checkOverlap('[data-testid="parameters-panel"]', 'Parameter panel', '[data-testid="debug-panel"]', 'Debug panel');
+    checkOverlap('[data-testid="slicer-panel"]', 'Slicer panel', '[data-testid="debug-panel"]', 'Debug panel');
+    checkOverlap('[data-testid="overflow-menu"]', 'Overflow menu', '[data-testid="parameters-panel"]', 'Parameter panel');
+    checkOverlap('[data-testid="overflow-menu"]', 'Overflow menu', '[data-testid="slicer-panel"]', 'Slicer panel');
+    checkOverlap('[data-testid="overflow-menu"]', 'Overflow menu', '[data-testid="camera-rail"]', 'Camera rail');
+    checkOverlap('[data-testid="debug-panel"]', 'Debug panel', '[data-testid="camera-rail"]', 'Camera rail');
+    checkOverlap('[data-testid="studio-dock"]', 'Studio dock', 'header', 'Header');
+    checkOverlap('[data-testid="camera-rail"]', 'Camera rail', 'header', 'Header');
+    checkOverlap('[data-testid="studio-dock"]', 'Studio dock', '[data-testid="camera-rail"]', 'Camera rail');
 
     return {
       horizontalOverflowPx,

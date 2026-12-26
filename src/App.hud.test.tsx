@@ -644,5 +644,66 @@ describe('App Studio HUD & Navigation', () => {
     });
     expect(bridge.getState().view!.parameters.param1).toBe(12);
     expect(bridge.getState().view!.parameters.qualityOffset).toBe(3);
+
+    // Redo restores the reset state cleanly
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('redo-btn'));
+    });
+    expect(bridge.getState().view!.parameters.param1).toBe(8);
+    expect(bridge.getState().view!.parameters.qualityOffset).toBe(0);
+  });
+
+  it('covers overflow Hide UI & mobile Share View items, outside-pointerdown dismissal, and navNotice expiry', async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      render(<App />);
+
+      // Open overflow menu -> click Hide UI -> restore button appears
+      fireEvent.click(screen.getByTestId('more-menu-button'));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('menuitem', { name: /Hide UI/i }));
+      });
+      expect(screen.getByTestId('restore-ui-btn')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('restore-ui-btn'));
+
+      // Open overflow menu -> click mobile Share View item
+      fireEvent.click(screen.getByTestId('more-menu-button'));
+      const shareItem = screen.getByRole('menuitem', { name: /Share View/i });
+      await act(async () => {
+        fireEvent.click(shareItem);
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+
+      // Outside pointerdown closes overflow menu & Sculpt panel
+      fireEvent.click(screen.getByTestId('more-menu-button'));
+      expect(screen.getByTestId('overflow-menu')).toBeInTheDocument();
+      await act(async () => {
+        fireEvent.pointerDown(document.body);
+      });
+      expect(screen.queryByTestId('overflow-menu')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('sculpt-toggle'));
+      expect(screen.getByTestId('parameters-panel')).toBeInTheDocument();
+      await act(async () => {
+        fireEvent.pointerDown(document.body);
+      });
+      expect(screen.queryByTestId('parameters-panel')).not.toBeInTheDocument();
+
+      // Trigger navNotice (Step back with empty history) and verify 2.2s expiry
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'Backspace' });
+      });
+      act(() => {
+        vi.advanceTimersByTime(2250);
+      });
+      expect(screen.queryByText(/No earlier view|At opening/i)).toBeNull();
+    } finally {
+      if (origClipboard) Object.defineProperty(navigator, 'clipboard', origClipboard);
+      else delete (navigator as unknown as Record<string, unknown>).clipboard;
+      vi.useRealTimers();
+    }
   });
 });

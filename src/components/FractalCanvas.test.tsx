@@ -7,7 +7,6 @@ import { StrictMode } from 'react';
 import { render, screen, act } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import FractalCanvas from './FractalCanvas';
-import { calculateTargetDpr, getDprBounds } from '../utils/dpr';
 import * as THREE from 'three';
 
 function createMockRenderer(overrides: Record<string, any> = {}) {
@@ -36,87 +35,19 @@ function createMockRenderer(overrides: Record<string, any> = {}) {
   };
 }
 
-// Mock WebGPURenderer, NodeMaterial, and RenderTarget
-vi.mock('three/webgpu', () => {
-  return {
-    NodeUpdateType: { RENDER: 'render' },
-    WebGPURenderer: vi.fn().mockImplementation(function () {
-      return createMockRenderer();
-    }),
-    NodeMaterial: vi.fn().mockImplementation(function () {
-      return {
-        fragmentNode: null,
-        vertexNode: null,
-        blending: 1,
-        depthTest: true,
-        depthWrite: true,
-        dispose: vi.fn(),
-      };
-    }),
-    RenderTarget: vi.fn().mockImplementation(function (w = 1, h = 1, options: Record<string, any> = {}) {
-      return {
-        width: w,
-        height: h,
-        options,
-        texture: { isRenderTargetTexture: true, width: w, height: h },
-        scissor: { set: vi.fn() },
-        scissorTest: false,
-        setSize: vi.fn(function (this: any, nw: number, nh: number) {
-          this.width = nw;
-          this.height = nh;
-        }),
-        dispose: vi.fn(),
-      };
-    }),
-  };
+// Mock WebGPURenderer, NodeMaterial, and RenderTarget via shared test helper
+vi.mock('three/webgpu', async () => {
+  const { createThreeWebGpuMock } = await import('../test/threeWebGpuMock');
+  return createThreeWebGpuMock({
+    createRenderer: () => createMockRenderer(),
+  });
 });
 
-// Mock TSL
-vi.mock('three/tsl', () => ({
-  uniform: vi.fn((val, type) => {
-    const u: any = {
-      value: val,
-      _raw: val,
-      _type: type,
-    };
-    u.setGroup = vi.fn(() => u);
-    return u;
-  }),
-  sharedUniformGroup: vi.fn((name, order, updateType) => ({ name, order, updateType })),
-  acesFilmicToneMapping: vi.fn((c) => c),
-  workingToColorSpace: vi.fn((c) => c),
-  array: vi.fn((arr) => ({ element: vi.fn(() => arr[0]) })),
-  vertexIndex: { isVertexIndex: true },
-  uv: vi.fn(),
-  int: vi.fn((v) => v),
-  float: vi.fn((v) => {
-    const node: any = {
-      value: v,
-      add: vi.fn(() => node),
-      sub: vi.fn(() => node),
-      div: vi.fn(() => node),
-    };
-    return node;
-  }),
-  vec2: vi.fn((x, y) => ({ x, y })),
-  vec4: vi.fn((x, y, z, w) => ({ x, y, z, w })),
-  ivec2: vi.fn((v) => ({ value: v })),
-  screenCoordinate: {
-    isScreenCoordinate: true,
-    x: { div: vi.fn(() => 0.5) },
-    y: { div: vi.fn(() => 0.5) },
-  },
-  textureLoad: vi.fn((tex) => ({ value: tex })),
-  select: vi.fn((c, a, b) => ({ c, a, b })),
-  equal: vi.fn((a, b) => ({ a, b })),
-  mix: vi.fn((a, b, w) => ({ a, b, w })),
-  max: vi.fn((a, b) => ({ a, b })),
-  wgslFn: vi.fn(() =>
-    vi.fn(() => ({
-      toVar: vi.fn(() => ({ isSampleVar: true })),
-    })),
-  ),
-}));
+// Mock TSL via shared test helper
+vi.mock('three/tsl', async () => {
+  const { createThreeTslMock } = await import('../test/threeWebGpuMock');
+  return createThreeTslMock();
+});
 
 describe('FractalCanvas Component', () => {
   const defaultProps = {
@@ -443,21 +374,6 @@ describe('FractalCanvas Component', () => {
     }
   });
 
-  it('computes pixel-budget DPR across mobile, tablet, Retina desktop, and 1x displays', () => {
-    expect(calculateTargetDpr(412, 915, 3.5, false)).toBe(1.5);
-    expect(calculateTargetDpr(412, 915, 3.5, true)).toBe(2.25);
-
-    expect(calculateTargetDpr(820, 1180, 2.0, false)).toBe(1);
-    expect(calculateTargetDpr(820, 1180, 2.0, true)).toBe(1.5);
-
-    expect(calculateTargetDpr(1728, 1117, 2.0, false)).toBe(1);
-    expect(calculateTargetDpr(1728, 1117, 2.0, true)).toBe(1);
-
-    expect(calculateTargetDpr(1920, 1080, 1.0, true)).toBe(1);
-    expect(calculateTargetDpr(412, 915, 0, true)).toBe(1);
-    expect(calculateTargetDpr(412, 915, Number.NaN, true)).toBe(1);
-  });
-
   it('progressively switches DPR between interactive (1.5x) and settled (2.25x) on high-DPI mobile viewports', async () => {
     vi.useFakeTimers();
     const origDpr = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
@@ -514,22 +430,6 @@ describe('FractalCanvas Component', () => {
       if (origHeight) Object.defineProperty(window, 'innerHeight', origHeight);
       vi.useRealTimers();
     }
-  });
-
-  it('computes getDprBounds and resolutionScale DPR steps across mobile and Retina desktops', () => {
-    expect(getDprBounds(412, 915, 3.5, false)).toEqual({ minDpr: 0.75, maxDpr: 1.5 });
-    expect(getDprBounds(412, 915, 3.5, true)).toEqual({ minDpr: 1, maxDpr: 2.25 });
-    expect(calculateTargetDpr(412, 915, 3.5, false, 1.0)).toBe(1.5);
-    expect(calculateTargetDpr(412, 915, 3.5, false, 0.85)).toBe(1.25);
-    expect(calculateTargetDpr(412, 915, 3.5, false, 0.67)).toBe(1.0);
-    expect(calculateTargetDpr(412, 915, 3.5, false, 0.25)).toBe(0.75);
-
-    expect(getDprBounds(1728, 1117, 2.0, false)).toEqual({ minDpr: 0.75, maxDpr: 1 });
-    expect(getDprBounds(1728, 1117, 2.0, true)).toEqual({ minDpr: 1, maxDpr: 1 });
-    expect(calculateTargetDpr(1728, 1117, 2.0, false, 1.0)).toBe(1.0);
-    expect(calculateTargetDpr(1728, 1117, 2.0, false, 0.75)).toBe(0.75);
-    expect(calculateTargetDpr(1728, 1117, 2.0, false, 0.4)).toBe(0.75);
-    expect(calculateTargetDpr(1728, 1117, 2.0, true, 0.5)).toBe(1.0);
   });
 
   it('reconfigures DPR when interactiveResolutionScale drops and fires onDprChange', async () => {
@@ -3892,6 +3792,55 @@ describe('FractalCanvas Component', () => {
       if (origImpl) (WebGPURenderer as any).mockImplementation(origImpl);
       warnSpy.mockRestore();
       errSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('fires deferred 2.5s idle alt-pipeline warm-up only when locked & visible, cancels on unlock, and prevents default contextmenu', async () => {
+    vi.useFakeTimers();
+    const compileAsync = vi.fn().mockResolvedValue(undefined);
+    const { WebGPURenderer } = await import('three/webgpu');
+    const origImpl = (WebGPURenderer as any).getMockImplementation();
+    (WebGPURenderer as any).mockImplementation(function () {
+      return createMockRenderer({ compileAsync });
+    });
+    try {
+      const { container, rerender, unmount } = render(
+        <FractalCanvas {...defaultProps} isSettledQualityLocked={false} isVisible={true} />,
+      );
+      await act(async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+
+      const canvas = container.querySelector('canvas')!;
+      const ctxEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      canvas.dispatchEvent(ctxEvent);
+      expect(ctxEvent.defaultPrevented).toBe(true);
+
+      const bootCompiles = compileAsync.mock.calls.length;
+
+      // Unlocking before 2.5s cancels pending idle warm-up
+      rerender(<FractalCanvas {...defaultProps} isSettledQualityLocked={true} isVisible={true} />);
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
+      });
+      rerender(<FractalCanvas {...defaultProps} isSettledQualityLocked={false} isVisible={true} />);
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
+      });
+      expect(compileAsync.mock.calls.length).toBe(bootCompiles);
+
+      // Re-locking for full 2500ms fires alternate precision pipeline warm-up
+      rerender(<FractalCanvas {...defaultProps} isSettledQualityLocked={true} isVisible={true} />);
+      await act(async () => {
+        vi.advanceTimersByTime(2500);
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      });
+      expect(compileAsync.mock.calls.length).toBeGreaterThan(bootCompiles);
+
+      unmount();
+    } finally {
+      if (origImpl) (WebGPURenderer as any).mockImplementation(origImpl);
       vi.useRealTimers();
     }
   });

@@ -17,6 +17,10 @@ export const BUILTIN_SCENES = new Set([
   'debug',
   'select-open',
   'hud-hidden',
+  'deep',
+  'view-peel',
+  'fly',
+  'share-restore',
   'custom',
 ]);
 
@@ -131,6 +135,9 @@ export function parseViewportSpec(spec = 'quick'): ViewportPreset[] {
   const normalized = spec.trim().toLowerCase();
   if (!normalized || normalized === 'quick') {
     return [VIEWPORT_PRESETS.mobile, VIEWPORT_PRESETS.desktop];
+  }
+  if (normalized === 'responsive') {
+    return [VIEWPORT_PRESETS.mobile, VIEWPORT_PRESETS['mobile-landscape'], VIEWPORT_PRESETS.desktop];
   }
   if (normalized === 'all') {
     return [

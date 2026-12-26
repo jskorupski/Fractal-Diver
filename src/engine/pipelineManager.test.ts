@@ -11,32 +11,36 @@ const mockState = vi.hoisted(() => ({
   createdRTs: [] as Array<{ width: number; height: number; dispose: ReturnType<typeof vi.fn> }>,
 }));
 
-vi.mock('three/webgpu', () => ({
-  NodeUpdateType: { RENDER: 'render' },
-  NodeMaterial: vi.fn().mockImplementation(function () {
-    const mat = {
-      fragmentNode: null as unknown,
-      vertexNode: null as unknown,
-      blending: 1,
-      depthTest: true,
-      depthWrite: true,
-      dispose: vi.fn(),
-    };
-    mockState.createdMats.push(mat);
-    return mat;
-  }),
-  RenderTarget: vi.fn().mockImplementation(function (w = 1, h = 1) {
-    const rt = {
-      width: w,
-      height: h,
-      texture: { isTexture: true },
-      scissor: { set: vi.fn() },
-      dispose: vi.fn(),
-    };
-    mockState.createdRTs.push(rt);
-    return rt;
-  }),
-}));
+vi.mock('three/webgpu', async () => {
+  const actual = await vi.importActual<typeof import('three/webgpu')>('three/webgpu');
+  return {
+    ...actual,
+    NodeUpdateType: { RENDER: 'render' },
+    NodeMaterial: vi.fn().mockImplementation(function () {
+      const mat = {
+        fragmentNode: null as unknown,
+        vertexNode: null as unknown,
+        blending: 1,
+        depthTest: true,
+        depthWrite: true,
+        dispose: vi.fn(),
+      };
+      mockState.createdMats.push(mat);
+      return mat;
+    }),
+    RenderTarget: vi.fn().mockImplementation(function (w = 1, h = 1) {
+      const rt = {
+        width: w,
+        height: h,
+        texture: { isTexture: true },
+        scissor: { set: vi.fn() },
+        dispose: vi.fn(),
+      };
+      mockState.createdRTs.push(rt);
+      return rt;
+    }),
+  };
+});
 
 vi.mock('../shaders/fractalEngine', () => ({
   getRenderFractalF32ForType: vi.fn((type: number) => () => ({ type, regime: 'f32' })),
@@ -90,7 +94,6 @@ function makeMockRenderer(compileAsyncImpl?: (s: unknown, c: unknown, t: unknown
     setRenderTarget: vi.fn((rt: unknown) => {
       target = rt;
     }),
-    _getFrameBufferTarget: vi.fn(() => ({ id: 'fb' })),
     initRenderTarget: vi.fn(),
     compileAsync: vi.fn(compileAsyncImpl ?? (async () => {})),
   } as any;
@@ -347,6 +350,97 @@ describe('PipelineManager', () => {
 
     pm.dispose();
     expect(pm.isDisposed).toBe(true);
+    geometry.dispose();
+  });
+
+  it('handles warmFractalMode catch fallback and mid-warm fractal switches cleanly', async () => {
+    const pm = new PipelineManager(makeUniformInit(0));
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -5, 5);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setDrawRange(0, 3);
+
+    // 1. Non-fatal compileAsync catch on active fractal/mode marks ready and triggers invalidation + schedule
+    const onAltAccumInvalidated = vi.fn();
+    const onScheduleFrame = vi.fn();
+    const throwingRenderer = makeMockRenderer(async () => {
+      throw new Error('pipeline compile failed');
+    });
+    pm.warmFractalMode({
+      fractalType: 0,
+      mode: 0,
+      renderer: throwingRenderer,
+      camera,
+      geometry,
+      rtOptions: {} as any,
+      sessionActive: () => true,
+      isReady: () => true,
+      getCurrentFractalType: () => 0,
+      getCurrentPrecisionMode: () => 0,
+      getForceInteractiveF32: () => false,
+      isVisible: () => true,
+      onAltAccumInvalidated,
+      onScheduleFrame,
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(onAltAccumInvalidated).toHaveBeenCalledTimes(1);
+    expect(onScheduleFrame).toHaveBeenCalledTimes(1);
+    expect(throwingRenderer.getRenderTarget()).toBeNull();
+
+    // 2. Catch fallback while forceInteractiveF32 is active schedules repaint even when precisionMode === 1
+    const onScheduleF32Fallback = vi.fn();
+    pm.warmFractalMode({
+      fractalType: 3,
+      mode: 0,
+      renderer: throwingRenderer,
+      camera,
+      geometry,
+      rtOptions: {} as any,
+      sessionActive: () => true,
+      isReady: () => true,
+      getCurrentFractalType: () => 3,
+      getCurrentPrecisionMode: () => 1,
+      getForceInteractiveF32: () => true,
+      isVisible: () => true,
+      onAltAccumInvalidated: vi.fn(),
+      onScheduleFrame: onScheduleF32Fallback,
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(onScheduleF32Fallback).toHaveBeenCalledTimes(1);
+
+    // 3. Mid-warm fractal switch skips accum compile cleanly and leaves hasWarmedDf64 false
+    let currentFractal = 2;
+    let resolveInteractive!: () => void;
+    const switchRenderer = makeMockRenderer(
+      () =>
+        new Promise<void>((res) => {
+          resolveInteractive = res;
+        }),
+    );
+    pm.warmFractalMode({
+      fractalType: 2,
+      mode: 1,
+      renderer: switchRenderer,
+      camera,
+      geometry,
+      rtOptions: {} as any,
+      sessionActive: () => true,
+      isReady: () => true,
+      getCurrentFractalType: () => currentFractal,
+      getCurrentPrecisionMode: () => 1,
+      getForceInteractiveF32: () => false,
+      isVisible: () => true,
+      onAltAccumInvalidated: vi.fn(),
+      onScheduleFrame: vi.fn(),
+    });
+    await Promise.resolve();
+    currentFractal = 4;
+    resolveInteractive();
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    // Only interactiveMat was compiled (accumMat skipped after switch)
+    expect(switchRenderer.compileAsync).toHaveBeenCalledTimes(1);
+    expect(pm.hasWarmedAltFor(2, 0)).toBe(false);
+
+    pm.dispose();
     geometry.dispose();
   });
 });

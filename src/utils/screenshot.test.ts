@@ -17,9 +17,10 @@ vi.mock('three', async () => {
   };
 });
 
-vi.mock('three/webgpu', () => {
-  return {
-    WebGPURenderer: vi.fn().mockImplementation(function () {
+vi.mock('three/webgpu', async () => {
+  const { createThreeWebGpuMock } = await import('../test/threeWebGpuMock');
+  return createThreeWebGpuMock({
+    createRenderer: () => {
       let currentTarget: any = null;
       const recordedTargetScissors: Array<{ target: any; scissorTest: boolean | null }> = [];
       const renderObject = {
@@ -51,75 +52,17 @@ vi.mock('three/webgpu', () => {
       };
       mockState.rendererInstance = renderObject;
       return renderObject;
-    }),
-    NodeUpdateType: { RENDER: 'render' },
-    NodeMaterial: class {
-      fragmentNode: any = null;
-      vertexNode: any = null;
-      blending = 1;
-      depthTest = true;
-      depthWrite = true;
-      dispose() {
-        mockState.callOrder.push('material.dispose');
-      }
     },
-    RenderTarget: vi.fn().mockImplementation(function (w = 1, h = 1, options: Record<string, any> = {}) {
-      const rt = {
-        width: w,
-        height: h,
-        options,
-        texture: { isRenderTargetTexture: true, width: w, height: h },
-        scissor: { set: vi.fn() },
-        scissorTest: false,
-        dispose: vi.fn(() => mockState.callOrder.push('rt.dispose')),
-      };
-      mockState.createdRTs.push(rt);
-      return rt;
-    }),
-  };
+    onMaterialDispose: () => mockState.callOrder.push('material.dispose'),
+    onRenderTargetCreated: (rt) => mockState.createdRTs.push(rt),
+    onRenderTargetDispose: () => mockState.callOrder.push('rt.dispose'),
+  });
 });
 
-vi.mock('three/tsl', () => ({
-  uniform: vi.fn((val, type) => {
-    const u: any = { value: val, _raw: val, _type: type };
-    u.setGroup = vi.fn(() => u);
-    return u;
-  }),
-  sharedUniformGroup: vi.fn((name, order, updateType) => ({ name, order, updateType })),
-  acesFilmicToneMapping: vi.fn((c) => c),
-  workingToColorSpace: vi.fn((c) => c),
-  array: vi.fn((arr) => ({ element: vi.fn(() => arr[0]) })),
-  vertexIndex: { isVertexIndex: true },
-  uv: vi.fn(),
-  int: vi.fn((v) => v),
-  float: vi.fn((v) => {
-    const node: any = {
-      value: v,
-      add: vi.fn(() => node),
-      sub: vi.fn(() => node),
-      div: vi.fn(() => node),
-    };
-    return node;
-  }),
-  vec2: vi.fn((x, y) => ({ x, y })),
-  vec4: vi.fn((x, y, z, w) => ({ x, y, z, w })),
-  ivec2: vi.fn((v) => ({ value: v })),
-  screenCoordinate: {
-    isScreenCoordinate: true,
-    x: { div: vi.fn(() => 0.5) },
-    y: { div: vi.fn(() => 0.5) },
-  },
-  textureLoad: vi.fn((tex) => ({ value: tex })),
-  select: vi.fn((c, a, b) => ({ c, a, b })),
-  equal: vi.fn((a, b) => ({ a, b })),
-  mix: vi.fn((a, b, w) => ({ a, b, w })),
-  max: vi.fn((a, b) => ({ a, b })),
-  wgslFn: vi.fn(() =>
-    vi.fn(() => ({
-      toVar: vi.fn(() => ({ isSampleVar: true })),
-    })),
-  ),
-}));
+vi.mock('three/tsl', async () => {
+  const { createThreeTslMock } = await import('../test/threeWebGpuMock');
+  return createThreeTslMock();
+});
 
 describe('takeWallpaperScreenshot', () => {
   beforeEach(() => {
@@ -165,6 +108,11 @@ describe('takeWallpaperScreenshot', () => {
   });
 
   it('runs 4 Halton samples into HalfFloatType targets with sRGB/ACES parity and disposes RTs before renderer', async () => {
+    const tsl = await import('three/tsl');
+    (tsl.acesFilmicToneMapping as any).mockClear();
+    (tsl.workingToColorSpace as any).mockClear();
+    (tsl.textureLoad as any).mockClear();
+
     await takeWallpaperScreenshot({
       fractalType: 0,
       cameraPosition: [0, 0, -2.5],
@@ -193,6 +141,21 @@ describe('takeWallpaperScreenshot', () => {
     expect(WebGPURenderer).toHaveBeenCalled();
     expect(RenderTarget).toHaveBeenCalledTimes(2);
     expect(mockState.createdRTs[0].options.type).toBe(THREE.HalfFloatType);
+
+    // Verify inline ACES + sRGB display output and non-mergeable textureLoad nodes
+    expect(tsl.acesFilmicToneMapping).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ value: 1.0 }),
+    );
+    expect(tsl.workingToColorSpace).toHaveBeenCalledWith(
+      expect.anything(),
+      THREE.SRGBColorSpace,
+    );
+    expect(tsl.textureLoad).toHaveBeenCalledTimes(2);
+    for (const res of (tsl.textureLoad as any).mock.results) {
+      expect(res.value.mergeable).toBe(false);
+      expect(res.value.coord).toEqual({ _op: 'ivec2', value: tsl.screenCoordinate });
+    }
 
     const rendererInstance = mockState.rendererInstance;
     expect(rendererInstance.outputColorSpace).toBe(THREE.LinearSRGBColorSpace);
@@ -737,17 +700,46 @@ describe('takeWallpaperScreenshot', () => {
     expect(intUniforms[intUniforms.length - 1].value).toBe(5);
   });
 
-  it('uses explicit useFma flag without extra FMA probe and yields every 3 df64 strips', async () => {
-    const { probeHardwareFma } = await import('./gpuTier');
-    const probeSpy = vi.fn().mockResolvedValue(true);
-    vi.spyOn(await import('./gpuTier'), 'probeHardwareFma').mockImplementation(probeSpy);
-    void probeHardwareFma;
+  it('uses explicit useFma flag without extra FMA probe on compute-capable devices, probes when omitted, and yields every 3 df64 strips', async () => {
+    const gpuTier = await import('./gpuTier');
+    const probeSpy = vi.spyOn(gpuTier, 'probeHardwareFma').mockResolvedValue(true);
 
-    mockState.onSubmittedWorkDone.mockClear();
+    function makeComputeCapableRenderer() {
+      const renderObject = {
+        outputColorSpace: '',
+        toneMapping: 0,
+        autoClear: true,
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        setRenderTarget: vi.fn(),
+        initRenderTarget: vi.fn(),
+        render: vi.fn(),
+        dispose: vi.fn(() => mockState.callOrder.push('renderer.dispose')),
+        init: vi.fn().mockResolvedValue(undefined),
+        backend: {
+          device: {
+            pushErrorScope: vi.fn(),
+            popErrorScope: vi.fn().mockResolvedValue(null),
+            createShaderModule: vi.fn(),
+            createComputePipeline: vi.fn(),
+            createBuffer: vi.fn(),
+            createBindGroup: vi.fn(),
+            createCommandEncoder: vi.fn(),
+            queue: {
+              writeBuffer: vi.fn(),
+              submit: vi.fn(),
+              onSubmittedWorkDone: mockState.onSubmittedWorkDone,
+            },
+          },
+        },
+      };
+      mockState.rendererInstance = renderObject;
+      return renderObject;
+    };
 
-    await takeWallpaperScreenshot({
+    const baseDeepProps = {
       fractalType: 0,
-      cameraPosition: [0, 0, -5e-6],
+      cameraPosition: [0, 0, -5e-6] as [number, number, number],
       focusDist: 5e-6,
       rotation: new THREE.Quaternion(),
       parameters: {
@@ -766,16 +758,184 @@ describe('takeWallpaperScreenshot', () => {
       interactiveSteps: 50,
       interactiveEpsilon: 0.001,
       settledEpsilon: 0.0001,
-      useFma: false,
-    });
+    };
 
-    // Explicit useFma skips hardware FMA probe completely
+    // 1. Explicit useFma: false skips probeHardwareFma even though canProbeHardwareFma(device) === true
+    (WebGPURenderer as any).mockImplementationOnce(makeComputeCapableRenderer);
+    expect(gpuTier.canProbeHardwareFma(makeComputeCapableRenderer().backend.device)).toBe(true);
+    mockState.onSubmittedWorkDone.mockClear();
+    await takeWallpaperScreenshot({ ...baseDeepProps, useFma: false });
     expect(probeSpy).not.toHaveBeenCalled();
-    // Yields every 3 df64 strips (instead of every single strip) across 4 Halton samples
     const totalRenderPasses = mockState.rendererInstance.render.mock.calls.length;
     expect(mockState.onSubmittedWorkDone).toHaveBeenCalled();
     expect(mockState.onSubmittedWorkDone.mock.calls.length).toBeLessThan(
       Math.ceil(totalRenderPasses / 2),
     );
+
+    // 2. Omitted useFma (undefined) probes the compute-capable device
+    (WebGPURenderer as any).mockImplementationOnce(makeComputeCapableRenderer);
+    await takeWallpaperScreenshot({ ...baseDeepProps, useFma: undefined });
+    expect(probeSpy).toHaveBeenCalledTimes(1);
+    probeSpy.mockRestore();
+  });
+
+  it('aborts cleanly on WebGPU device.lost pre-probe, mid-strip, and pre-blit, and tolerates async dispose rejection in toBlob', async () => {
+    const baseProps = {
+      fractalType: 0,
+      cameraPosition: [0, 0, -5e-6] as [number, number, number],
+      focusDist: 5e-6,
+      rotation: new THREE.Quaternion(),
+      parameters: { qualityOffset: 0, param1: 8, param2: 0, param3: 0 },
+      slicerEnabled: false,
+      slicerOffset: 0,
+      slicerAxis: 2,
+      adaptiveSettledIterations: 20,
+      settledSteps: 100,
+      interactiveSteps: 50,
+      interactiveEpsilon: 0.001,
+      settledEpsilon: 0.0001,
+      useFma: false,
+    };
+
+    // 1. Pre-probe device lost (_isDeviceLost: true)
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      return {
+        outputColorSpace: '',
+        toneMapping: 0,
+        _isDeviceLost: true,
+        setSize: vi.fn(),
+        init: vi.fn().mockResolvedValue(undefined),
+        dispose: vi.fn(() => mockState.callOrder.push('renderer.dispose')),
+        backend: { device: { queue: { onSubmittedWorkDone: mockState.onSubmittedWorkDone } } },
+      };
+    });
+    await expect(takeWallpaperScreenshot(baseProps)).rejects.toThrow(
+      'WebGPU device lost during wallpaper capture',
+    );
+    expect(mockState.callOrder).toContain('renderer.dispose');
+
+    // 2. Mid-strip device.lost promise resolves after first queue sync
+    let resolveLost!: () => void;
+    const lostPromise = new Promise<void>((res) => {
+      resolveLost = res;
+    });
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      let renders = 0;
+      return {
+        outputColorSpace: '',
+        toneMapping: 0,
+        autoClear: true,
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        setRenderTarget: vi.fn(),
+        initRenderTarget: vi.fn(),
+        render: vi.fn(() => {
+          renders += 1;
+          if (renders === 1) resolveLost();
+        }),
+        dispose: vi.fn(() => mockState.callOrder.push('renderer.dispose')),
+        init: vi.fn().mockResolvedValue(undefined),
+        backend: {
+          device: {
+            lost: lostPromise,
+            queue: { onSubmittedWorkDone: vi.fn().mockResolvedValue(undefined) },
+          },
+        },
+      };
+    });
+    await expect(takeWallpaperScreenshot(baseProps)).rejects.toThrow(
+      'WebGPU device lost during wallpaper capture',
+    );
+
+    // 3. Pre-blit device loss (flagged right before final blit)
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      const r: any = {
+        outputColorSpace: '',
+        toneMapping: 0,
+        autoClear: true,
+        _isDeviceLost: false,
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        setRenderTarget: vi.fn(),
+        initRenderTarget: vi.fn(),
+        render: vi.fn(),
+        dispose: vi.fn(),
+        init: vi.fn().mockResolvedValue(undefined),
+        backend: {
+          device: {
+            queue: {
+              onSubmittedWorkDone: vi.fn(async () => {
+                // On the very last strip sync of sample 3, flag device lost right before blit
+              }),
+            },
+          },
+        },
+      };
+      let syncs = 0;
+      const { renderWidth, renderHeight } = getWallpaperDimensions();
+      const rowsPerTile = Math.max(1, Math.floor(80_000 / renderWidth));
+      const tileCount = Math.max(1, Math.min(renderHeight, Math.ceil(renderHeight / rowsPerTile)));
+      const expectedSyncs = 4 * Math.ceil(tileCount / 3);
+      r.backend.device.queue.onSubmittedWorkDone = vi.fn(async () => {
+        syncs += 1;
+        if (syncs >= expectedSyncs) r._isDeviceLost = true;
+      });
+      return r;
+    });
+    await expect(takeWallpaperScreenshot(baseProps)).rejects.toThrow(
+      'WebGPU device lost during wallpaper capture',
+    );
+
+    // 4. Async dispose() rejecting inside toBlob callback still resolves cleanly on valid blob, and rejects with blob error when blob is null
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      return {
+        outputColorSpace: '',
+        toneMapping: 0,
+        autoClear: true,
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        setRenderTarget: vi.fn(),
+        initRenderTarget: vi.fn(),
+        render: vi.fn(),
+        dispose: vi.fn(() => Promise.reject(new Error('late dispose error'))),
+        init: vi.fn().mockResolvedValue(undefined),
+        backend: { device: { queue: { onSubmittedWorkDone: vi.fn().mockResolvedValue(undefined) } } },
+      };
+    });
+    await expect(takeWallpaperScreenshot({ ...baseProps, cameraPosition: [0, 0, -2.5], focusDist: 2.5 })).resolves.toBeUndefined();
+
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          toBlob: vi.fn((cb) => cb(null)),
+          getContext: vi.fn().mockReturnValue({
+            imageSmoothingEnabled: false,
+            imageSmoothingQuality: 'low',
+            drawImage: vi.fn(),
+          }),
+        } as any;
+      }
+      return document.createElement(tag);
+    });
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      return {
+        outputColorSpace: '',
+        toneMapping: 0,
+        autoClear: true,
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        setRenderTarget: vi.fn(),
+        initRenderTarget: vi.fn(),
+        render: vi.fn(),
+        dispose: vi.fn(() => Promise.reject(new Error('late dispose error'))),
+        init: vi.fn().mockResolvedValue(undefined),
+        backend: { device: { queue: { onSubmittedWorkDone: vi.fn().mockResolvedValue(undefined) } } },
+      };
+    });
+    await expect(
+      takeWallpaperScreenshot({ ...baseProps, cameraPosition: [0, 0, -2.5], focusDist: 2.5 }),
+    ).rejects.toThrow('Failed to create blob from HD canvas');
   });
 });

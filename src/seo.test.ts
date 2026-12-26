@@ -347,7 +347,15 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     expect(fs.existsSync(path.join(REPO_ROOT, 'scripts', 'assets', 'logo.svg'))).toBe(true);
 
     const distAssetsDir = path.join(REPO_ROOT, 'dist', 'assets');
-    if (fs.existsSync(distAssetsDir) && checkDistFreshness(REPO_ROOT).fresh) {
+    const distFreshness = fs.existsSync(distAssetsDir)
+      ? checkDistFreshness(REPO_ROOT)
+      : { fresh: false, reason: 'dist/assets is missing. Run `npm run build` first.' };
+    if (!distFreshness.fresh) {
+      if (process.env.FD_REQUIRE_FRESH_DIST === '1') {
+        expect.fail(`Fresh dist/ required for bundle budget check: ${distFreshness.reason}`);
+      }
+      console.warn(`[seo.test] Skipping dist/ bundle budget check: ${distFreshness.reason}`);
+    } else {
       let totalJsBytes = 0;
       let totalCssBytes = 0;
       for (const name of fs.readdirSync(distAssetsDir)) {
@@ -394,7 +402,15 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     assertOnlyDialogBlur(css, 'src/index.css', propRe);
 
     const distAssetsDir = path.join(REPO_ROOT, 'dist', 'assets');
-    if (fs.existsSync(distAssetsDir) && checkDistFreshness(REPO_ROOT).fresh) {
+    const distFreshness = fs.existsSync(distAssetsDir)
+      ? checkDistFreshness(REPO_ROOT)
+      : { fresh: false, reason: 'dist/assets is missing. Run `npm run build` first.' };
+    if (!distFreshness.fresh) {
+      if (process.env.FD_REQUIRE_FRESH_DIST === '1') {
+        expect.fail(`Fresh dist/ required for compiled CSS blur guardrail: ${distFreshness.reason}`);
+      }
+      console.warn(`[seo.test] Skipping compiled CSS blur check: ${distFreshness.reason}`);
+    } else {
       const cssFiles = fs.readdirSync(distAssetsDir).filter((name) => name.endsWith('.css'));
       expect(cssFiles.length).toBeGreaterThan(0);
       for (const name of cssFiles) {

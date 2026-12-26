@@ -83,7 +83,7 @@ Options:
                         (${Array.from(BUILTIN_SCENES).join(', ')})
                         Fractals: ${knownFractals}
                         Default: ${DEFAULT_SCENES.join(',')} (or "custom" when --view-json is set)
-  --viewports <spec>    quick (mobile,desktop), all, preset names, or WxH
+  --viewports <spec>    quick (mobile,desktop), responsive (incl. mobile-landscape 844x390), all, preset names (mobile,mobile-landscape,tablet,desktop,wide), or WxH
                         Default: quick
   --out-dir <path>      Output directory for screenshots, contact sheet, and probe-report.json
                         Default: test-results/ui-probe
@@ -248,6 +248,51 @@ async function applyScene(
   } else if (scene === 'debug') {
     await setDebugPanels(page, { debugExpanded: true });
     await page.getByText(/Engine Telemetry/i).waitFor({ state: 'visible', timeout: 5000 });
+  } else if (scene === 'deep') {
+    await setDebugView(page, {
+      fractalType: 0,
+      position: [-1.8231067379119868e-8, 1.3230474770219393e-8, -1.1040895382044338],
+      focusDist: 5.0 / 3500.0,
+    });
+    await setDebugPanels(page, { debugExpanded: true });
+    await page.getByTestId('df64-kernel-badge').waitFor({ state: 'visible', timeout: 5000 });
+  } else if (scene === 'view-peel') {
+    await setDebugView(page, {
+      fractalType: 5,
+      zoom: 1.5,
+      slicer: { enabled: true, axis: 3, offset: 0.1 },
+    });
+    await setDebugPanels(page, { slicerExpanded: true });
+    await page.locator('[data-testid="slicer-panel"]').waitFor({ state: 'visible', timeout: 5000 });
+  } else if (scene === 'fly') {
+    const flyModeBtn = page.getByTestId('fly-mode-btn');
+    if ((await flyModeBtn.getAttribute('aria-pressed')) !== 'true') {
+      await flyModeBtn.click();
+      await page.getByTestId('fly-forward-btn').waitFor({ state: 'visible', timeout: 5000 });
+    }
+  } else if (scene === 'share-restore') {
+    const payload = {
+      v: 2,
+      f: 'mandelbox',
+      p: [0.1, -0.05, -3.5],
+      d: 2.5,
+      params: { param1: 1.9, param2: 0.24, param3: 1.1 },
+      r: { baseColor: '#11ccaa', accentColor: '#ff4488', lighting: { keyIntensity: 1.3 } },
+      s: [1, 1, -0.25],
+    };
+    const hash = `#v=${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`;
+    const originUrl = new URL('/', page.url()).toString();
+    await page.goto(`${originUrl}${hash}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    await page.waitForFunction(
+      () => {
+        const dbg = (window as unknown as {
+          __FRACTAL_DIVER_DEBUG__?: { getState: () => { fractalType: number } };
+        }).__FRACTAL_DIVER_DEBUG__;
+        return dbg?.getState?.()?.fractalType === 4;
+      },
+      undefined,
+      { timeout: 15000 },
+    );
   } else if (scene === 'hud-hidden') {
     await setDebugView(page, {
       fractalType: 4,

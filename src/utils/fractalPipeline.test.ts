@@ -7,7 +7,14 @@ import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import {
   buildAccumSignature,
+  buildFractalColorNode,
+  createAccumMaterial,
+  createAccumRtOptions,
+  createBlitMaterial,
   createFractalUniforms,
+  createFullscreenTriangleGeometry,
+  createInteractiveMaterial,
+  createPlaceholderTex,
   halton,
   writeFractalUniforms,
   type AccumSignatureInput,
@@ -215,5 +222,77 @@ describe('fractalPipeline', () => {
 
     // Identical buildAccumSignature input hits WeakMap cache on RenderConfig cleanly
     expect(buildAccumSignature(makeSigInput())).toBe(buildAccumSignature(makeSigInput()));
+  });
+
+  it('falls back to default keyDir on zero-length/NaN keyDir and builds fullscreen triangle, placeholder tex, RT options, and NodeMaterials', () => {
+    const uniforms = createFractalUniforms(makeInit());
+    writeFractalUniforms(
+      uniforms,
+      makeInit({
+        renderConfig: {
+          ...DEFAULT_RENDER_CONFIG,
+          lighting: { ...DEFAULT_RENDER_CONFIG.lighting, keyDir: [0, 0, 0] },
+        },
+      }),
+    );
+    expect(uniforms.uniformLightMain.value.x).toBeCloseTo(DEFAULT_RENDER_CONFIG.lighting.keyDir[0], 6);
+    expect(uniforms.uniformLightMain.value.y).toBeCloseTo(DEFAULT_RENDER_CONFIG.lighting.keyDir[1], 6);
+    expect(uniforms.uniformLightMain.value.z).toBeCloseTo(DEFAULT_RENDER_CONFIG.lighting.keyDir[2], 6);
+
+    const geom = createFullscreenTriangleGeometry();
+    expect(geom.drawRange).toEqual({ start: 0, count: 3 });
+    geom.dispose();
+
+    const placeholder = createPlaceholderTex();
+    expect(placeholder.image.width).toBe(1);
+    expect(placeholder.image.height).toBe(1);
+    expect(placeholder.minFilter).toBe(THREE.NearestFilter);
+    expect(placeholder.colorSpace).toBe(THREE.LinearSRGBColorSpace);
+    placeholder.dispose();
+
+    const f32Rt = createAccumRtOptions(true);
+    const f16Rt = createAccumRtOptions(false);
+    expect(f32Rt.type).toBe(THREE.FloatType);
+    expect(f16Rt.type).toBe(THREE.HalfFloatType);
+    expect(f32Rt.depthBuffer).toBe(false);
+    expect(f16Rt.samples).toBe(0);
+
+    const fakeShader = vi.fn((args: Record<string, unknown>) => ({ _shader: true, args })) as any;
+    const interactiveMat = createInteractiveMaterial(fakeShader, uniforms);
+    const accumMat = createAccumMaterial(fakeShader, uniforms, { _tex: 'history' });
+    const blitMat = createBlitMaterial({ _tex: 'blit' });
+    expect(fakeShader).toHaveBeenCalledTimes(2);
+    expect(interactiveMat.depthTest).toBe(false);
+    expect(interactiveMat.blending).toBe(THREE.NoBlending);
+    expect(accumMat.depthWrite).toBe(false);
+    expect(blitMat.fragmentNode).toBeTruthy();
+    interactiveMat.dispose();
+    accumMat.dispose();
+    blitMat.dispose();
+  });
+
+  it('falls back to uv() when screenCoordinate is unavailable in buildFractalColorNode', async () => {
+    vi.resetModules();
+    const uvMock = vi.fn(() => ({ isFallbackUv: true }));
+    vi.doMock('three/tsl', async () => {
+      const { createThreeTslMock } = await import('../test/threeWebGpuMock');
+      return {
+        ...createThreeTslMock(),
+        screenCoordinate: null,
+        uv: uvMock,
+      };
+    });
+    try {
+      const mod = await import('./fractalPipeline');
+      const uniforms = mod.createFractalUniforms(makeInit());
+      const fakeShader = vi.fn((args: Record<string, unknown>) => args) as any;
+      const res = mod.buildFractalColorNode(fakeShader, uniforms) as unknown as Record<string, unknown>;
+      expect(uvMock).toHaveBeenCalledTimes(1);
+      expect(res.vUv).toEqual({ isFallbackUv: true });
+    } finally {
+      vi.doUnmock('three/tsl');
+      vi.resetModules();
+    }
+    void buildFractalColorNode;
   });
 });

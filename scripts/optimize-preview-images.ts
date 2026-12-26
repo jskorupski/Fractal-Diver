@@ -36,7 +36,7 @@ Options:
 `);
 }
 
-function parseArgs(argv: string[]): CliOptions {
+export function parseArgs(argv: string[]): CliOptions {
   const targets: string[] = [];
   let maxBytes = DEFAULT_REMOTE_PREVIEW_MAX_BYTES;
   let replace = false;

@@ -47,10 +47,10 @@ npm run probe:catalog -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/
 # Ad-hoc camera/parameter/panel check for a new fractal or UI control
 npm run probe:ui -- --view-json '{"fractalType":4,"zoom":0.27,"offset":[-3.0,0.08,2.3]}' --panels params --viewports desktop --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
 
-# Full preset matrix across all scenes and viewports
-npm run probe:ui -- --scene catalog,parameters,slicer,debug,select-open --viewports all --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
+# Full preset matrix across all scenes (incl. deep, view-peel, fly, share-restore) and viewports (use --viewports responsive for mobile + 844x390 mobile-landscape + desktop)
+npm run probe:ui -- --scene catalog,parameters,slicer,debug,deep,view-peel,fly,share-restore,select-open --viewports all --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
 
-# Bundle byte audit, 0-RAF idle sleep, drag-start/Fly FPS, DF64 kernel badge smoke check, and 6-fractal live WebGPU precision audit
+# Bundle byte audit, 0-RAF idle sleep, drag-start/Fly FPS, DF64/TF72 kernel badge smoke check (0/1/2/5), and 6-fractal live WebGPU precision audit
 npm run probe:perf -- --out <appDataDir>/brain/<conversation-id>/scratch/perf-report.json
 ```
 

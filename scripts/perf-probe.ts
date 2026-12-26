@@ -169,6 +169,7 @@ export interface PerfProbeReport {
   transitions?: TransitionPerfResult[];
   flyHolds?: FlyHoldPerfResult[];
   df64Smoke?: Df64SmokeResult;
+  df64SmokeAll?: Df64SmokeResult[];
   gpuPrecisionAudit?: GpuPrecisionAuditResult;
   dprSweetSpot?: DprSweetSpotResult;
   baselineComparison?: {
@@ -586,33 +587,53 @@ async function runFlyHoldBenchmark(
   };
 }
 
+interface Df64SmokeSpec {
+  fractalType: number;
+  expectedRegime: 'DF64' | 'TF72';
+  position?: [number, number, number];
+  zoom?: number;
+}
+
 async function runDf64SmokeCheck(
   page: Page,
   errors: RuntimeErrorCollector,
+  spec: Df64SmokeSpec = { fractalType: 0, expectedRegime: 'DF64' },
 ): Promise<Df64SmokeResult> {
-  await resetDebugView(page, 0);
+  await resetDebugView(page, spec.fractalType);
   await setDebugPanels(page, { debugExpanded: true });
   await waitForFractalSettled(page);
 
-  // Zoom straight onto Mandelbulb front surface past the 2400x DF64 precision threshold
-  for (let i = 0; i < 65; i++) {
-    const z = (await getDebugState(page)).view?.zoom ?? 1;
-    if (z >= 2800) break;
-    await page.evaluate(() => {
-      const main = document.querySelector('[data-testid="app-container"]');
-      if (!main) return;
-      const r = main.getBoundingClientRect();
-      main.dispatchEvent(
-        new WheelEvent('wheel', {
-          deltaY: -240,
-          clientX: r.left + r.width * 0.5,
-          clientY: r.top + r.height * 0.5,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
-    await page.waitForTimeout(35);
+  if (spec.position && spec.zoom) {
+    await page.evaluate(
+      ({ fractalType, position, zoom }) => {
+        const dbg = (window as unknown as {
+          __FRACTAL_DIVER_DEBUG__?: { setView: (u: Record<string, unknown>) => void };
+        }).__FRACTAL_DIVER_DEBUG__;
+        dbg?.setView({ fractalType, position, focusDist: 5.0 / zoom });
+      },
+      { fractalType: spec.fractalType, position: spec.position, zoom: spec.zoom },
+    );
+  } else {
+    // Zoom straight onto surface past the 2400x DF64 precision threshold
+    for (let i = 0; i < 65; i++) {
+      const z = (await getDebugState(page)).view?.zoom ?? 1;
+      if (z >= 2800) break;
+      await page.evaluate(() => {
+        const main = document.querySelector('[data-testid="app-container"]');
+        if (!main) return;
+        const r = main.getBoundingClientRect();
+        main.dispatchEvent(
+          new WheelEvent('wheel', {
+            deltaY: -240,
+            clientX: r.left + r.width * 0.5,
+            clientY: r.top + r.height * 0.5,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      await page.waitForTimeout(35);
+    }
   }
   await waitForFractalSettled(page, { timeoutMs: 20000 });
 
@@ -648,12 +669,12 @@ async function runDf64SmokeCheck(
   const passed =
     runtimeErrors === 0 &&
     state.settledLock &&
-    state.regime === 'DF64' &&
+    state.regime === spec.expectedRegime &&
     kernelOk &&
     pixelStats.nonBlackPct >= 5;
 
   return {
-    fractalType: 0,
+    fractalType: spec.fractalType,
     zoom: state.zoom,
     regime: state.regime,
     kernelBadge: state.kernelBadge,
@@ -1453,6 +1474,7 @@ async function main(): Promise<void> {
   const transitions: TransitionPerfResult[] = [];
   const flyHolds: FlyHoldPerfResult[] = [];
   let df64Smoke: Df64SmokeResult | undefined;
+  let df64SmokeAll: Df64SmokeResult[] | undefined;
   let gpuPrecisionAudit: GpuPrecisionAuditResult | undefined;
   let dprSweetSpot: DprSweetSpotResult | undefined;
 
@@ -1492,10 +1514,40 @@ async function main(): Promise<void> {
           );
 
           if (preset.name === 'desktop') {
-            df64Smoke = await runDf64SmokeCheck(session.page, session.errors);
+            df64Smoke = await runDf64SmokeCheck(session.page, session.errors, {
+              fractalType: 0,
+              expectedRegime: 'DF64',
+            });
             console.log(
               `[perf-probe] desktop:df64-smoke: zoom=${df64Smoke.zoom}x, regime=${df64Smoke.regime}, kernel=${df64Smoke.kernelBadge}, locked=${df64Smoke.settledLock}, nonBlack=${df64Smoke.nonBlackPct}%, meanLuma=${df64Smoke.meanLuma}, errs=${df64Smoke.runtimeErrors}, passed=${df64Smoke.passed}`,
             );
+            df64SmokeAll = [df64Smoke];
+            for (const spec of [
+              {
+                fractalType: 1,
+                expectedRegime: 'TF72' as const,
+                position: PRECISION_AUDIT_CASES[1].camPos,
+                zoom: 1e6,
+              },
+              {
+                fractalType: 2,
+                expectedRegime: 'DF64' as const,
+                position: PRECISION_AUDIT_CASES[2].camPos,
+                zoom: 4000,
+              },
+              {
+                fractalType: 5,
+                expectedRegime: 'DF64' as const,
+                position: PRECISION_AUDIT_CASES[5].camPos,
+                zoom: 4000,
+              },
+            ]) {
+              const res = await runDf64SmokeCheck(session.page, session.errors, spec);
+              df64SmokeAll.push(res);
+              console.log(
+                `[perf-probe] desktop:deep-smoke-fractal-${spec.fractalType}: zoom=${res.zoom}x, regime=${res.regime}, kernel=${res.kernelBadge}, locked=${res.settledLock}, nonBlack=${res.nonBlackPct}%, passed=${res.passed}`,
+              );
+            }
             gpuPrecisionAudit = await runGpuPrecisionAudit(
               session.page,
               df64Smoke.kernelBadge.toLowerCase() === 'fma',
@@ -1561,7 +1613,16 @@ async function main(): Promise<void> {
     }
   }
 
-  if (df64Smoke && !df64Smoke.passed) {
+  if (df64SmokeAll) {
+    for (const s of df64SmokeAll) {
+      if (!s.passed) {
+        console.error(
+          `[perf-probe] FAIL deep-zoom smoke fractal-${s.fractalType}: regime=${s.regime}, kernel=${s.kernelBadge}, locked=${s.settledLock}, nonBlack=${s.nonBlackPct}%, runtimeErrors=${s.runtimeErrors}`,
+        );
+        failed = true;
+      }
+    }
+  } else if (df64Smoke && !df64Smoke.passed) {
     console.error(
       `[perf-probe] FAIL production DF64 smoke: regime=${df64Smoke.regime}, kernel=${df64Smoke.kernelBadge}, locked=${df64Smoke.settledLock}, nonBlack=${df64Smoke.nonBlackPct}%, runtimeErrors=${df64Smoke.runtimeErrors}`,
     );
@@ -1687,6 +1748,7 @@ async function main(): Promise<void> {
     transitions,
     flyHolds,
     ...(df64Smoke ? { df64Smoke } : {}),
+    ...(df64SmokeAll ? { df64SmokeAll } : {}),
     ...(gpuPrecisionAudit ? { gpuPrecisionAudit } : {}),
     ...(dprSweetSpot ? { dprSweetSpot } : {}),
     ...(baselineComparison ? { baselineComparison } : {}),

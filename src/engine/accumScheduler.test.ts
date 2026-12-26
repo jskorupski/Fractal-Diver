@@ -6,27 +6,31 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 
-vi.mock('three/webgpu', () => ({
-  NodeUpdateType: { RENDER: 'render' },
-  RenderTarget: class MockRenderTarget {
-    width: number;
-    height: number;
-    texture: { isTexture: boolean; id: number };
-    scissor = { set: vi.fn() };
-    scissorTest = false;
-    setSize = vi.fn((w: number, h: number) => {
-      this.width = w;
-      this.height = h;
-    });
-    dispose = vi.fn();
-    constructor(w: number, h: number) {
-      this.width = w;
-      this.height = h;
-      this.texture = { isTexture: true, id: Math.random() };
-    }
-  },
-  NodeMaterial: class MockMaterial {},
-}));
+vi.mock('three/webgpu', async () => {
+  const actual = await vi.importActual<typeof import('three/webgpu')>('three/webgpu');
+  return {
+    ...actual,
+    NodeUpdateType: { RENDER: 'render' },
+    RenderTarget: class MockRenderTarget {
+      width: number;
+      height: number;
+      texture: { isTexture: boolean; id: number };
+      scissor = { set: vi.fn() };
+      scissorTest = false;
+      setSize = vi.fn((w: number, h: number) => {
+        this.width = w;
+        this.height = h;
+      });
+      dispose = vi.fn();
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+        this.texture = { isTexture: true, id: Math.random() };
+      }
+    },
+    NodeMaterial: class MockMaterial {},
+  };
+});
 
 import { AccumScheduler, type SettledSliceRenderContext } from './accumScheduler';
 import { createFractalUniforms, createPlaceholderTex } from '../utils/fractalPipeline';

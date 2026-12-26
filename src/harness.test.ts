@@ -6,9 +6,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   checkDistFreshness,
   expandSceneSpec,
+  isThirdPartyAnalyticsUrl,
   isWebGpuValidationWarning,
   parseViewportSpec,
 } from '../scripts/lib/scene-spec';
+import {
+  attachRuntimeErrorCollector,
+  drainRuntimeErrorCount,
+} from '../scripts/lib/agent-harness';
+import { parseArgs as parsePreviewCompressArgs } from '../scripts/optimize-preview-images';
 import {
   DEFAULT_REMOTE_PREVIEW_MAX_BYTES,
   REMOTE_PROXY_HARD_LIMIT_BYTES,
@@ -232,4 +238,69 @@ describe('Playwright Verification Harness Helpers', () => {
       expect(fs.existsSync(path.join(replaceDir, 'ok.png'))).toBe(true);
     }
   }, 15000);
+
+  it('classifies third-party analytics URLs, drains error counters, promotes WebGPU console warnings, and parses preview:compress CLI args', () => {
+    expect(isThirdPartyAnalyticsUrl('https://www.googletagmanager.com/gtag/js')).toBe(true);
+    expect(isThirdPartyAnalyticsUrl('https://static.cloudflareinsights.com/beacon.min.js')).toBe(true);
+    expect(isThirdPartyAnalyticsUrl('https://fractal.skorupski.org/assets/app.js')).toBe(false);
+
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const fakePage = {
+      on: (event: string, cb: (...args: unknown[]) => void) => {
+        listeners.set(event, cb);
+      },
+    } as any;
+    const collector = attachRuntimeErrorCollector(fakePage);
+    listeners.get('pageerror')?.(new Error('uncaught boom'));
+    listeners.get('console')?.({
+      type: () => 'warning',
+      text: () => 'GPUValidationError: invalid pipeline',
+      location: () => ({ url: 'https://fractal.skorupski.org/assets/app.js' }),
+    });
+    listeners.get('console')?.({
+      type: () => 'error',
+      text: () => 'GA blocked offline',
+      location: () => ({ url: 'https://www.google-analytics.com/g/collect' }),
+    });
+    listeners.get('requestfailed')?.({
+      method: () => 'GET',
+      url: () => 'https://www.googletagmanager.com/gtag/js',
+      failure: () => ({ errorText: 'ERR_FAILED' }),
+    });
+    listeners.get('requestfailed')?.({
+      method: () => 'GET',
+      url: () => 'https://fractal.skorupski.org/assets/missing.js',
+      failure: () => ({ errorText: 'ERR_ABORTED' }),
+    });
+
+    expect(collector.pageErrors).toEqual(['uncaught boom']);
+    expect(collector.consoleErrors).toEqual(['[webgpu-warn] GPUValidationError: invalid pipeline']);
+    expect(collector.failedRequests).toHaveLength(1);
+    expect(drainRuntimeErrorCount(collector)).toBe(3);
+    expect(drainRuntimeErrorCount(collector)).toBe(0);
+
+    expect(parsePreviewCompressArgs(['out.png', '--replace', '--no-recursive', '--json', '--strict', '--max-bytes', '900000'])).toEqual({
+      targets: ['out.png'],
+      maxBytes: 900000,
+      replace: true,
+      recursive: false,
+      json: true,
+      strict: true,
+    });
+    expect(() => parsePreviewCompressArgs([])).toThrow(/at least one image/i);
+    expect(() => parsePreviewCompressArgs(['out.png', '--max-bytes', '0'])).toThrow(/positive integer/i);
+    expect(() => parsePreviewCompressArgs(['out.png', '--bogus'])).toThrow(/Unknown CLI argument/i);
+
+    expect(parseViewportSpec('responsive').map((v) => v.name)).toEqual([
+      'mobile',
+      'mobile-landscape',
+      'desktop',
+    ]);
+    expect(expandSceneSpec('deep,view-peel,fly,share-restore')).toEqual([
+      'deep',
+      'view-peel',
+      'fly',
+      'share-restore',
+    ]);
+  });
 });
