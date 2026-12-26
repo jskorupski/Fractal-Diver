@@ -452,5 +452,158 @@ describe('gpuTier detection', () => {
         vi.useRealTimers();
       }
     });
+
+    it('benchmarks accurate FMA vs SPLIT in paired order, skips bench on double-rounding, handles sub-0.25ms timers, and cleans up on timeout/error', async () => {
+      const createTimedDevice = (
+        accuracy: 'fma' | 'double-round',
+        opts: {
+          durationsMs?: number[];
+          rejectWorkDone?: boolean;
+          benchValError?: boolean;
+          benchThrow?: boolean;
+          hangWorkDone?: boolean;
+        },
+      ) => {
+        const base = createMockComputeDevice(accuracy);
+        const origCreatePipe = base.device.createComputePipeline;
+        let pipeCalls = 0;
+        base.device.createComputePipeline = vi.fn(() => {
+          pipeCalls += 1;
+          if (pipeCalls > 1 && opts.benchThrow) {
+            throw new Error('bench compile failed');
+          }
+          return origCreatePipe();
+        });
+        let popCalls = 0;
+        base.device.popErrorScope = vi.fn(async () => {
+          popCalls += 1;
+          // 1..3 are accuracy check scopes; 4..6 are bench scopes
+          return opts.benchValError && popCalls === 6 ? { message: 'bench validation err' } : null;
+        });
+
+        let fakeClock = 0;
+        const durations = opts.durationsMs ?? [];
+        let workIdx = 0;
+        const origNow = performance.now.bind(performance);
+        const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeClock);
+        (base.device.queue as any).onSubmittedWorkDone = vi.fn(() => {
+          if (opts.hangWorkDone) return new Promise<void>(() => {});
+          if (opts.rejectWorkDone) return Promise.reject(new Error('queue lost'));
+          const dt = durations[workIdx] ?? 0;
+          workIdx += 1;
+          fakeClock += dt;
+          return Promise.resolve();
+        });
+        return {
+          ...base,
+          getPipeCalls: () => pipeCalls,
+          restore: () => {
+            nowSpy.mockRestore();
+            void origNow;
+          },
+        };
+      };
+
+      // 1. Double-rounding GPU skips bench completely -> 'split', only 1 pipeline created, 1 submit
+      const dr = createTimedDevice('double-round', { durationsMs: [0, 10, 1, 1, 10] });
+      try {
+        expect(await probeHardwareFmaKernel(dr.device)).toBe('split');
+        expect(dr.getPipeCalls()).toBe(1);
+        expect(dr.getSubmitCount()).toBe(1);
+        expect((dr.device.queue as any).onSubmittedWorkDone).not.toHaveBeenCalled();
+      } finally {
+        dr.restore();
+      }
+
+      // 2. Accurate FMA where SPLIT is >= 10% faster (Apple Metal pattern: [warmup, fma=4, split=2, split=2, fma=4]) -> 'split'
+      const metalLike = createTimedDevice('fma', { durationsMs: [0, 4, 2, 2, 4] });
+      try {
+        expect(await probeHardwareFmaKernel(metalLike.device)).toBe('split');
+        expect(metalLike.getPipeCalls()).toBe(3); // 1 accuracy + 2 bench
+        // 1 accuracy + 2 warmup + 4 timed = 7 submits
+        expect(metalLike.getSubmitCount()).toBe(7);
+        expect(metalLike.buffers.length).toBe(4); // 3 accuracy + 1 benchOutBuf
+        for (const b of metalLike.buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
+        expect(metalLike.device.popErrorScope).toHaveBeenCalledTimes(6);
+      } finally {
+        metalLike.restore();
+      }
+
+      // 3. Accurate FMA faster than SPLIT ([warmup, fma=2, split=4, split=4, fma=2]) -> 'fma'
+      const fmaFaster = createTimedDevice('fma', { durationsMs: [0, 2, 4, 4, 2] });
+      try {
+        expect(await probeHardwareFmaKernel(fmaFaster.device)).toBe('fma');
+        for (const b of fmaFaster.buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
+      } finally {
+        fmaFaster.restore();
+      }
+
+      // 4. Within 10% noise band (fma=10, split=9.2 -> 9.2 >= 9.0) -> keep 'fma'
+      const withinBand = createTimedDevice('fma', { durationsMs: [0, 5, 4.6, 4.6, 5] });
+      try {
+        expect(await probeHardwareFmaKernel(withinBand.device)).toBe('fma');
+      } finally {
+        withinBand.restore();
+      }
+
+      // 5. Sub-0.25ms timer resolution -> 'fma'
+      const subRes = createTimedDevice('fma', { durationsMs: [0, 0.05, 0.01, 0.01, 0.05] });
+      try {
+        expect(await probeHardwareFmaKernel(subRes.device)).toBe('fma');
+      } finally {
+        subRes.restore();
+      }
+
+      // 5b. Isolated first-call JIT/timer spike on FMA must not falsely select SPLIT
+      const spike = createTimedDevice('fma', { durationsMs: [0, 5, 0.1, 0.1, 0.1] });
+      try {
+        expect(await probeHardwareFmaKernel(spike.device)).toBe('fma');
+      } finally {
+        spike.restore();
+      }
+
+      // 6. Bench error / validation / queue rejection / timeout all fall back safely to verified 'fma' and destroy buffers
+      const valErr = createTimedDevice('fma', { benchValError: true });
+      try {
+        expect(await probeHardwareFmaKernel(valErr.device)).toBe('fma');
+        expect(valErr.buffers.length).toBe(4);
+        for (const b of valErr.buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
+        expect(valErr.device.popErrorScope).toHaveBeenCalledTimes(6);
+      } finally {
+        valErr.restore();
+      }
+
+      const thrown = createTimedDevice('fma', { benchThrow: true });
+      try {
+        expect(await probeHardwareFmaKernel(thrown.device)).toBe('fma');
+        expect(thrown.device.popErrorScope).toHaveBeenCalledTimes(6);
+        for (const b of thrown.buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
+      } finally {
+        thrown.restore();
+      }
+
+      const rejected = createTimedDevice('fma', { rejectWorkDone: true });
+      try {
+        expect(await probeHardwareFmaKernel(rejected.device)).toBe('fma');
+        for (const b of rejected.buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
+      } finally {
+        rejected.restore();
+      }
+
+      vi.useFakeTimers();
+      try {
+        const hung = createTimedDevice('fma', { hangWorkDone: true });
+        try {
+          const p = probeHardwareFmaKernel(hung.device);
+          await vi.advanceTimersByTimeAsync(2600);
+          expect(await p).toBe('fma');
+          for (const b of hung.buffers) expect(b.destroy).toHaveBeenCalledTimes(1);
+        } finally {
+          hung.restore();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

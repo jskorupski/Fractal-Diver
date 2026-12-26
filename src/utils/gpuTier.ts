@@ -228,7 +228,37 @@ const FMA_PROBE_IN = new Float32Array([
 ]);
 const FMA_PROBE_EXACT = [0, 1, 2, 3].map((i) => FMA_PROBE_IN[i] * FMA_PROBE_IN[4 + i]);
 const FMA_PROBE_TIMEOUT_MS = 2500;
+const FMA_BENCH_THREADS = 256;
+const FMA_BENCH_WORKGROUP_SIZE = 64;
+const FMA_BENCH_DISPATCH_WG = FMA_BENCH_THREADS / FMA_BENCH_WORKGROUP_SIZE;
+const FMA_BENCH_OUT_BYTES = FMA_BENCH_THREADS * 8;
+const FMA_BENCH_MIN_MS = 0.25;
+const FMA_BENCH_SPLIT_SPEEDUP_RATIO = 0.9;
 const fmaProbeCache = new WeakMap<object, Promise<Df64KernelMode>>();
+
+function buildFmaBenchWgsl(useFma: boolean): string {
+  const twoProd = useFma
+    ? `fn tp(a:f32,b:f32,g:u32)->vec2<f32>{let p=br(a*b,g);return vec2<f32>(p,br(fma(a,b,-p),g));}
+fn tq(a:f32,g:u32)->vec2<f32>{let p=br(a*a,g);return vec2<f32>(p,br(fma(a,a,-p),g));}`
+    : `fn tp(a:f32,b:f32,g:u32)->vec2<f32>{let p=br(a*b,g);let h=bitcast<f32>(bitcast<u32>(a)&0xfffff000u);let l=br(a-h,g);let j=bitcast<f32>(bitcast<u32>(b)&0xfffff000u);let k=br(b-j,g);return vec2<f32>(p,br(br(br(br(h*j-p,g)+h*k,g)+l*j,g)+l*k,g));}
+fn tq(a:f32,g:u32)->vec2<f32>{let p=br(a*a,g);let h=bitcast<f32>(bitcast<u32>(a)&0xfffff000u);let l=br(a-h,g);return vec2<f32>(p,br(br(br(h*h-p,g)+(2.0*h)*l,g)+l*l,g));}`;
+  return `struct I{a:vec4f,b:vec4f,g:vec4f}
+@group(0) @binding(0) var<uniform> u:I;
+@group(0) @binding(1) var<storage,read_write> o:array<vec2<f32>>;
+fn br(x:f32,g:u32)->f32{return bitcast<f32>(bitcast<u32>(x)^g);}
+fn ts(a:f32,b:f32,g:u32)->vec2<f32>{let s=a+b;return vec2<f32>(s,br(b-(s-a),g));}
+${twoProd}
+@compute @workgroup_size(${FMA_BENCH_WORKGROUP_SIZE}) fn main(@builtin(global_invocation_id) gid:vec3<u32>){let g=bitcast<u32>(abs(u.g.x));var x=u.a.x+f32(gid.x)*1e-4;let y=u.b.x+f32(gid.x)*5e-5;var r=0.0;for(var i:i32=0;i<512;i=i+1){let p=tp(x,y,g);let q=tq(x,g);let s=ts(p.x+q.x,p.y+q.y,g);x=select(s.x*0.5,1.0002441,abs(s.x)>4.0||abs(s.x)<0.25);r=r+s.y;}o[gid.x]=vec2<f32>(x,r);}`;
+}
+
+const FMA_BENCH_FMA_WGSL = buildFmaBenchWgsl(true);
+const FMA_BENCH_SPLIT_WGSL = buildFmaBenchWgsl(false);
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
 
 /**
  * Checks whether a WebGPU `GPUDevice` exposes the compute APIs needed to run
@@ -275,8 +305,11 @@ export function probeHardwareFmaKernel(device: unknown): Promise<Df64KernelMode>
     let inBuf: any = null;
     let outBuf: any = null;
     let readBuf: any = null;
+    let benchOutBuf: any = null;
     let mapped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let benchTimer: ReturnType<typeof setTimeout> | null = null;
+    const startedAt = nowMs();
     const hasErrorScope =
       typeof d.pushErrorScope === 'function' && typeof d.popErrorScope === 'function';
     let pushedScopes = 0;
@@ -367,8 +400,131 @@ export function probeHardwareFmaKernel(device: unknown): Promise<Df64KernelMode>
         }
         return true;
       };
-      if (checkLanes(4)) return 'fma';
-      return checkLanes(8) ? 'split' : 'split·chk';
+      if (!checkLanes(4)) {
+        return checkLanes(8) ? 'split' : 'split·chk';
+      }
+
+      // FMA passed accuracy; only benchmark FMA vs SPLIT when queue timing is available.
+      if (typeof d.queue?.onSubmittedWorkDone !== 'function') {
+        return 'fma';
+      }
+
+      const waitWorkDone = async (): Promise<'ok' | 'timeout' | 'err'> => {
+        const remainingMs = FMA_PROBE_TIMEOUT_MS - (nowMs() - startedAt);
+        if (remainingMs <= 1) return 'timeout';
+        if (benchTimer !== null) {
+          clearTimeout(benchTimer);
+          benchTimer = null;
+        }
+        try {
+          const status = await Promise.race<'ok' | 'timeout' | 'err'>([
+            Promise.resolve(d.queue.onSubmittedWorkDone()).then(
+              () => 'ok' as const,
+              () => 'err' as const,
+            ),
+            new Promise<'timeout'>((resolve) => {
+              benchTimer = setTimeout(() => resolve('timeout'), remainingMs);
+            }),
+          ]);
+          return status;
+        } finally {
+          if (benchTimer !== null) {
+            clearTimeout(benchTimer);
+            benchTimer = null;
+          }
+        }
+      };
+
+      try {
+        if (hasErrorScope) {
+          for (const filter of ['internal', 'out-of-memory', 'validation'] as const) {
+            d.pushErrorScope(filter);
+            pushedScopes += 1;
+          }
+        }
+
+        const fmaBenchPipe = d.createComputePipeline({
+          layout: 'auto',
+          compute: { module: d.createShaderModule({ code: FMA_BENCH_FMA_WGSL }), entryPoint: 'main' },
+        });
+        const splitBenchPipe = d.createComputePipeline({
+          layout: 'auto',
+          compute: { module: d.createShaderModule({ code: FMA_BENCH_SPLIT_WGSL }), entryPoint: 'main' },
+        });
+        benchOutBuf = d.createBuffer({ size: FMA_BENCH_OUT_BYTES, usage: U.STORAGE });
+        const fmaBenchBg = d.createBindGroup({
+          layout: fmaBenchPipe.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: inBuf } },
+            { binding: 1, resource: { buffer: benchOutBuf } },
+          ],
+        });
+        const splitBenchBg = d.createBindGroup({
+          layout: splitBenchPipe.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: inBuf } },
+            { binding: 1, resource: { buffer: benchOutBuf } },
+          ],
+        });
+
+        const dispatchBench = (pipe: any, bg: any) => {
+          const benchEnc = d.createCommandEncoder();
+          const benchPass = benchEnc.beginComputePass();
+          benchPass.setPipeline(pipe);
+          benchPass.setBindGroup(0, bg);
+          benchPass.dispatchWorkgroups(FMA_BENCH_DISPATCH_WG);
+          benchPass.end();
+          d.queue.submit([benchEnc.finish()]);
+        };
+
+        // Warm both pipelines once before popping error scopes and timing.
+        dispatchBench(fmaBenchPipe, fmaBenchBg);
+        dispatchBench(splitBenchPipe, splitBenchBg);
+
+        if (pushedScopes > 0) {
+          const benchScopeErr = await popAllErrorScopes();
+          if (benchScopeErr) return 'fma';
+        }
+
+        if ((await waitWorkDone()) !== 'ok') return 'fma';
+
+        // Order-balanced paired timing: [fma, split, split, fma].
+        const schedule: Array<['fma' | 'split', any, any]> = [
+          ['fma', fmaBenchPipe, fmaBenchBg],
+          ['split', splitBenchPipe, splitBenchBg],
+          ['split', splitBenchPipe, splitBenchBg],
+          ['fma', fmaBenchPipe, fmaBenchBg],
+        ];
+        const fmaSamples: number[] = [];
+        const splitSamples: number[] = [];
+        for (const [kind, pipe, bg] of schedule) {
+          const t0 = nowMs();
+          dispatchBench(pipe, bg);
+          if ((await waitWorkDone()) !== 'ok') return 'fma';
+          const dt = Math.max(0, nowMs() - t0);
+          if (kind === 'fma') fmaSamples.push(dt);
+          else splitSamples.push(dt);
+        }
+
+        const fmaMs = fmaSamples[0] + fmaSamples[1];
+        const splitMs = splitSamples[0] + splitSamples[1];
+        if (Math.max(fmaMs, splitMs) < FMA_BENCH_MIN_MS) return 'fma';
+        // Require SPLIT to beat FMA in both paired rounds (blocks single-call JIT/timer spikes).
+        const splitWonBothRounds =
+          splitSamples[0] < fmaSamples[0] && splitSamples[1] < fmaSamples[1];
+        return splitWonBothRounds && splitMs < fmaMs * FMA_BENCH_SPLIT_SPEEDUP_RATIO
+          ? 'split'
+          : 'fma';
+      } catch {
+        if (pushedScopes > 0) {
+          try {
+            await popAllErrorScopes();
+          } catch {
+            // Ignore error-scope cleanup failure on lost devices
+          }
+        }
+        return 'fma';
+      }
     } catch {
       if (pushedScopes > 0) {
         try {
@@ -380,6 +536,7 @@ export function probeHardwareFmaKernel(device: unknown): Promise<Df64KernelMode>
       return 'split·err';
     } finally {
       if (timer !== null) clearTimeout(timer);
+      if (benchTimer !== null) clearTimeout(benchTimer);
       if (mapped) {
         try {
           readBuf?.unmap?.();
@@ -390,6 +547,7 @@ export function probeHardwareFmaKernel(device: unknown): Promise<Df64KernelMode>
       inBuf?.destroy?.();
       outBuf?.destroy?.();
       readBuf?.destroy?.();
+      benchOutBuf?.destroy?.();
     }
   })();
 

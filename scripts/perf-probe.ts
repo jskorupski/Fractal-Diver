@@ -1057,9 +1057,98 @@ fn main() {
 
 async function runGpuPrecisionAudit(
   page: Page,
-  includeFma: boolean,
+  knownFmaAccurate: boolean,
 ): Promise<GpuPrecisionAuditResult> {
-  const kernels: Array<'split' | 'fma'> = includeFma ? ['split', 'fma'] : ['split'];
+  // Check hardware fma() accuracy directly rather than relying on the runtime badge,
+  // because verified GPUs (e.g. Apple Metal) may select faster SPLIT while still supporting accurate FMA.
+  const hasAccurateFma =
+    knownFmaAccurate ||
+    (await page.evaluate(async () => {
+      const adapter = await navigator.gpu?.requestAdapter();
+      if (!adapter) return false;
+      const device = await adapter.requestDevice();
+      let inBuf: GPUBuffer | null = null;
+      let outBuf: GPUBuffer | null = null;
+      let readBuf: GPUBuffer | null = null;
+      try {
+        const code = `struct I{a:vec4f,b:vec4f,g:vec4f}
+struct O{p:vec4f,r:vec4f}
+@group(0) @binding(0) var<uniform> u:I;
+@group(0) @binding(1) var<storage,read_write> o:O;
+fn br(x:f32,g:u32)->f32{return bitcast<f32>(bitcast<u32>(x)^g);}
+@compute @workgroup_size(1) fn main(){let g=bitcast<u32>(abs(u.g.x));let a=u.a;let b=u.b;let p=vec4f(br(a.x*b.x,g),br(a.y*b.y,g),br(a.z*b.z,g),br(a.w*b.w,g));o.p=p;o.r=vec4f(fma(a.x,b.x,-p.x),fma(a.y,b.y,-p.y),fma(a.z,b.z,-p.z),fma(a.w,b.w,-p.w));}`;
+        const mod = device.createShaderModule({ code });
+        const pipe = device.createComputePipeline({
+          layout: 'auto',
+          compute: { module: mod, entryPoint: 'main' },
+        });
+        const inp = new Float32Array([
+          1 + 2 ** -12,
+          1 + 2 ** -11 + 2 ** -13,
+          -(1 + 2 ** -12),
+          1.104089513673785,
+          1 + 2 ** -12,
+          1 + 2 ** -12 + 2 ** -14,
+          1 + 2 ** -12,
+          0.7071067811865476,
+          0,
+          0,
+          0,
+          0,
+        ]);
+        inBuf = device.createBuffer({
+          size: 48,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+        outBuf = device.createBuffer({
+          size: 32,
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+        });
+        readBuf = device.createBuffer({
+          size: 32,
+          usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+        device.queue.writeBuffer(inBuf, 0, inp);
+        const bg = device.createBindGroup({
+          layout: pipe.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: inBuf } },
+            { binding: 1, resource: { buffer: outBuf } },
+          ],
+        });
+        const enc = device.createCommandEncoder();
+        const pass = enc.beginComputePass();
+        pass.setPipeline(pipe);
+        pass.setBindGroup(0, bg);
+        pass.dispatchWorkgroups(1);
+        pass.end();
+        enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, 32);
+        device.queue.submit([enc.finish()]);
+        await readBuf.mapAsync(GPUMapMode.READ);
+        const out = new Float32Array(readBuf.getMappedRange().slice(0));
+        readBuf.unmap();
+        for (let i = 0; i < 4; i++) {
+          const exact = inp[i] * inp[4 + i];
+          if (
+            !Number.isFinite(out[i]) ||
+            !Number.isFinite(out[4 + i]) ||
+            Math.abs(out[4 + i]) <= 1e-12 ||
+            Math.abs(out[i] + out[4 + i] - exact) > 1e-12
+          ) {
+            return false;
+          }
+        }
+        return true;
+      } catch {
+        return false;
+      } finally {
+        inBuf?.destroy();
+        outBuf?.destroy();
+        readBuf?.destroy();
+        device.destroy();
+      }
+    }));
+  const kernels: Array<'split' | 'fma'> = hasAccurateFma ? ['split', 'fma'] : ['split'];
   const fractalResults: GpuPrecisionFractalResult[] = [];
   let transcendentalMaxRelErr = 0;
 
