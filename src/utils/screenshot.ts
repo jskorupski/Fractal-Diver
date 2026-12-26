@@ -38,6 +38,7 @@ import {
   splitVec3To3Limbs,
 } from './cpuFractalDE';
 import { canProbeHardwareFma, probeHardwareFma } from './gpuTier';
+import { getWallpaperDimensions } from './wallpaperDimensions';
 import type { RenderConfig } from '../renderConfig/types';
 import {
   getRendererDevice,
@@ -85,39 +86,7 @@ const WALLPAPER_SAMPLES = 4;
 const STRIP_SYNC_INTERVAL = 5;
 const DF64_STRIP_SYNC_INTERVAL = 3;
 
-function positiveFinite(val: unknown, fallback: number): number {
-  return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : fallback;
-}
-
-/**
- * Computes the offscreen render and output dimensions for a native-resolution wallpaper capture:
- * matches the display's physical screen pixels (`screen * devicePixelRatio`), supersamples `2×` on
- * `1×`-DPR screens, and caps the longest edge at `3840px`.
- */
-export function getWallpaperDimensions(): {
-  finalWidth: number;
-  finalHeight: number;
-  renderWidth: number;
-  renderHeight: number;
-} {
-  const safeDpr = positiveFinite(window.devicePixelRatio, 1);
-  const rawScreenW = positiveFinite(window.screen?.width, positiveFinite(window.innerWidth, 1920));
-  const rawScreenH = positiveFinite(window.screen?.height, positiveFinite(window.innerHeight, 1080));
-  const nativeWidth = rawScreenW * safeDpr;
-  const nativeHeight = rawScreenH * safeDpr;
-  const maxDimension = Math.max(nativeWidth, nativeHeight);
-
-  let scale = safeDpr >= 2 ? 1 : 2;
-  if (maxDimension * scale > 3840) {
-    scale = 3840 / maxDimension;
-  }
-
-  const finalWidth = Math.max(1, Math.round(Math.min(nativeWidth, nativeWidth * scale)));
-  const finalHeight = Math.max(1, Math.round(Math.min(nativeHeight, nativeHeight * scale)));
-  const renderWidth = Math.max(1, Math.round(nativeWidth * scale));
-  const renderHeight = Math.max(1, Math.round(nativeHeight * scale));
-  return { finalWidth, finalHeight, renderWidth, renderHeight };
-}
+export { getWallpaperDimensions };
 
 /**
  * Renders and downloads a native-resolution JPEG wallpaper of the current fractal view.
@@ -130,7 +99,11 @@ export function getWallpaperDimensions(): {
  * (capped at `3840px`), and disposes all offscreen resources cleanly.
  */
 export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) => {
-  const { finalWidth, finalHeight, renderWidth, renderHeight } = getWallpaperDimensions();
+  const baseDims = getWallpaperDimensions();
+  let finalWidth = baseDims.finalWidth;
+  let finalHeight = baseDims.finalHeight;
+  let renderWidth = baseDims.renderWidth;
+  let renderHeight = baseDims.renderHeight;
 
   const renderCanvas = document.createElement('canvas');
   renderCanvas.width = renderWidth;
@@ -181,12 +154,22 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     if (blitTexNode && placeholderTex) blitTexNode.value = placeholderTex;
     rts?.[0].dispose?.();
     rts?.[1].dispose?.();
+    const releaseCanvases = () => {
+      if (finalCanvas) {
+        finalCanvas.width = 0;
+        finalCanvas.height = 0;
+        finalCanvas = null;
+      }
+      renderCanvas.width = 0;
+      renderCanvas.height = 0;
+    };
     const finishTeardown = () => {
       accumMat?.dispose?.();
       blitMat?.dispose?.();
       placeholderTex?.dispose?.();
       geometry?.dispose?.();
       if (scene && mesh) scene.remove(mesh);
+      releaseCanvases();
     };
     const disposePromise = safeDisposeRenderer(renderer);
     if (disposePromise) {
@@ -218,6 +201,20 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
 
     let deviceLost = false;
     const device = getRendererDevice(renderer);
+    const maxTexDim = device?.limits?.maxTextureDimension2D;
+    if (typeof maxTexDim === 'number' && Number.isFinite(maxTexDim) && maxTexDim > 0) {
+      const maxEdge = Math.max(renderWidth, renderHeight);
+      if (maxEdge > maxTexDim) {
+        const texScale = maxTexDim / maxEdge;
+        renderWidth = Math.max(1, Math.floor(renderWidth * texScale));
+        renderHeight = Math.max(1, Math.floor(renderHeight * texScale));
+        finalWidth = Math.max(1, Math.min(finalWidth, renderWidth));
+        finalHeight = Math.max(1, Math.min(finalHeight, renderHeight));
+        renderCanvas.width = renderWidth;
+        renderCanvas.height = renderHeight;
+        renderer.setSize(renderWidth, renderHeight, false);
+      }
+    }
     if (device?.lost) {
       device.lost.then(() => {
         deviceLost = true;
@@ -404,15 +401,16 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     finalCanvas.width = finalWidth;
     finalCanvas.height = finalHeight;
     const ctx = finalCanvas.getContext('2d');
-
-    if (ctx) {
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(renderCanvas, 0, 0, finalWidth, finalHeight);
+    if (!ctx) {
+      throw new Error('Failed to acquire 2D canvas context for wallpaper export');
     }
 
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(renderCanvas, 0, 0, finalWidth, finalHeight);
+
     return await new Promise<void>((resolve, reject) => {
-      (ctx ? finalCanvas! : renderCanvas).toBlob(
+      finalCanvas!.toBlob(
         (blob) => {
           const pending = disposeResources();
 

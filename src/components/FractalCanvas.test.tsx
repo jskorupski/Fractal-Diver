@@ -3811,4 +3811,88 @@ describe('FractalCanvas Component', () => {
       }
     }
   });
+
+  it('caps repeated post-init device.lost retries with exponential backoff and disposes renderer immediately on init rejection', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { WebGPURenderer } = await import('three/webgpu');
+
+    let triggerLost: ((info: { reason: string; message: string }) => void) | null = null;
+    let initCount = 0;
+    const origImpl = (WebGPURenderer as any).getMockImplementation();
+
+    try {
+      (WebGPURenderer as any).mockImplementation(function () {
+        initCount += 1;
+        const lostPromise = new Promise<{ reason: string; message: string }>((resolve) => {
+          triggerLost = resolve;
+        });
+        return createMockRenderer({
+          backend: {
+            isWebGLBackend: false,
+            device: { lost: lostPromise },
+          },
+        });
+      });
+
+      const { unmount } = render(<FractalCanvas {...defaultProps} />);
+      for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
+      expect(initCount).toBe(1);
+
+      // 3 retries allowed with exponential backoff (1s, 2s, 4s)
+      for (const delayMs of [1000, 2000, 4000]) {
+        await act(async () => {
+          triggerLost?.({ reason: 'unknown', message: 'tdr' });
+          await Promise.resolve();
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(delayMs - 100);
+        });
+        expect(initCount).toBeLessThanOrEqual(4);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(150);
+          await Promise.resolve();
+        });
+      }
+      expect(initCount).toBe(4);
+
+      // 4th loss hits MAX_INIT_RETRIES = 3 cap -> shows permanent alert and never retries again
+      await act(async () => {
+        triggerLost?.({ reason: 'unknown', message: 'tdr' });
+        await Promise.resolve();
+      });
+      expect(screen.getByRole('alert').textContent).toContain('WEBGPU DEVICE LOST REPEATEDLY');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(initCount).toBe(4);
+      unmount();
+
+      // Immediate disposal when r.init() rejects while active === true
+      const backendDispose = vi.fn();
+      const animDispose = vi.fn();
+      (WebGPURenderer as any).mockImplementationOnce(function () {
+        return createMockRenderer({
+          _initialized: false,
+          _animation: { stop: vi.fn(), start: vi.fn(), dispose: animDispose },
+          backend: { isWebGLBackend: false, dispose: backendDispose },
+          init: () => Promise.reject(new Error('boom')),
+        });
+      });
+      const r2 = render(<FractalCanvas {...defaultProps} />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(animDispose).toHaveBeenCalledTimes(1);
+      expect(backendDispose).toHaveBeenCalledTimes(1);
+      r2.unmount();
+    } finally {
+      if (origImpl) (WebGPURenderer as any).mockImplementation(origImpl);
+      warnSpy.mockRestore();
+      errSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

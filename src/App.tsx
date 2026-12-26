@@ -51,7 +51,7 @@ export default function App() {
   const reticleRef = useRef<AnchorReticleHandle | null>(null);
   const [tierInfo, setTierInfo] = useState<GpuTierConfig | null>(null);
   const [activeDf64, setActiveDf64] = useState<boolean>(false);
-  const [df64Kernel, setDf64Kernel] = useState<Df64KernelMode>('split');
+  const [df64Kernel, setDf64Kernel] = useState<Df64KernelMode | null>(null);
 
   const onDragEndRef = useRef<(() => void) | null>(null);
   const { isDragging, setIsDragging, draggingParam, setDraggingParam } = useGlobalDragCleanup({
@@ -208,7 +208,8 @@ export default function App() {
     interactiveEpsilon: adaptation.interactiveEpsilon,
     settledEpsilon: adaptation.settledEpsilon,
     targetFocalLength,
-    useFma: df64Kernel === 'fma',
+    navMode: nav.navMode,
+    useFma: df64Kernel === null ? undefined : df64Kernel === 'fma',
   });
 
   useViewPersistence({
@@ -522,7 +523,7 @@ export default function App() {
             tileCountRef={timing.tileCountRef}
             gpuTierId={tierInfo?.id}
             activeDf64={activeDf64}
-            df64Kernel={df64Kernel}
+            df64Kernel={df64Kernel ?? undefined}
             viewportSize={viewport.viewportSize}
             isInteracting={overlays.debugExpanded && timing.activeInteracting}
             performanceKnobs={performanceKnobs}
@@ -559,6 +560,7 @@ export default function App() {
         onSettledRenderActiveChange={timing.handleSettledRenderActiveChange}
         onFrameTime={timing.handleFrameTime}
         settleTimeRef={timing.settleTimeRef}
+        devicePixelRatio={viewport.devicePixelRatio}
         isVisible={viewport.isVisible}
         slicerEnabled={slicer.enabled}
         slicerOffset={slicer.offset}

@@ -253,9 +253,12 @@ describe('takeWallpaperScreenshot', () => {
       settledEpsilon: 0.0001,
     });
 
-    // nativeWidth = 2560 * 2 = 5120 -> capped to 3840
-    expect(createdCanvases[0].width).toBe(3840);
-    expect(createdCanvases[0].height).toBe(2160);
+    // nativeWidth = 2560 * 2 = 5120 -> capped to 3840; canvas backing stores are zeroed on teardown
+    expect(mockState.rendererInstance.setSize).toHaveBeenCalledWith(3840, 2160, false);
+    expect(createdCanvases[0].width).toBe(0);
+    expect(createdCanvases[0].height).toBe(0);
+    expect(createdCanvases[1].width).toBe(0);
+    expect(createdCanvases[1].height).toBe(0);
 
     // 3840x2160 (~8.29M px) -> 21 horizontal strips * 4 samples + 1 blit = 85 render calls
     const offscreenDraws = mockState.rendererInstance.recordedTargetScissors.filter(
@@ -386,7 +389,11 @@ describe('takeWallpaperScreenshot', () => {
           width: 0,
           height: 0,
           toBlob: vi.fn((cb) => cb(null)),
-          getContext: vi.fn().mockReturnValue(null),
+          getContext: vi.fn().mockReturnValue({
+            imageSmoothingEnabled: false,
+            imageSmoothingQuality: 'low',
+            drawImage: vi.fn(),
+          }),
         } as any;
       }
       return document.createElement(tag);
@@ -409,6 +416,92 @@ describe('takeWallpaperScreenshot', () => {
         settledEpsilon: 0.0001,
       }),
     ).rejects.toThrow('Failed to create blob from HD canvas');
+  });
+
+  it('rejects cleanly when 2D canvas context is unavailable instead of calling toBlob on WebGPU canvas', async () => {
+    const webgpuToBlob = vi.fn();
+    let canvasCount = 0;
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') {
+        const isFirst = canvasCount++ === 0;
+        return {
+          width: 0,
+          height: 0,
+          toBlob: isFirst ? webgpuToBlob : vi.fn(),
+          getContext: vi.fn().mockReturnValue(null),
+        } as any;
+      }
+      return document.createElement(tag);
+    });
+
+    await expect(
+      takeWallpaperScreenshot({
+        fractalType: 0,
+        zoom: 1.2,
+        offset: new THREE.Vector3(),
+        rotation: new THREE.Quaternion(),
+        parameters: { qualityOffset: 0, param1: 8, param2: 0, param3: 0 },
+        slicerEnabled: false,
+        slicerOffset: 0,
+        slicerAxis: 2,
+        adaptiveSettledIterations: 10,
+        settledSteps: 800,
+        interactiveSteps: 120,
+        interactiveEpsilon: 0.0005,
+        settledEpsilon: 0.0001,
+      }),
+    ).rejects.toThrow('Failed to acquire 2D canvas context for wallpaper export');
+    expect(webgpuToBlob).not.toHaveBeenCalled();
+  });
+
+  it('clamps export dimensions to device.limits.maxTextureDimension2D preserving aspect ratio', async () => {
+    Object.defineProperty(window, 'screen', {
+      value: { width: 1920, height: 1080 },
+      configurable: true,
+    });
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      const renderObject = {
+        outputColorSpace: '',
+        toneMapping: 0,
+        autoClear: true,
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        setRenderTarget: vi.fn(),
+        initRenderTarget: vi.fn(),
+        render: vi.fn(),
+        dispose: vi.fn(() => mockState.callOrder.push('renderer.dispose')),
+        init: vi.fn().mockResolvedValue(undefined),
+        backend: {
+          device: {
+            limits: { maxTextureDimension2D: 2048 },
+            queue: { onSubmittedWorkDone: mockState.onSubmittedWorkDone },
+          },
+        },
+      };
+      mockState.rendererInstance = renderObject;
+      return renderObject;
+    });
+
+    await takeWallpaperScreenshot({
+      fractalType: 0,
+      zoom: 1.2,
+      offset: new THREE.Vector3(),
+      rotation: new THREE.Quaternion(),
+      parameters: { qualityOffset: 0, param1: 8, param2: 0, param3: 0 },
+      slicerEnabled: false,
+      slicerOffset: 0,
+      slicerAxis: 2,
+      adaptiveSettledIterations: 10,
+      settledSteps: 800,
+      interactiveSteps: 120,
+      interactiveEpsilon: 0.0005,
+      settledEpsilon: 0.0001,
+    });
+
+    expect(mockState.rendererInstance.setSize).toHaveBeenLastCalledWith(2048, 1152, false);
+    expect(mockState.createdRTs[0].width).toBe(2048);
+    expect(mockState.createdRTs[0].height).toBe(1152);
   });
 
   it('rejects WebGL fallback backends and skips renderer.dispose() when _initialized === false', async () => {

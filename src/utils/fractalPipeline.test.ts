@@ -160,6 +160,24 @@ describe('fractalPipeline', () => {
     const sFlag = buildAccumSignature(makeSigInput({ renderConfig: changedFlags }));
 
     expect(new Set([baseSig, sLight, sFog, sFlag]).size).toBe(4);
+
+    // Reserved/unwired material.paletteMode must NOT invalidate accumSig
+    const changedPaletteOnly: RenderConfig = {
+      ...DEFAULT_RENDER_CONFIG,
+      material: { ...DEFAULT_RENDER_CONFIG.material, paletteMode: 3 },
+    };
+    expect(buildAccumSignature(makeSigInput({ renderConfig: changedPaletteOnly }))).toBe(baseSig);
+    const changedPaletteAndExposure: RenderConfig = {
+      ...DEFAULT_RENDER_CONFIG,
+      material: { ...DEFAULT_RENDER_CONFIG.material, paletteMode: 2, exposure: 1.9 },
+    };
+    const changedExposureOnly: RenderConfig = {
+      ...DEFAULT_RENDER_CONFIG,
+      material: { ...DEFAULT_RENDER_CONFIG.material, exposure: 1.9 },
+    };
+    expect(buildAccumSignature(makeSigInput({ renderConfig: changedPaletteAndExposure }))).toBe(
+      buildAccumSignature(makeSigInput({ renderConfig: changedExposureOnly })),
+    );
   });
 
   it('computes deterministic Halton low-discrepancy terms inside [0, 1)', () => {

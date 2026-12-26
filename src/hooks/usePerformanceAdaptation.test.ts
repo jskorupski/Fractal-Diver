@@ -1452,4 +1452,46 @@ describe('usePerformanceAdaptation Hook', () => {
     rerender({ isInteracting: true, zoom: 3_500 });
     expect(result.current.forceInteractiveF32).toBe(false);
   });
+
+  it('clears DPR backoff on >=4x zoom-out within the same precision regime and stabilizes snapshot refs', () => {
+    let now = 20_000;
+    const { result, rerender } = renderHook(
+      ({ zoom }) =>
+        usePerformanceAdaptation(0, true, {
+          minInteractiveScale: 0.5,
+          minSettledScale: 0.5,
+          maxInteractiveDpr: 1.0,
+          tierId: 'desktop-high',
+          interactiveTargetMs: 1000 / 45,
+          sliceBudgetMs: 28,
+          maxTileCount: 8,
+          defaultSettledSamples: 16,
+          isDeepZoom: false,
+          zoom,
+          precisionDemand: zoom,
+        }),
+      { initialProps: { zoom: 400 } },
+    );
+
+    // Degrade to 0.5x floor -> arms 2s dprStepUpHoldUntil
+    for (let i = 0; i < 40 && result.current.interactiveResolutionScale > 0.5 + 1e-6; i++) {
+      now += 45;
+      act(() => {
+        result.current.onFrameTime(0.045, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.interactiveResolutionScale).toBeCloseTo(0.5, 6);
+
+    // Zoom out >= 4x within f32 (400 -> 50) without flipping isDeepZoom/isInteracting
+    rerender({ zoom: 50 });
+
+    // Backoff hold is cleared immediately, so fast frames recover above 0.5 well before 2s
+    for (let i = 0; i < 12; i++) {
+      now += 70;
+      act(() => {
+        result.current.onFrameTime(0.01, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.interactiveResolutionScale).toBeGreaterThan(0.5);
+  });
 });

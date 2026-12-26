@@ -1279,9 +1279,6 @@ export class PerformanceController {
             extra.dprStepUpHoldUntil = now + baseHoldMs * (1 << effectiveStreak);
             const reduction = prevEff > nextEff + 1e-6 ? (prevEff / nextEff) ** 2 : 1.5;
             this.smoothedDelta = Math.max(targetFrameTime * 0.95, this.smoothedDelta / reduction);
-            if (this.smoothedGpuDelta > 0) {
-              this.smoothedGpuDelta = Math.max(0.001, this.smoothedGpuDelta / reduction);
-            }
             this.gpuSampleCount = 0;
             this.sampleCount = 0;
             this.consecutiveSlowCount = 0;
@@ -1335,12 +1332,6 @@ export class PerformanceController {
           const expansion =
             prevEff > 1e-6 && nextEff > prevEff + 1e-6 ? (nextEff / prevEff) ** 2 : 1.5;
           this.smoothedDelta = Math.min(targetFrameTime * 0.95, this.smoothedDelta * expansion);
-          if (this.smoothedGpuDelta > 0) {
-            this.smoothedGpuDelta = Math.min(
-              targetFrameTime * 0.95,
-              this.smoothedGpuDelta * expansion,
-            );
-          }
           this.gpuSampleCount = 0;
           this.sampleCount = 0;
           this.consecutiveSlowCount = 0;

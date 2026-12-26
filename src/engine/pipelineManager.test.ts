@@ -292,4 +292,61 @@ describe('PipelineManager', () => {
     pm.dispose();
     geometry.dispose();
   });
+
+  it('resets df64 readiness when activateKernelMode switches between split and fma and skips onFinishReady if inactive', async () => {
+    const pm = new PipelineManager(makeUniformInit(0));
+    const renderer = makeMockRenderer();
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -5, 5);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setDrawRange(0, 3);
+
+    // Warm fractal 0 df64 in split mode
+    pm.warmFractalMode({
+      fractalType: 0,
+      mode: 1,
+      renderer,
+      camera,
+      geometry,
+      rtOptions: {} as any,
+      sessionActive: () => true,
+      isReady: () => true,
+      getCurrentFractalType: () => 0,
+      getCurrentPrecisionMode: () => 1,
+      getForceInteractiveF32: () => false,
+      isVisible: () => true,
+      onAltAccumInvalidated: vi.fn(),
+      onScheduleFrame: vi.fn(),
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(pm.hasWarmedAltFor(0, 0)).toBe(true);
+
+    // Flipping kernel to fma must clear df64 readiness so fmaDf64 warms via compileAsync
+    pm.activateKernelMode('fma');
+    expect(pm.hasWarmedAltFor(0, 0)).toBe(false);
+
+    // Inactive catch path in compileInitialPipelines must NOT invoke onFinishReady
+    const onFinishReady = vi.fn();
+    const failingRenderer = makeMockRenderer(async () => {
+      throw new Error('compile failed');
+    });
+    pm.compileInitialPipelines({
+      fractalType: 0,
+      initPrecision: 0,
+      renderer: failingRenderer,
+      scene: new THREE.Scene(),
+      camera,
+      mesh: new THREE.Mesh(geometry, pm.getActiveMaterials(0, 0).interactiveMat),
+      initInteractiveMat: pm.getActiveMaterials(0, 0).interactiveMat,
+      initAccumMat: pm.getActiveMaterials(0, 0).accumMat,
+      rt0: { width: 64, height: 64 } as any,
+      sessionActive: () => false,
+      onFinishReady,
+    });
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(onFinishReady).not.toHaveBeenCalled();
+
+    pm.dispose();
+    expect(pm.isDisposed).toBe(true);
+    geometry.dispose();
+  });
 });

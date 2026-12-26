@@ -28,7 +28,7 @@ import {
 import { CameraSmoother, resolveTargetCamera } from './cameraSmoother';
 import { ViewportSizer } from './viewportSizer';
 import { PipelineManager } from './pipelineManager';
-import { AccumScheduler } from './accumScheduler';
+import { AccumScheduler, type SettledSliceRenderContext } from './accumScheduler';
 import {
   getRendererDevice,
   getRendererQueue,
@@ -108,7 +108,7 @@ export class FractalRenderSession {
 
   private readonly cameraSmoother: CameraSmoother;
   private readonly viewportSizer: ViewportSizer;
-  private readonly pipelineManager: PipelineManager;
+  private pipelineManager: PipelineManager;
   private readonly accumScheduler = new AccumScheduler();
 
   private tier: GpuTierConfig = getGpuTierConfig('mobile-high');
@@ -127,6 +127,8 @@ export class FractalRenderSession {
   private rafId: number | null = null;
   private lastFrameTime: number | null = null;
   private initFailureCount = 0;
+  private deviceLostCount = 0;
+  private healthyFramesSinceInit = 0;
   private rendererSession = 0;
   private initChain: Promise<void> | null = null;
   private pendingDisposePromise: Promise<void> | null = null;
@@ -256,6 +258,47 @@ export class FractalRenderSession {
   private directPhysW = -1;
   private directPhysH = -1;
 
+  // Cached last locked blit inputs to skip redundant repaints on unrelated prop churn
+  private hasLastLockedRender = false;
+  private lockedFractalType = -1;
+  private lockedPosX = Number.NaN;
+  private lockedPosY = Number.NaN;
+  private lockedPosZ = Number.NaN;
+  private lockedFocusDist = Number.NaN;
+  private lockedRotX = Number.NaN;
+  private lockedRotY = Number.NaN;
+  private lockedRotZ = Number.NaN;
+  private lockedRotW = Number.NaN;
+  private lockedPrecisionMode = -1;
+  private lockedSettledIters = -1;
+  private lockedSettledSteps = -1;
+  private lockedSettledEps = Number.NaN;
+  private lockedSlicerEnabled = false;
+  private lockedSlicerOffset = Number.NaN;
+  private lockedSlicerAxis = -1;
+  private lockedFocalLength = Number.NaN;
+  private lockedParam1 = Number.NaN;
+  private lockedParam2 = Number.NaN;
+  private lockedParam3 = Number.NaN;
+  private lockedBaseColor: string | undefined = undefined;
+  private lockedAccentColor: string | undefined = undefined;
+  private lockedRenderConfig: RenderConfig | undefined = undefined;
+  private lockedPhysW = -1;
+  private lockedPhysH = -1;
+  private lockedAccumValid = false;
+  private lockedLastTarget = -1;
+
+  private readonly interactiveMetaScratch: FrameTimeSliceMeta = {
+    mode: 'interactive',
+    completedAccumulation: false,
+    tileIndex: 0,
+    tileCount: 1,
+    sampleIndex: 0,
+    targetSamples: 1,
+    isMoving: false,
+  };
+  private settledSliceCtxScratch: SettledSliceRenderContext | null = null;
+
   // Pre-bound callbacks for AccumScheduler
   private readonly getCurrentSessionTokenBound = () => this.rendererSession;
   private readonly isReadyBound = () => this.isReady;
@@ -264,8 +307,58 @@ export class FractalRenderSession {
   private readonly isInteractingBound = () => this.props.isInteracting;
   private readonly isDprSettledBound = () => this.viewportSizer.isDprSettled;
   private readonly isSettledQualityLockedBound = () => Boolean(this.props.isSettledQualityLocked);
+  private buildUniformInit(p: FractalRenderSessionProps) {
+    const initCam = resolveTargetCamera(p);
+    const initLimbs = splitVec3To3Limbs(initCam.position);
+    const initZoom = 5.0 / initCam.focusDist;
+    const initW = (typeof window !== 'undefined' ? window.innerWidth : 1) || 1;
+    const initH = (typeof window !== 'undefined' ? window.innerHeight : 1) || 1;
+    return {
+      width: initW,
+      height: initH,
+      fractalType: p.fractalType,
+      hi: initLimbs.hi,
+      lo: initLimbs.lo,
+      sub: initLimbs.sub,
+      worldScale: initCam.focusDist / 5.0,
+      log2Zoom: Math.log2(initZoom),
+      rotation: this.cameraSmoother.smoothedRotation,
+      precisionMode: this.cameraSmoother.precisionMode,
+      interacting: p.isInteracting ? 1.0 : 0.0,
+      interactionType: p.interactionType,
+      adaptiveIterations: p.adaptiveIterations,
+      adaptiveSettledIterations: p.adaptiveSettledIterations,
+      settleTime: p.settleTimeRef.current,
+      interactiveSteps: p.interactiveSteps,
+      settledSteps: p.settledSteps,
+      interactiveEpsilon: p.interactiveEpsilon,
+      settledEpsilon: p.settledEpsilon,
+      slicerEnabled: p.slicerEnabled,
+      slicerOffset: p.slicerOffset,
+      slicerAxis: p.slicerAxis,
+      param0: this.cameraSmoother.smoothedFocalLength,
+      param1: p.parameters.param1,
+      param2: p.parameters.param2,
+      param3: p.parameters.param3,
+      baseColor: p.parameters.baseColor,
+      accentColor: p.parameters.accentColor,
+      renderConfig: p.renderConfig,
+    };
+  }
+
+  private recordHealthyFrame(): void {
+    if (this.deviceLostCount > 0) {
+      this.healthyFramesSinceInit += 1;
+      if (this.healthyFramesSinceInit >= 10) {
+        this.deviceLostCount = 0;
+        this.healthyFramesSinceInit = 0;
+      }
+    }
+  }
+
   private readonly onPresentedFrameBound = () => {
     this.viewportSizer.hasPresentedFrame = true;
+    this.recordHealthyFrame();
   };
   private readonly setSettleTimeBound = (progress: number) => {
     this.props.settleTimeRef.current = progress;
@@ -311,40 +404,8 @@ export class FractalRenderSession {
     const initCam = resolveTargetCamera(initialProps);
     const initLimbs = splitVec3To3Limbs(initCam.position);
     const initZoom = 5.0 / initCam.focusDist;
-    const initW = (typeof window !== 'undefined' ? window.innerWidth : 1) || 1;
-    const initH = (typeof window !== 'undefined' ? window.innerHeight : 1) || 1;
 
-    this.pipelineManager = new PipelineManager({
-      width: initW,
-      height: initH,
-      fractalType: initialProps.fractalType,
-      hi: initLimbs.hi,
-      lo: initLimbs.lo,
-      sub: initLimbs.sub,
-      worldScale: initCam.focusDist / 5.0,
-      log2Zoom: Math.log2(initZoom),
-      rotation: this.cameraSmoother.smoothedRotation,
-      precisionMode: this.cameraSmoother.precisionMode,
-      interacting: initialProps.isInteracting ? 1.0 : 0.0,
-      interactionType: initialProps.interactionType,
-      adaptiveIterations: initialProps.adaptiveIterations,
-      adaptiveSettledIterations: initialProps.adaptiveSettledIterations,
-      settleTime: initialProps.settleTimeRef.current,
-      interactiveSteps: initialProps.interactiveSteps,
-      settledSteps: initialProps.settledSteps,
-      interactiveEpsilon: initialProps.interactiveEpsilon,
-      settledEpsilon: initialProps.settledEpsilon,
-      slicerEnabled: initialProps.slicerEnabled,
-      slicerOffset: initialProps.slicerOffset,
-      slicerAxis: initialProps.slicerAxis,
-      param0: this.cameraSmoother.smoothedFocalLength,
-      param1: initialProps.parameters.param1,
-      param2: initialProps.parameters.param2,
-      param3: initialProps.parameters.param3,
-      baseColor: initialProps.parameters.baseColor,
-      accentColor: initialProps.parameters.accentColor,
-      renderConfig: initialProps.renderConfig,
-    });
+    this.pipelineManager = new PipelineManager(this.buildUniformInit(initialProps));
 
     this.prepareInputScratch = {
       cameraPosition: initialProps.cameraPosition,
@@ -435,6 +496,7 @@ export class FractalRenderSession {
   onFractalTypeChanged(): void {
     this.accumScheduler.invalidate();
     this.hasLastDirectRender = false;
+    this.hasLastLockedRender = false;
     this.interactiveGpuProbeGen += 1;
     this.interactiveGpuProbeInFlight = false;
     this.lastInteractiveGpuDeltaSec = 0;
@@ -456,6 +518,7 @@ export class FractalRenderSession {
       this.lastFrameTime = null;
       this.lastRafYieldMs = -1;
       this.hasLastDirectRender = false;
+      this.hasLastLockedRender = false;
       this.interactiveGpuProbeGen += 1;
       this.interactiveGpuProbeInFlight = false;
       this.lastInteractiveGpuDeltaSec = 0;
@@ -676,6 +739,7 @@ export class FractalRenderSession {
     if (res.markScreenDirty) {
       this.screenDirty = true;
       this.hasLastDirectRender = false;
+      this.hasLastLockedRender = false;
     }
 
     this.callbacks.onDprChange?.(res.dpr);
@@ -1027,9 +1091,50 @@ export class FractalRenderSession {
         !mustWaitForPrecision
       ) {
         this.hasLastDirectRender = false;
-        if (this.accumScheduler.accumValid && this.accumScheduler.accumRT) {
+        const fType = Math.floor(p.fractalType);
+        const sAxis = Math.floor(p.slicerAxis);
+        const baseHex = p.parameters.baseColor || '#ffffff';
+        const accentHex = p.parameters.accentColor || '#ffffff';
+        const accumValidNow = Boolean(this.accumScheduler.accumValid && this.accumScheduler.accumRT);
+        const lastTargetNow = this.accumScheduler.lastCompletedTarget;
+        if (
+          !this.screenDirty &&
+          this.viewportSizer.hasPresentedFrame &&
+          this.hasLastLockedRender &&
+          this.lockedFractalType === fType &&
+          this.lockedPosX === camFrame.position[0] &&
+          this.lockedPosY === camFrame.position[1] &&
+          this.lockedPosZ === camFrame.position[2] &&
+          this.lockedFocusDist === camFrame.focusDist &&
+          this.lockedRotX === camFrame.rotation.x &&
+          this.lockedRotY === camFrame.rotation.y &&
+          this.lockedRotZ === camFrame.rotation.z &&
+          this.lockedRotW === camFrame.rotation.w &&
+          this.lockedPrecisionMode === effectivePrecisionMode &&
+          this.lockedSettledIters === p.adaptiveSettledIterations &&
+          this.lockedSettledSteps === p.settledSteps &&
+          this.lockedSettledEps === p.settledEpsilon &&
+          this.lockedSlicerEnabled === p.slicerEnabled &&
+          this.lockedSlicerOffset === p.slicerOffset &&
+          this.lockedSlicerAxis === sAxis &&
+          this.lockedFocalLength === camFrame.focalLength &&
+          this.lockedParam1 === p.parameters.param1 &&
+          this.lockedParam2 === p.parameters.param2 &&
+          this.lockedParam3 === p.parameters.param3 &&
+          this.lockedBaseColor === baseHex &&
+          this.lockedAccentColor === accentHex &&
+          this.lockedRenderConfig === p.renderConfig &&
+          this.lockedPhysW === physW &&
+          this.lockedPhysH === physH &&
+          this.lockedAccumValid === accumValidNow &&
+          this.lockedLastTarget === lastTargetNow
+        ) {
+          this.lastFrameTime = null;
+          return;
+        }
+        if (accumValidNow && this.accumScheduler.accumRT) {
           this.pipelineManager.blitTexNode.value =
-            this.accumScheduler.accumRT[this.accumScheduler.lastCompletedTarget].texture;
+            this.accumScheduler.accumRT[lastTargetNow].texture;
           mesh.material = this.pipelineManager.blitMat;
         } else {
           uniforms.uniformInteracting.value = 0.0;
@@ -1045,15 +1150,40 @@ export class FractalRenderSession {
           updateRendererNodeFrame(renderer);
           renderer.render(scene, camera);
           this.viewportSizer.hasPresentedFrame = true;
+          this.recordHealthyFrame();
         } finally {
           mesh.material = activeInteractiveMat;
         }
+        this.hasLastLockedRender = true;
+        this.lockedFractalType = fType;
+        this.lockedPosX = camFrame.position[0];
+        this.lockedPosY = camFrame.position[1];
+        this.lockedPosZ = camFrame.position[2];
+        this.lockedFocusDist = camFrame.focusDist;
+        this.lockedRotX = camFrame.rotation.x;
+        this.lockedRotY = camFrame.rotation.y;
+        this.lockedRotZ = camFrame.rotation.z;
+        this.lockedRotW = camFrame.rotation.w;
+        this.lockedPrecisionMode = effectivePrecisionMode;
+        this.lockedSettledIters = p.adaptiveSettledIterations;
+        this.lockedSettledSteps = p.settledSteps;
+        this.lockedSettledEps = p.settledEpsilon;
+        this.lockedSlicerEnabled = p.slicerEnabled;
+        this.lockedSlicerOffset = p.slicerOffset;
+        this.lockedSlicerAxis = sAxis;
+        this.lockedFocalLength = camFrame.focalLength;
+        this.lockedParam1 = p.parameters.param1;
+        this.lockedParam2 = p.parameters.param2;
+        this.lockedParam3 = p.parameters.param3;
+        this.lockedBaseColor = baseHex;
+        this.lockedAccentColor = accentHex;
+        this.lockedRenderConfig = p.renderConfig;
+        this.lockedPhysW = physW;
+        this.lockedPhysH = physH;
+        this.lockedAccumValid = accumValidNow;
+        this.lockedLastTarget = lastTargetNow;
         this.screenDirty = false;
-        if (isStillSmoothing) {
-          this.scheduleFrame();
-        } else {
-          this.lastFrameTime = null;
-        }
+        this.lastFrameTime = null;
         return;
       }
 
@@ -1113,9 +1243,11 @@ export class FractalRenderSession {
         updateRendererNodeFrame(renderer);
         renderer.render(scene, camera);
         this.viewportSizer.hasPresentedFrame = true;
+        this.recordHealthyFrame();
       } finally {
         mesh.material = activeInteractiveMat;
       }
+      this.hasLastLockedRender = false;
       this.screenDirty = false;
       if (!mustWaitForPrecision && !useScreenDirtyF32Preview) {
         this.recordLastDirectRender(p, camFrame, effectivePrecisionMode, physW, physH);
@@ -1157,18 +1289,21 @@ export class FractalRenderSession {
       const reportedDelta = Math.min(1.0, Math.max(rawDelta, measuredGpuDelta));
       const isSyntheticFirstFrame = !hadPrevFrameClock && measuredGpuDelta <= 0;
       const gpuProbePending = this.interactiveGpuProbeInFlight && measuredGpuDelta <= 0;
-      this.callbacks.onFrameTime?.(reportedDelta, isStillSmoothing, {
-        mode: 'interactive',
-        completedAccumulation: false,
-        tileIndex: 0,
-        tileCount: 1,
-        sampleIndex: 0,
-        targetSamples: 1,
-        isMoving: isStillSmoothing,
-        ...(isSyntheticFirstFrame ? { isSyntheticFirstFrame: true } : {}),
-        ...(gpuProbePending ? { gpuProbePending: true } : {}),
-        ...(measuredGpuDelta > 0 ? { gpuDeltaSec: measuredGpuDelta } : {}),
-      });
+      const meta = this.interactiveMetaScratch;
+      meta.mode = 'interactive';
+      meta.completedAccumulation = false;
+      meta.tileIndex = 0;
+      meta.tileCount = 1;
+      meta.sampleIndex = 0;
+      meta.targetSamples = 1;
+      meta.isMoving = isStillSmoothing;
+      if (isSyntheticFirstFrame) meta.isSyntheticFirstFrame = true;
+      else delete meta.isSyntheticFirstFrame;
+      if (gpuProbePending) meta.gpuProbePending = true;
+      else delete meta.gpuProbePending;
+      if (measuredGpuDelta > 0) meta.gpuDeltaSec = measuredGpuDelta;
+      else delete meta.gpuDeltaSec;
+      this.callbacks.onFrameTime?.(reportedDelta, isStillSmoothing, meta);
 
       const latest = this.props;
       const shouldPauseWaitingForPipeline =
@@ -1192,48 +1327,76 @@ export class FractalRenderSession {
 
     // 2. Settled progressive multi-pass ping-pong accumulation + scissor tiling
     this.hasLastDirectRender = false;
+    this.hasLastLockedRender = false;
     this.lastInteractiveGpuDeltaSec = 0;
     const accumSig = this.getOrBuildAccumSig(p, camFrame, effectivePrecisionMode, physW, physH);
 
     this.setSettledRenderActive(true);
-    this.accumScheduler.renderSettledSlice({
-      renderer,
-      scene,
-      camera,
-      mesh,
-      activeInteractiveMat,
-      activeAccumMat,
-      blitMat: this.pipelineManager.blitMat,
-      uniforms: this.pipelineManager.uniforms,
-      historyTexNode: this.pipelineManager.historyTexNode,
-      blitTexNode: this.pipelineManager.blitTexNode,
-      accumSig,
-      fractalType: p.fractalType,
-      effectivePrecisionMode,
-      zoomVal: camFrame.zoomVal,
-      physW,
-      physH,
-      settledTileCountProp: p.settledTileCount,
-      targetSettledSamplesProp: p.targetSettledSamples,
-      tier: this.tier,
-      rawDelta,
-      sessionToken: this.rendererSession,
-      getCurrentSessionToken: this.getCurrentSessionTokenBound,
-      isReady: this.isReadyBound,
-      isScreenDirty: this.isScreenDirtyBound,
-      isVisible: this.isVisibleBound,
-      isInteracting: this.isInteractingBound,
-      isDprSettled: this.isDprSettledBound,
-      isSettledQualityLocked: this.isSettledQualityLockedBound,
-      flushPendingCanvasResize: this.flushPendingCanvasResize,
-      onPresentedFrame: this.onPresentedFrameBound,
-      setSettleTime: this.setSettleTimeBound,
-      onFrameTime: this.onFrameTimeBound,
-      onScheduleFrame: this.scheduleFrame,
-      onScheduleNextTile: this.scheduleNextTile,
-      onResetFrameClock: this.onResetFrameClockBound,
-      onSettledIdle: this.onSettledIdleBound,
-    });
+    let sliceCtx = this.settledSliceCtxScratch;
+    if (!sliceCtx) {
+      sliceCtx = {
+        renderer,
+        scene,
+        camera,
+        mesh,
+        activeInteractiveMat,
+        activeAccumMat,
+        blitMat: this.pipelineManager.blitMat,
+        uniforms: this.pipelineManager.uniforms,
+        historyTexNode: this.pipelineManager.historyTexNode,
+        blitTexNode: this.pipelineManager.blitTexNode,
+        accumSig,
+        fractalType: p.fractalType,
+        effectivePrecisionMode,
+        zoomVal: camFrame.zoomVal,
+        physW,
+        physH,
+        settledTileCountProp: p.settledTileCount,
+        targetSettledSamplesProp: p.targetSettledSamples,
+        tier: this.tier,
+        rawDelta,
+        sessionToken: this.rendererSession,
+        getCurrentSessionToken: this.getCurrentSessionTokenBound,
+        isReady: this.isReadyBound,
+        isScreenDirty: this.isScreenDirtyBound,
+        isVisible: this.isVisibleBound,
+        isInteracting: this.isInteractingBound,
+        isDprSettled: this.isDprSettledBound,
+        isSettledQualityLocked: this.isSettledQualityLockedBound,
+        flushPendingCanvasResize: this.flushPendingCanvasResize,
+        onPresentedFrame: this.onPresentedFrameBound,
+        setSettleTime: this.setSettleTimeBound,
+        onFrameTime: this.onFrameTimeBound,
+        onScheduleFrame: this.scheduleFrame,
+        onScheduleNextTile: this.scheduleNextTile,
+        onResetFrameClock: this.onResetFrameClockBound,
+        onSettledIdle: this.onSettledIdleBound,
+      };
+      this.settledSliceCtxScratch = sliceCtx;
+    } else {
+      sliceCtx.renderer = renderer;
+      sliceCtx.scene = scene;
+      sliceCtx.camera = camera;
+      sliceCtx.mesh = mesh;
+      sliceCtx.activeInteractiveMat = activeInteractiveMat;
+      sliceCtx.activeAccumMat = activeAccumMat;
+      sliceCtx.blitMat = this.pipelineManager.blitMat;
+      sliceCtx.uniforms = this.pipelineManager.uniforms;
+      sliceCtx.historyTexNode = this.pipelineManager.historyTexNode;
+      sliceCtx.blitTexNode = this.pipelineManager.blitTexNode;
+      sliceCtx.accumSig = accumSig;
+      sliceCtx.fractalType = p.fractalType;
+      sliceCtx.effectivePrecisionMode = effectivePrecisionMode;
+      sliceCtx.zoomVal = camFrame.zoomVal;
+      sliceCtx.physW = physW;
+      sliceCtx.physH = physH;
+      sliceCtx.settledTileCountProp = p.settledTileCount;
+      sliceCtx.targetSettledSamplesProp = p.targetSettledSamples;
+      sliceCtx.tier = this.tier;
+      sliceCtx.rawDelta = rawDelta;
+      sliceCtx.sessionToken = this.rendererSession;
+    }
+    this.accumScheduler.renderSettledSlice(sliceCtx);
   }
 
   /**
@@ -1248,9 +1411,15 @@ export class FractalRenderSession {
     this.containerEl = container;
     this.viewportSizer.resetForNewSession();
     this.accumScheduler.resetForNewSession();
-    this.pipelineManager.disposeWarmResources();
-    this.pipelineManager.resetSessionReadiness();
+    if (this.pipelineManager.isDisposed) {
+      this.pipelineManager = new PipelineManager(this.buildUniformInit(this.props));
+    } else {
+      this.pipelineManager.disposeWarmResources();
+      this.pipelineManager.resetSessionReadiness();
+    }
     this.hasLastDirectRender = false;
+    this.hasLastLockedRender = false;
+    this.healthyFramesSinceInit = 0;
     this.warmModeFn = null;
 
     const sessionToken = ++this.rendererSession;
@@ -1360,10 +1529,19 @@ export class FractalRenderSession {
               this.cancelScheduledFrame();
               this.callbacks.onReadyChange(false);
               this.callbacks.onAccumulationInvalidated?.();
+              this.deviceLostCount += 1;
+              if (this.deviceLostCount > MAX_INIT_RETRIES) {
+                this.callbacks.onStatusChange(
+                  'WEBGPU DEVICE LOST REPEATEDLY. PLEASE RELOAD OR CHECK BROWSER SETTINGS.',
+                  true,
+                );
+                return;
+              }
+              const retryDelayMs = 1000 * (1 << (this.deviceLostCount - 1));
               this.callbacks.onStatusChange('WEBGPU DEVICE LOST. RESTARTING...', true);
               retryTimer = setTimeout(() => {
                 if (active) this.callbacks.onRetry();
-              }, 1000);
+              }, retryDelayMs);
             });
           }
 
@@ -1526,7 +1704,9 @@ export class FractalRenderSession {
             finishChain(safeDisposeRenderer(r));
             return;
           }
-          finishChain();
+          if (localRenderer === r) localRenderer = null;
+          if (this.renderer === r) this.renderer = null;
+          finishChain(safeDisposeRenderer(r));
           console.error('WebGPU Initialization Failed:', err);
           const hasWebGpuApi =
             typeof navigator !== 'undefined' && Boolean((navigator as { gpu?: unknown }).gpu);
@@ -1570,6 +1750,7 @@ export class FractalRenderSession {
       this.lastFrameTime = null;
       this.lastRafYieldMs = -1;
       this.hasLastDirectRender = false;
+      this.hasLastLockedRender = false;
       this.interactiveGpuProbeInFlight = false;
       this.lastInteractiveGpuDeltaSec = 0;
       this.warmModeFn = null;

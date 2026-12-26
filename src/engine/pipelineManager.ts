@@ -74,8 +74,13 @@ export class PipelineManager {
   private warmRT: RenderTarget | null = null;
   private warmScene: THREE.Scene | null = null;
   private warmMesh: THREE.Mesh | null = null;
+  private _disposed = false;
 
   hasFma = false;
+
+  get isDisposed(): boolean {
+    return this._disposed;
+  }
 
   constructor(uniformInit: FractalUniformInit) {
     this.placeholderTex = createPlaceholderTex();
@@ -155,7 +160,16 @@ export class PipelineManager {
   }
 
   activateKernelMode(kernelMode: Df64KernelMode): void {
-    this.hasFma = kernelMode === 'fma';
+    const nextHasFma = kernelMode === 'fma';
+    if (nextHasFma !== this.hasFma) {
+      this.hasFma = nextHasFma;
+      const readyDefault = this.supportsCompileAsync === false;
+      for (const entry of this.entries.values()) {
+        entry.df64InteractiveReady = readyDefault;
+        entry.df64AccumReady = readyDefault;
+        entry.hasWarmedDf64 = readyDefault;
+      }
+    }
   }
 
   getActiveMaterials(fractalType: number, precisionMode: 0 | 1): FractalMaterialPair {
@@ -368,7 +382,9 @@ export class PipelineManager {
           mesh.material = initInteractiveMat;
         }
       }
-      onFinishReady();
+      if (sessionActive()) {
+        onFinishReady();
+      }
     })();
   }
 
@@ -576,6 +592,7 @@ export class PipelineManager {
    * Must be called strictly AFTER ping-pong `RenderTarget`s and `WebGPURenderer` are disposed.
    */
   dispose(): void {
+    this._disposed = true;
     this.disposeWarmResources();
     this.fmaProbePromise = null;
     for (const entry of this.entries.values()) {

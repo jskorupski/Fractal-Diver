@@ -335,7 +335,27 @@ describe('gpuTier detection', () => {
 
       const th = createMockComputeDevice('throw');
       expect(await probeHardwareFmaKernel(th.device)).toBe('split·err');
-      expect(th.device.popErrorScope).toHaveBeenCalledTimes(1);
+      expect(th.device.popErrorScope).toHaveBeenCalledTimes(3);
+
+      // Non-timeout mapAsync rejection (e.g. lost device) returns split·err instead of split·to
+      const rejDev = createMockComputeDevice('fma');
+      const origCreateBuffer = rejDev.device.createBuffer;
+      rejDev.device.createBuffer = vi.fn((desc: { size: number; usage: number }) => {
+        const b = origCreateBuffer(desc);
+        b.mapAsync = vi.fn().mockRejectedValue(new Error('device lost'));
+        return b;
+      });
+      expect(await probeHardwareFmaKernel(rejDev.device)).toBe('split·err');
+
+      // OOM / internal error scopes are pushed and popped in LIFO order
+      const oomDev = createMockComputeDevice('fma');
+      let popCall = 0;
+      oomDev.device.popErrorScope = vi.fn(async () => (++popCall === 2 ? { message: 'oom' } : null));
+      expect(await probeHardwareFmaKernel(oomDev.device)).toBe('split·val');
+      expect(oomDev.device.pushErrorScope).toHaveBeenNthCalledWith(1, 'internal');
+      expect(oomDev.device.pushErrorScope).toHaveBeenNthCalledWith(2, 'out-of-memory');
+      expect(oomDev.device.pushErrorScope).toHaveBeenNthCalledWith(3, 'validation');
+      expect(oomDev.device.popErrorScope).toHaveBeenCalledTimes(3);
 
       expect(canProbeHardwareFma(null)).toBe(false);
       expect(canProbeHardwareFma({ lost: new Promise(() => {}) })).toBe(false);

@@ -150,8 +150,17 @@ describe('dpr helpers', () => {
       expect(deepDesktopHigh.settledPixelBudget).toBe(1_500_000);
       expect(deepDesktopHigh.maxSettledDpr).toBe(1.5);
       expect(getDprBounds(1440, 900, 1.0, false, deepDesktopHigh)).toEqual({
-        minDpr: 0.35,
+        minDpr: 0.375,
         maxDpr: 0.75,
+      });
+      // Interactive 1/8 rungs preserve 0.625x instead of dropping to 0.50x under deep-zoom pixel budgets
+      expect(getDprBounds(1280, 720, 2.0, false, deepMobileHigh)).toEqual({
+        minDpr: 0.25,
+        maxDpr: 0.625,
+      });
+      expect(getDprBounds(1680, 1050, 2.0, false, deepDesktopHigh)).toEqual({
+        minDpr: 0.375,
+        maxDpr: 0.625,
       });
       expect(getDprBounds(1440, 900, 2.0, true, deepDesktopHigh)).toEqual({
         minDpr: 1,

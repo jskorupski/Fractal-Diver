@@ -252,7 +252,11 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
       }
 
       const isActuallyMoving = now - deps.lastActualMoveTimeRef.current < 100 || isMoving;
-      const enrichedMeta = meta ? ({ ...meta, isMoving } as FrameTimeSliceMeta) : undefined;
+      const enrichedMeta = meta
+        ? meta.isMoving === isMoving
+          ? meta
+          : ({ ...meta, isMoving } as FrameTimeSliceMeta)
+        : undefined;
 
       if (meta?.mode === 'settled-slice') {
         if (meta.tileCount !== undefined) {

@@ -25,7 +25,7 @@ export interface TierDprBudget {
 
 /**
  * Returns a deep-zoom (`df64`) DPR budget that caps interactive pixel work per frame
- * (`320k`/`420k`/`750k` px, scaling down to `0.25` on mobile tiers or `0.35` on desktop)
+ * (`320k`/`420k`/`750k` px, scaling down to `0.25` on mobile tiers or `0.375` on desktop)
  * and caps Retina settled `df64` accumulation (`600k`/`650k`/`1.5M` px, `1.25x` on mobile
  * tiers and `1.5x` on desktop).
  */
@@ -38,7 +38,7 @@ export function getDeepZoomDprBudget(
   const deepSettledBudget =
     tierId === 'mobile-low' ? 600_000 : tierId === 'mobile-high' ? 650_000 : 1_500_000;
   const deepMaxSettledDpr = tierId === 'desktop-high' ? 1.5 : 1.25;
-  const deepMinInteractiveDpr = tierId === 'desktop-high' ? 0.35 : 0.25;
+  const deepMinInteractiveDpr = tierId === 'desktop-high' ? 0.375 : 0.25;
   return {
     ...baseBudget,
     interactivePixelBudget: Math.min(baseBudget.interactivePixelBudget, deepInteractiveBudget),
@@ -91,13 +91,13 @@ export function getDprBounds(
     const pixelBudget = isSettled ? settledBudget : interactiveBudget;
     const cap = isSettled ? maxSettled : maxInteractive;
     const budgetDpr = Math.sqrt(pixelBudget / cssPixels);
-    maxDpr = Math.max(0.25, Math.floor(Math.min(safeDpr, cap, budgetDpr) * 4) / 4);
+    maxDpr = Math.max(0.25, quantizeDprValue(Math.min(safeDpr, cap, budgetDpr), isSettled));
   } else {
     const pixelBudget = isSettled ? settledBudget : interactiveBudget;
     const cap = isSettled ? maxSettled : maxInteractive;
     const budgetDpr = Math.sqrt(pixelBudget / cssPixels);
     const minCapFloor = allowSubOne && !isSettled ? minLargeInteractive : Math.min(1, cap);
-    maxDpr = Math.max(minCapFloor, Math.floor(Math.min(safeDpr, cap, budgetDpr) * 4) / 4);
+    maxDpr = Math.max(minCapFloor, quantizeDprValue(Math.min(safeDpr, cap, budgetDpr), isSettled));
   }
 
   const rawMinDpr = !isSettled && physicalPixels >= largeThreshold ? minLargeInteractive : 1;

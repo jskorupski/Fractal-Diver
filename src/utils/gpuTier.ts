@@ -279,12 +279,24 @@ export function probeHardwareFmaKernel(device: unknown): Promise<Df64KernelMode>
     let timer: ReturnType<typeof setTimeout> | null = null;
     const hasErrorScope =
       typeof d.pushErrorScope === 'function' && typeof d.popErrorScope === 'function';
-    let scopePushed = false;
+    let pushedScopes = 0;
+
+    const popAllErrorScopes = async (): Promise<unknown> => {
+      let firstErr: unknown = null;
+      while (pushedScopes > 0) {
+        pushedScopes -= 1;
+        const err = await d.popErrorScope();
+        if (err && !firstErr) firstErr = err;
+      }
+      return firstErr;
+    };
 
     try {
       if (hasErrorScope) {
-        d.pushErrorScope('validation');
-        scopePushed = true;
+        for (const filter of ['internal', 'out-of-memory', 'validation'] as const) {
+          d.pushErrorScope(filter);
+          pushedScopes += 1;
+        }
       }
 
       const mod = d.createShaderModule({ code: FMA_PROBE_WGSL });
@@ -315,22 +327,27 @@ export function probeHardwareFmaKernel(device: unknown): Promise<Df64KernelMode>
       enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, 48);
       d.queue.submit([enc.finish()]);
 
-      if (scopePushed) {
-        scopePushed = false;
-        const validationErr = await d.popErrorScope();
-        if (validationErr) return 'split·val';
+      if (pushedScopes > 0) {
+        const scopeErr = await popAllErrorScopes();
+        if (scopeErr) return 'split·val';
       }
 
-      const mapOk = await Promise.race<boolean>([
+      // Contention timeouts cache 'split·to' for the device lifetime to avoid repeated GPU stalls.
+      let timedOut = false;
+      const mapStatus = await Promise.race<'ok' | 'timeout' | 'rejected'>([
         Promise.resolve(readBuf.mapAsync(MAP_READ)).then(
-          () => true,
-          () => false,
+          () => 'ok' as const,
+          () => 'rejected' as const,
         ),
-        new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), FMA_PROBE_TIMEOUT_MS);
+        new Promise<'timeout'>((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve('timeout');
+          }, FMA_PROBE_TIMEOUT_MS);
         }),
       ]);
-      if (!mapOk) return 'split·to';
+      if (mapStatus === 'timeout' || timedOut) return 'split·to';
+      if (mapStatus === 'rejected') return 'split·err';
       mapped = true;
 
       const out = new Float32Array(readBuf.getMappedRange().slice(0));
@@ -353,10 +370,9 @@ export function probeHardwareFmaKernel(device: unknown): Promise<Df64KernelMode>
       if (checkLanes(4)) return 'fma';
       return checkLanes(8) ? 'split' : 'split·chk';
     } catch {
-      if (scopePushed) {
-        scopePushed = false;
+      if (pushedScopes > 0) {
         try {
-          await d.popErrorScope();
+          await popAllErrorScopes();
         } catch {
           // Ignore error-scope cleanup failure on lost devices
         }

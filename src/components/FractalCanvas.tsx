@@ -17,6 +17,7 @@ interface FractalCanvasProps
   extends FractalRenderSessionProps,
     Omit<FractalRenderSessionCallbacks, 'onReadyChange' | 'onStatusChange' | 'onRetry'> {
   settleTimeRef: React.MutableRefObject<number>;
+  devicePixelRatio?: number;
   onTouchStart: (e: ReactTouchEvent) => void;
   onTouchMove: (e: ReactTouchEvent) => void;
   onTouchEnd: (e: ReactTouchEvent) => void;
@@ -97,7 +98,8 @@ const FractalCanvas = memo(function FractalCanvas(props: FractalCanvasProps) {
     };
   }, [session]);
 
-  // Register ResizeObserver, window.resize, and display DPR listeners once per ready session.
+  // Register ResizeObserver and window.resize once per ready session.
+  // Display `resolution: ...dppx` tracking lives solely in `useViewportDpr` to avoid duplicate listeners.
   useEffect(() => {
     if (!isReady || !canvasRef.current) return;
 
@@ -112,34 +114,13 @@ const FractalCanvas = memo(function FractalCanvas(props: FractalCanvasProps) {
       resizeObserver.observe(container);
     }
 
-    let cleanupMql: (() => void) | null = null;
-    const attachDprListener = () => {
-      cleanupMql?.();
-      cleanupMql = null;
-      if (typeof window.matchMedia !== 'function') return;
-      const mql = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-      const onChange = () => {
-        onViewportResize();
-        attachDprListener();
-      };
-      if (typeof mql.addEventListener === 'function') {
-        mql.addEventListener('change', onChange);
-        cleanupMql = () => mql.removeEventListener('change', onChange);
-      } else if (typeof (mql as any).addListener === 'function') {
-        (mql as any).addListener(onChange);
-        cleanupMql = () => (mql as any).removeListener(onChange);
-      }
-    };
-    attachDprListener();
-
     return () => {
       window.removeEventListener('resize', onViewportResize);
       if (resizeObserver) resizeObserver.disconnect();
-      cleanupMql?.();
     };
   }, [session, isReady]);
 
-  // Sync interactive <-> settled DPR and 150ms settle debounce
+  // Sync interactive <-> settled DPR and 150ms settle debounce (also reacts to display DPR changes from useViewportDpr)
   useEffect(() => {
     session.syncInteractionDpr();
   }, [
@@ -148,6 +129,7 @@ const FractalCanvas = memo(function FractalCanvas(props: FractalCanvasProps) {
     props.isInteracting,
     props.interactiveResolutionScale,
     props.settledResolutionScale,
+    props.devicePixelRatio,
   ]);
 
   // Schedule on-demand frame whenever render-affecting uniforms or visibility change

@@ -24,6 +24,7 @@ export interface RenderMaterialConfig {
   exposure: number;
   trapBias: number;
   variationMix: number;
+  /** Reserved/unwired: not yet read by WGSL shaders or packed into uniforms (excluded from `accumSig`). */
   paletteMode: number;
 }
 

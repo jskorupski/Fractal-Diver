@@ -11,6 +11,7 @@ import {
   type AdaptationState,
   type FrameTimeSliceMeta,
   type PerformanceAdaptationOptions,
+  type PerformanceSnapshot,
 } from '../engine/performanceController';
 
 export { MAX_F32_FALLBACK_ZOOM };
@@ -45,6 +46,7 @@ export function usePerformanceAdaptation(
   const isDeepZoom = Boolean(options?.isDeepZoom);
   const allowInteractiveF32Fallback = options?.allowInteractiveF32Fallback;
   const effectiveDemand = options?.precisionDemand ?? options?.zoom;
+  const zoomVal = options?.zoom;
   const zoomTooDeep = effectiveDemand !== undefined && effectiveDemand >= MAX_F32_FALLBACK_ZOOM;
   const cameraJumpId = options?.cameraJumpId;
   const optionsRef = useRef(options);
@@ -65,6 +67,8 @@ export function usePerformanceAdaptation(
     isDeepZoom,
     allowInteractiveF32Fallback,
     zoomTooDeep,
+    effectiveDemand,
+    zoomVal,
     cameraJumpId,
     bumpVersion,
   ]);
@@ -104,7 +108,27 @@ export function usePerformanceAdaptation(
     }
   }, [controller, bumpVersion]);
 
-  const snapshot = controller.getSnapshot(fractalType, options);
+  const snapshotRef = useRef<PerformanceSnapshot | null>(null);
+  const nextSnapshot = controller.getSnapshot(fractalType, options);
+  const prevSnap = snapshotRef.current;
+  if (
+    !prevSnap ||
+    prevSnap.interactiveResolutionScale !== nextSnapshot.interactiveResolutionScale ||
+    prevSnap.settledResolutionScale !== nextSnapshot.settledResolutionScale ||
+    prevSnap.interactiveSteps !== nextSnapshot.interactiveSteps ||
+    prevSnap.settledSteps !== nextSnapshot.settledSteps ||
+    prevSnap.interactiveEpsilon !== nextSnapshot.interactiveEpsilon ||
+    prevSnap.settledEpsilon !== nextSnapshot.settledEpsilon ||
+    prevSnap.interactiveIterations !== nextSnapshot.interactiveIterations ||
+    prevSnap.settledIterations !== nextSnapshot.settledIterations ||
+    prevSnap.settledTileCount !== nextSnapshot.settledTileCount ||
+    prevSnap.targetSettledSamples !== nextSnapshot.targetSettledSamples ||
+    prevSnap.forceInteractiveF32 !== nextSnapshot.forceInteractiveF32 ||
+    prevSnap.smoothedDelta !== nextSnapshot.smoothedDelta
+  ) {
+    snapshotRef.current = nextSnapshot;
+  }
+  const snapshot = snapshotRef.current!;
 
   return {
     ...snapshot,

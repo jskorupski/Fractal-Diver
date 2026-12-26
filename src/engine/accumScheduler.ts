@@ -87,6 +87,16 @@ export class AccumScheduler {
   wasSettledPass = false;
   accumEpoch = 0;
 
+  private readonly sliceMetaScratch: FrameTimeSliceMeta = {
+    mode: 'settled-slice',
+    completedAccumulation: false,
+    tileIndex: 0,
+    tileCount: 1,
+    sampleIndex: 0,
+    targetSamples: 1,
+    isMoving: false,
+  };
+
   resetForNewSession(): void {
     this.settledSliceInFlight = false;
     this.pendingSettledWake = false;
@@ -353,15 +363,14 @@ export class AccumScheduler {
     ctx.setSettleTime(progress);
 
     const completedAccumulation = isLastTileOfSample && sampleIdx + 1 >= effectiveTargetSamples;
-    const sliceMeta: FrameTimeSliceMeta = {
-      mode: 'settled-slice',
-      completedAccumulation,
-      tileIndex: tileIdx,
-      tileCount: K,
-      sampleIndex: sampleIdx,
-      targetSamples: effectiveTargetSamples,
-      isMoving: false,
-    };
+    const sliceMeta = this.sliceMetaScratch;
+    sliceMeta.mode = 'settled-slice';
+    sliceMeta.completedAccumulation = completedAccumulation;
+    sliceMeta.tileIndex = tileIdx;
+    sliceMeta.tileCount = K;
+    sliceMeta.sampleIndex = sampleIdx;
+    sliceMeta.targetSamples = effectiveTargetSamples;
+    sliceMeta.isMoving = false;
 
     const queue = getRendererQueue(renderer);
     const submittedEpoch = this.accumEpoch;

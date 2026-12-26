@@ -4,40 +4,11 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCameraFocalLength } from '../utils/cpuFractalDE';
 import type { FractalViewState } from '../utils/debugBridge';
+import { getWallpaperDimensions } from '../utils/wallpaperDimensions';
 
-function positiveFinite(val: unknown, fallback: number): number {
-  return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : fallback;
-}
-
-/**
- * Computes the offscreen render and output dimensions for a native-resolution wallpaper capture
- * without pulling `three` or `screenshot.ts` into the initial entry chunk.
- */
-export function getWallpaperDimensions(): {
-  finalWidth: number;
-  finalHeight: number;
-  renderWidth: number;
-  renderHeight: number;
-} {
-  const safeDpr = positiveFinite(window.devicePixelRatio, 1);
-  const rawScreenW = positiveFinite(window.screen?.width, positiveFinite(window.innerWidth, 1920));
-  const rawScreenH = positiveFinite(window.screen?.height, positiveFinite(window.innerHeight, 1080));
-  const nativeWidth = rawScreenW * safeDpr;
-  const nativeHeight = rawScreenH * safeDpr;
-  const maxDimension = Math.max(nativeWidth, nativeHeight);
-
-  let scale = safeDpr >= 2 ? 1 : 2;
-  if (maxDimension * scale > 3840) {
-    scale = 3840 / maxDimension;
-  }
-
-  const finalWidth = Math.max(1, Math.round(Math.min(nativeWidth, nativeWidth * scale)));
-  const finalHeight = Math.max(1, Math.round(Math.min(nativeHeight, nativeHeight * scale)));
-  const renderWidth = Math.max(1, Math.round(nativeWidth * scale));
-  const renderHeight = Math.max(1, Math.round(nativeHeight * scale));
-  return { finalWidth, finalHeight, renderWidth, renderHeight };
-}
+export { getWallpaperDimensions };
 
 interface UseWallpaperExportOptions {
   fractalType: number;
@@ -48,6 +19,7 @@ interface UseWallpaperExportOptions {
   interactiveEpsilon: number;
   settledEpsilon: number;
   targetFocalLength: number;
+  navMode?: 'inspect' | 'fly';
   useFma?: boolean;
 }
 
@@ -64,6 +36,7 @@ export function useWallpaperExport({
   interactiveEpsilon,
   settledEpsilon,
   targetFocalLength,
+  navMode,
   useFma,
 }: UseWallpaperExportOptions) {
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
@@ -125,13 +98,16 @@ export function useWallpaperExport({
   const handleScreenshot = useCallback(async () => {
     if (isCapturingRef.current || isWebGpuUnavailable) return;
     setCaptureError(null);
-    const { finalWidth, finalHeight } = getWallpaperDimensions();
+    const { finalWidth, finalHeight, renderWidth, renderHeight } = getWallpaperDimensions();
     setCaptureDims({ finalWidth, finalHeight });
     isCapturingRef.current = true;
     setIsCapturing(true);
     try {
       const { takeWallpaperScreenshot } = await import('../utils/screenshot');
       const { position, focusDist, zoom, offset, rotation, parameters, slicer } = currentView;
+      const exportFocalLength = navMode
+        ? getCameraFocalLength(navMode, renderWidth, renderHeight)
+        : targetFocalLength;
       await takeWallpaperScreenshot({
         fractalType,
         cameraPosition: position,
@@ -148,7 +124,7 @@ export function useWallpaperExport({
         interactiveSteps,
         interactiveEpsilon,
         settledEpsilon,
-        focalLength: targetFocalLength,
+        focalLength: exportFocalLength,
         renderConfig: currentView.renderConfig,
         useFma,
       });
@@ -169,6 +145,7 @@ export function useWallpaperExport({
     interactiveEpsilon,
     interactiveSteps,
     isWebGpuUnavailable,
+    navMode,
     settledEpsilon,
     settledIterations,
     settledSteps,

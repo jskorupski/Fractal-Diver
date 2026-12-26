@@ -453,9 +453,25 @@ export function buildAccumSignature(input: AccumSignatureInput): string {
     if (cached !== undefined) {
       cfgSig = cached;
     } else {
-      cfgSig = renderConfigEquals(input.renderConfig, DEFAULT_RENDER_CONFIG)
-        ? ''
-        : JSON.stringify(diffRenderConfig(input.renderConfig));
+      if (renderConfigEquals(input.renderConfig, DEFAULT_RENDER_CONFIG)) {
+        cfgSig = '';
+      } else {
+        const diff = diffRenderConfig(input.renderConfig);
+        // Exclude reserved/unwired `material.paletteMode` so it never triggers accumulation resets.
+        if (diff.material && 'paletteMode' in diff.material) {
+          const { paletteMode: _reservedPaletteMode, ...wiredMaterial } = diff.material;
+          void _reservedPaletteMode;
+          const nextDiff = { ...diff };
+          if (Object.keys(wiredMaterial).length > 0) {
+            nextDiff.material = wiredMaterial;
+          } else {
+            delete nextDiff.material;
+          }
+          cfgSig = Object.keys(nextDiff).length > 0 ? JSON.stringify(nextDiff) : '';
+        } else {
+          cfgSig = JSON.stringify(diff);
+        }
+      }
       renderConfigSigCache.set(input.renderConfig, cfgSig);
     }
   }

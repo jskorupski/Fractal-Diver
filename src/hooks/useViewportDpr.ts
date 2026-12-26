@@ -174,6 +174,7 @@ export function useViewportDpr({
     () => ({
       isVisible,
       isTouchDevice,
+      devicePixelRatio,
       viewportSize,
       viewportSizeRef,
       dprRef,
@@ -187,6 +188,7 @@ export function useViewportDpr({
     [
       isVisible,
       isTouchDevice,
+      devicePixelRatio,
       viewportSize,
       handleDprChange,
       isDeepZoom,
