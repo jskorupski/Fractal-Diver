@@ -1,5 +1,5 @@
 <h1>
-  <img src="public/favicon.svg" alt="Fractal Diver emblem" width="36" height="36" align="absmiddle" />
+  <img src="public/icon-192.png" alt="Fractal Diver emblem" width="36" height="36" align="absmiddle" />
   Fractal Diver
 </h1>
 
