@@ -17,6 +17,10 @@ export const WGSL_IGN_AO_HELPER = `
 `;
 
 const WGSL_AO_TRANSITION = `if ((uniformRenderFlags & 1) != 0) {
+          if (isInteractiveDf64) {
+            distAO = mix(0.74, 0.96, clamp(hitOrbitTrap, 0.0, 1.0));
+            break;
+          }
           aoDistScale = max(0.05, totalDist / 5.0);
           let useIgnAo = uniformInteracting < 0.5 && clampedSettle > 0.01;
           hrWorld = select(0.045 * aoDistScale, computeIgnAoRadius(vUv * resolution, uniformSampleIndex, aoDistScale), useIgnAo);
@@ -36,7 +40,8 @@ export function buildNormalAoEvalPhase(epsFloorBlock: string): string {
           hitDeltaFrac = rayDirection * (totalDist * uniformWorldScale);
           let hitThreshold = max(0.0000005, effectiveEpsilon * totalDist);
           let hitConeWorld = effectiveEpsilon * totalDist;
-          hitNormalConeWorld = max(hitConeWorld * 0.25, df64MinConeWorld);
+          let normalConeMult = select(0.25, 1.0, isInteractiveDf64);
+          hitNormalConeWorld = max(hitConeWorld * normalConeMult, df64MinConeWorld);
           hitAoConeWorld = max(hitConeWorld * 0.5, df64MinConeWorld);
           let pixelFootprint = pixelScale * totalDist;
           let f32FloorFrac = 4.0 * maxOriginAbsTop * 1.1920929e-7;
@@ -72,7 +77,8 @@ export function buildNormalAoEvalPhase(epsFloorBlock: string): string {
 /**
  * WGSL state-machine branches (`phase == 6, 1, 2, 3, 4, 5`) computing cut-face,
  * 4-tap tetrahedral normals, and hit-polarity 1-tap AO (deterministic midpoint
- * radius while interacting, IGN jittered radius while settling).
+ * radius while interacting in f32, orbit-trap cavity proxy while interacting in
+ * DF64 to skip the extra DE tap, IGN jittered radius while settling).
  */
 export const WGSL_NORMAL_AO_STEP_BRANCHES = `else if (phase == 6) {
         if (data.x < -normalEpsWorld * 2.0) {

@@ -4595,5 +4595,250 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         expect(hits).toBe(15);
       }
     }, 30000);
+
+    it('skips interactive DF64 AO tap with cavity proxy and matches normal cone to hit cone while preserving settled and f32 invariance', () => {
+      // 1. Structural assertions on live generated shaders
+      for (const code of [wgslDf64Code, wgslF32Code]) {
+        expect(code).toContain('if (isInteractiveDf64) {');
+        expect(code).toContain('distAO = mix(0.74, 0.96, clamp(hitOrbitTrap, 0.0, 1.0));');
+        expect(code).toContain('let normalConeMult = select(0.25, 1.0, isInteractiveDf64);');
+        expect(code).toContain('hitNormalConeWorld = max(hitConeWorld * normalConeMult, df64MinConeWorld);');
+      }
+
+      // 2. Instrumented dual-regime comparison: current vs pre-Commit-2 baseline
+      const rawDual = assembleFractalShader({ regime: 'dual' });
+      const instrument = (src: string) =>
+        src
+          .replace(
+            'var distAO: f32 = 1.0;',
+            'var distAO: f32 = 1.0;\n    var _dbgDeEvals: i32 = 0;\n    var _dbgAoEvals: i32 = 0;\n    var _dbgNormEvals: i32 = 0;\n    var _dbgNormalMult: f32 = 0.0;',
+          )
+          .replace(
+            'hitNormalConeWorld = max(hitConeWorld * normalConeMult, df64MinConeWorld);',
+            '_dbgNormalMult = normalConeMult;\n          hitNormalConeWorld = max(hitConeWorld * normalConeMult, df64MinConeWorld);',
+          )
+          .replace(
+            'hitNormalConeWorld = max(hitConeWorld * 0.25, df64MinConeWorld);',
+            '_dbgNormalMult = 0.25;\n          hitNormalConeWorld = max(hitConeWorld * 0.25, df64MinConeWorld);',
+          )
+          .replace(
+            'if (phase == 0) {\n        let signedDist = data.x;',
+            'if (!skippedSlicer) { _dbgDeEvals = _dbgDeEvals + 1; }\n      if (phase == 0) {\n        let signedDist = data.x;',
+          )
+          .replace(
+            'hitNormal = k1 * data.x;',
+            '_dbgNormEvals = _dbgNormEvals + 1;\n        hitNormal = k1 * data.x;',
+          )
+          .replace(
+            'hitNormal = hitNormal + k2 * data.x;',
+            '_dbgNormEvals = _dbgNormEvals + 1;\n        hitNormal = hitNormal + k2 * data.x;',
+          )
+          .replace(
+            'hitNormal = hitNormal + k3 * data.x;',
+            '_dbgNormEvals = _dbgNormEvals + 1;\n        hitNormal = hitNormal + k3 * data.x;',
+          )
+          .replace(
+            'let rawNormal = hitNormal + k4 * data.x;',
+            '_dbgNormEvals = _dbgNormEvals + 1;\n        let rawNormal = hitNormal + k4 * data.x;',
+          )
+          .replace(
+            'let ddWorld = max(0.0, data.x * hitSign);',
+            '_dbgAoEvals = _dbgAoEvals + 1;\n        let ddWorld = max(0.0, data.x * hitSign);',
+          )
+          .replace(
+            'return vec4<f32>(finalColor, 1.0);',
+            'return vec4<f32>(f32(_dbgDeEvals), f32(_dbgAoEvals), f32(_dbgNormEvals), distAO + _dbgNormalMult * 10.0);',
+          );
+
+      const stripCommit2 = (src: string) =>
+        src
+          .replaceAll(
+            'if (isInteractiveDf64) {\n            distAO = mix(0.74, 0.96, clamp(hitOrbitTrap, 0.0, 1.0));\n            break;\n          }\n          ',
+            '',
+          )
+          .replace(
+            'let normalConeMult = select(0.25, 1.0, isInteractiveDf64);\n          hitNormalConeWorld = max(hitConeWorld * normalConeMult, df64MinConeWorld);',
+            'hitNormalConeWorld = max(hitConeWorld * 0.25, df64MinConeWorld);',
+          );
+
+      const newInst = compileWGSLModule(instrument(rawDual), { f32Mode: true });
+      const baseInst = compileWGSLModule(instrument(stripCommit2(rawDual)), { f32Mode: true });
+      const baseReal = compileWGSLModule(stripCommit2(rawDual), { f32Mode: true });
+
+      const quatToMatFor = (mod: typeof newInst, q: [number, number, number, number]) => {
+        const [x, y, z, w] = q;
+        const x2 = x + x, y2 = y + y, z2 = z + z;
+        const xx = x * x2, xy = x * y2, xz = x * z2;
+        const yy = y * y2, yz = y * z2, zz = z * z2;
+        const wx = w * x2, wy = w * y2, wz = w * z2;
+        return mod.mat3x3(
+          1 - (yy + zz), xy + wz, xz - wy,
+          xy - wz, 1 - (xx + zz), yz + wx,
+          xz + wy, yz - wx, 1 - (xx + yy),
+        );
+      };
+
+      const s24Views: Array<{
+        type: number;
+        pos: [number, number, number];
+        d: number;
+        q: [number, number, number, number];
+        params: [number, number, number, number];
+        iters: [number, number];
+        steps: [number, number];
+        eps: [number, number];
+      }> = [
+        {
+          type: 4,
+          pos: [-3.1798866419431735, -5.091716334607283, -3.3369081025571603],
+          d: 0.0008169231665010546,
+          q: [-0.6582007096586242, 0.31942872513811826, 0.1627233415517244, 0.6620107472509499],
+          params: [1.5, 2.0, 0.135, 1.0],
+          iters: [18, 36],
+          steps: [56, 600],
+          eps: [0.0011, 0.0001],
+        },
+        {
+          type: 0,
+          pos: [0.2863288812827612, -0.509514646478503, -0.6671306802947019],
+          d: 0.00006920194664200596,
+          q: [0.011449254499471356, -0.07219187839710628, 0.0018823034175282454, 0.9973232696567088],
+          params: [1.5, 8.0, 0.0, 0.0],
+          iters: [12, 14],
+          steps: [52, 800],
+          eps: [0.0011, 0.0001],
+        },
+        {
+          type: 2,
+          pos: [-0.10182814237877624, -0.13281175273878587, -0.00014333687613009128],
+          d: 0.00014660155037013337,
+          q: [-0.10436403276039033, 0.01670886450056721, 0.001753629633652228, 0.9943972482344257],
+          params: [1.5, 0.1, -0.8, 0.156],
+          iters: [144, 152],
+          steps: [56, 320],
+          eps: [0.0006, 0.0001],
+        },
+      ];
+
+      const runWith = (
+        mod: typeof newInst,
+        view: (typeof s24Views)[number],
+        uv: [number, number],
+        res: [number, number],
+        precisionMode: number,
+        interacting: number,
+        settle: number,
+        renderFlags: number,
+      ) => {
+        const o = splitOrigin3(view.pos, mod.vec3);
+        const mat = quatToMatFor(mod, view.q);
+        return mod.renderFractal(
+          mod.vec2(uv[0], uv[1]),
+          mod.vec2(res[0], res[1]),
+          view.type,
+          o.hi,
+          o.lo,
+          o.sub,
+          view.d / 5.0,
+          Math.log2(5.0 / view.d),
+          mat,
+          0.0,
+          precisionMode,
+          mod.vec2(0, 0),
+          0,
+          interacting,
+          interacting > 0.5 ? 1 : 0,
+          view.iters[0],
+          view.iters[1],
+          settle,
+          view.steps[0],
+          view.steps[1],
+          view.eps[0],
+          view.eps[1],
+          0.0,
+          0.0,
+          2,
+          mod.vec4(...view.params),
+          mod.vec3(0.7, 0.5, 0.4),
+          mod.vec3(0.3, 0.4, 0.7),
+          mod.vec4(0.48507125, 0.72760688, -0.48507125, 0.65),
+          mod.vec4(0.22, 0.13, 32.0, 0.12),
+          mod.vec4(1.35, 0.15, 0.0, 0.0),
+          mod.vec4(0.0, 5.5, 0.88, 1.0),
+          mod.vec3(0, 0, 0),
+          mod.vec3(0, 0, 0),
+          renderFlags,
+        );
+      };
+
+      const luma = (c: { x: number; y: number; z: number }) =>
+        0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
+
+      for (const view of s24Views) {
+        // Bit-exact invariance: settled DF64 & interactive F32
+        const settledBaseColor = runWith(baseReal, view, [0.5, 0.5], [103, 229], 1, 0.0, 1.0, 3);
+        const settledNewColor = runWith(shaderF32, view, [0.5, 0.5], [103, 229], 1, 0.0, 1.0, 3);
+        expect(settledNewColor.x).toBe(settledBaseColor.x);
+        expect(settledNewColor.y).toBe(settledBaseColor.y);
+        expect(settledNewColor.z).toBe(settledBaseColor.z);
+
+        const f32BaseColor = runWith(baseReal, view, [0.5, 0.5], [103, 229], 0, 1.0, 0.0, 3);
+        const f32NewColor = runWith(shaderF32, view, [0.5, 0.5], [103, 229], 0, 1.0, 0.0, 3);
+        expect(f32NewColor.x).toBe(f32BaseColor.x);
+        expect(f32NewColor.y).toBe(f32BaseColor.y);
+        expect(f32NewColor.z).toBe(f32BaseColor.z);
+
+        const settledProbe = runWith(newInst, view, [0.5, 0.5], [103, 229], 1, 0.0, 1.0, 1);
+        expect(settledProbe.y).toBe(1); // AO tap ran
+        expect(settledProbe.z).toBe(4); // 4 normal taps ran
+        expect(Math.floor(settledProbe.w / 10 * 4 + 0.5) / 4).toBe(0.25); // 0.25x normal cone mult
+
+        const f32Probe = runWith(newInst, view, [0.5, 0.5], [103, 229], 0, 1.0, 0.0, 1);
+        expect(f32Probe.y).toBe(1); // AO tap ran
+        expect(f32Probe.z).toBe(4); // 4 normal taps ran
+        expect(Math.floor(f32Probe.w / 10 * 4 + 0.5) / 4).toBe(0.25);
+
+        // Interactive DF64: exact -1 DE eval drop, 0 AO taps, 4 normal taps, 1.0x normal cone, proxy in [0.74, 0.96]
+        const dfBaseProbe = runWith(baseInst, view, [0.5, 0.5], [103, 229], 1, 1.0, 0.0, 1);
+        const dfNewProbe = runWith(newInst, view, [0.5, 0.5], [103, 229], 1, 1.0, 0.0, 1);
+        expect(dfBaseProbe.y).toBe(1);
+        expect(dfNewProbe.y).toBe(0);
+        expect(dfNewProbe.z).toBe(4);
+        expect(dfNewProbe.x).toBe(dfBaseProbe.x - 1);
+        const proxyAo = dfNewProbe.w - 10.0;
+        expect(proxyAo).toBeGreaterThanOrEqual(0.74 - 1e-6);
+        expect(proxyAo).toBeLessThanOrEqual(0.96 + 1e-6);
+
+        // AO disabled: no extra drop beyond baseline
+        const dfNoAoBase = runWith(baseInst, view, [0.5, 0.5], [103, 229], 1, 1.0, 0.0, 0);
+        const dfNoAoNew = runWith(newInst, view, [0.5, 0.5], [103, 229], 1, 1.0, 0.0, 0);
+        expect(dfNoAoNew.y).toBe(0);
+        expect(dfNoAoNew.x).toBe(dfNoAoBase.x);
+
+        // Mean luma parity across 2x3 portrait grid (no bright washout pop)
+        let sumInterAo = 0;
+        let sumInterNoAo = 0;
+        let sumSettledAo = 0;
+        let hits = 0;
+        for (let gy = 0; gy < 3; gy++) {
+          for (let gx = 0; gx < 2; gx++) {
+            const uv: [number, number] = [(gx + 0.5) / 2, (gy + 0.5) / 3];
+            const cInterAo = runWith(shaderF32, view, uv, [103, 229], 1, 1.0, 0.0, 3);
+            const cInterNoAo = runWith(shaderF32, view, uv, [103, 229], 1, 1.0, 0.0, 2);
+            const cSettledAo = runWith(shaderF32, view, uv, [103, 229], 1, 0.0, 1.0, 3);
+            expect(cInterAo.every((c: number) => Number.isFinite(c) && c >= 0)).toBe(true);
+            if (cInterAo.x + cInterAo.y + cInterAo.z > 0.001) hits++;
+            sumInterAo += luma(cInterAo);
+            sumInterNoAo += luma(cInterNoAo);
+            sumSettledAo += luma(cSettledAo);
+          }
+        }
+        expect(hits).toBe(6);
+        expect(sumInterAo).toBeLessThan(sumInterNoAo); // Cavity proxy keeps crevices shaded vs AO off
+        const ratio = sumInterAo / sumSettledAo;
+        expect(ratio).toBeGreaterThan(0.75);
+        expect(ratio).toBeLessThan(1.30);
+      }
+    }, 60000);
   });
 });
