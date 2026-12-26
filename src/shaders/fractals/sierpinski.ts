@@ -339,43 +339,73 @@ export const SIERPINSKI_SHADER: FractalShaderModule = {
 
       var smoothFold: f32 = 0.0;
       if (needTrap) {
-        let sf1 = 1.0 - smoothstep(-0.45, 0.45, zx.x + zy.x);
-        let sxy = dfAdd(zx, zy, g);
-        if (sxy.x < 0.0 || (sxy.x == 0.0 && sxy.y < 0.0)) {
+        let fastXY = zx.x + zy.x;
+        let sf1 = 1.0 - smoothstep(-0.45, 0.45, fastXY);
+        var negXY = fastXY < 0.0;
+        if (abs(fastXY) <= 1e-5 * (abs(zx.x) + abs(zy.x)) + 1e-30) {
+          let sxy = dfAdd(zx, zy, g);
+          negXY = sxy.x < 0.0 || (sxy.x == 0.0 && sxy.y < 0.0);
+        }
+        if (negXY) {
           let tmp = -zx;
           zx = -zy;
           zy = tmp;
         }
-        let sf2 = 1.0 - smoothstep(-0.45, 0.45, zx.x + zz.x);
-        let sxz = dfAdd(zx, zz, g);
-        if (sxz.x < 0.0 || (sxz.x == 0.0 && sxz.y < 0.0)) {
+        let fastXZ = zx.x + zz.x;
+        let sf2 = 1.0 - smoothstep(-0.45, 0.45, fastXZ);
+        var negXZ = fastXZ < 0.0;
+        if (abs(fastXZ) <= 1e-5 * (abs(zx.x) + abs(zz.x)) + 1e-30) {
+          let sxz = dfAdd(zx, zz, g);
+          negXZ = sxz.x < 0.0 || (sxz.x == 0.0 && sxz.y < 0.0);
+        }
+        if (negXZ) {
           let tmp = -zx;
           zx = -zz;
           zz = tmp;
         }
-        let sf3 = 1.0 - smoothstep(-0.45, 0.45, zy.x + zz.x);
-        let syz = dfAdd(zy, zz, g);
-        if (syz.x < 0.0 || (syz.x == 0.0 && syz.y < 0.0)) {
+        let fastYZ = zy.x + zz.x;
+        let sf3 = 1.0 - smoothstep(-0.45, 0.45, fastYZ);
+        var negYZ = fastYZ < 0.0;
+        if (abs(fastYZ) <= 1e-5 * (abs(zy.x) + abs(zz.x)) + 1e-30) {
+          let syz = dfAdd(zy, zz, g);
+          negYZ = syz.x < 0.0 || (syz.x == 0.0 && syz.y < 0.0);
+        }
+        if (negYZ) {
           let tmp = -zy;
           zy = -zz;
           zz = tmp;
         }
         smoothFold = (sf1 + sf2 + sf3) * 0.5555556;
       } else {
-        let sxy = dfAdd(zx, zy, g);
-        if (sxy.x < 0.0 || (sxy.x == 0.0 && sxy.y < 0.0)) {
+        let fastXY = zx.x + zy.x;
+        var negXY = fastXY < 0.0;
+        if (abs(fastXY) <= 1e-5 * (abs(zx.x) + abs(zy.x)) + 1e-30) {
+          let sxy = dfAdd(zx, zy, g);
+          negXY = sxy.x < 0.0 || (sxy.x == 0.0 && sxy.y < 0.0);
+        }
+        if (negXY) {
           let tmp = -zx;
           zx = -zy;
           zy = tmp;
         }
-        let sxz = dfAdd(zx, zz, g);
-        if (sxz.x < 0.0 || (sxz.x == 0.0 && sxz.y < 0.0)) {
+        let fastXZ = zx.x + zz.x;
+        var negXZ = fastXZ < 0.0;
+        if (abs(fastXZ) <= 1e-5 * (abs(zx.x) + abs(zz.x)) + 1e-30) {
+          let sxz = dfAdd(zx, zz, g);
+          negXZ = sxz.x < 0.0 || (sxz.x == 0.0 && sxz.y < 0.0);
+        }
+        if (negXZ) {
           let tmp = -zx;
           zx = -zz;
           zz = tmp;
         }
-        let syz = dfAdd(zy, zz, g);
-        if (syz.x < 0.0 || (syz.x == 0.0 && syz.y < 0.0)) {
+        let fastYZ = zy.x + zz.x;
+        var negYZ = fastYZ < 0.0;
+        if (abs(fastYZ) <= 1e-5 * (abs(zy.x) + abs(zz.x)) + 1e-30) {
+          let syz = dfAdd(zy, zz, g);
+          negYZ = syz.x < 0.0 || (syz.x == 0.0 && syz.y < 0.0);
+        }
+        if (negYZ) {
           let tmp = -zy;
           zy = -zz;
           zz = tmp;

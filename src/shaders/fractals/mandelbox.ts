@@ -206,9 +206,17 @@ export const MANDELBOX_SHADER: FractalShaderModule = {
       let bz = dfBoxFold1(vec2<f32>(z.hi.z, z.lo.z), g);
       z = df3(vec3<f32>(bx.x, by.x, bz.x), vec3<f32>(bx.y, by.y, bz.y));
 
-      let r2 = df3DotSelf(z, g);
-      let ltMin = r2.x < minR2.x || (r2.x == minR2.x && r2.y < minR2.y);
-      let ltFix = r2.x < fixR2.x || (r2.x == fixR2.x && r2.y < fixR2.y);
+      let r2Hi = dot(z.hi, z.hi);
+      var r2Trap = r2Hi;
+      var r2 = vec2<f32>(r2Hi, 0.0);
+      var ltMin = r2Hi < minR2.x * 0.98 - 1e-5;
+      var ltFix = false;
+      if (!ltMin && r2Hi <= fixR2.x * 1.02 + 1e-5) {
+        r2 = df3DotSelf(z, g);
+        r2Trap = r2.x;
+        ltMin = r2.x < minR2.x || (r2.x == minR2.x && r2.y < minR2.y);
+        ltFix = r2.x < fixR2.x || (r2.x == fixR2.x && r2.y < fixR2.y);
+      }
       if (ltMin) {
         z = df3MulDf(z, fixOverMin, g);
         if (scaleFactor > 1e12) {
@@ -236,7 +244,7 @@ export const MANDELBOX_SHADER: FractalShaderModule = {
         scaleLog2 = scaleLog2 + 60.0;
       }
       scaleFactor = scaleFactor * abs(scale) + scaleBias;
-      orbitTrap = min(orbitTrap, r2.x);
+      orbitTrap = min(orbitTrap, r2Trap);
 
       if (i == n) {
         hasBlend = true;

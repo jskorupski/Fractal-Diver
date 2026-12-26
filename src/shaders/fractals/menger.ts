@@ -48,12 +48,13 @@ export const MENGER_SHADER: FractalShaderModule = {
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
     let hasConeCut = coneWorld > 0.0 && kCone > 0.0;
     let log2ConeWorld = select(0.0, log2(max(1e-30, coneWorld)), coneWorld > 0.0);
+    let earlyOutScale = (effCarve + 1.001) * zoomScale / safeScale;
 
     for (var i: i32 = 0; i < 128; i = i + 1) {
       if (i > n || (i == n && sf < 1e-5)) { break; }
       if (s > 1e17) { break; }
       let sNext = s * safeScale;
-      if (d >= (effCarve + 1.001) * (zoomScale / sNext)) { break; }
+      if (d >= earlyOutScale / s) { break; }
       let log2SNext = log2S + log2SafeScale;
       let log2CrNext = log2SNext - log2Zoom + log2ConeWorld;
       if (hasConeCut && i >= 2 && log2CrNext >= log2KCone) { break; }
@@ -146,18 +147,20 @@ export const MENGER_SHADER: FractalShaderModule = {
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
     let hasConeCut = coneWorld > 0.0 && kCone > 0.0;
     let log2ConeWorld = select(0.0, log2(max(1e-30, coneWorld)), coneWorld > 0.0);
+    let earlyOutScale = (effCarve + 1.001) * zoomScale / safeScale;
 
     for (var i: i32 = 0; i < 128; i = i + 1) {
       if (i > n || (i == n && sf < 1e-5)) { break; }
       if (sTf.x > 1e17) { break; }
-      if (d >= (effCarve + 1.001) * (zoomScale / (sTf.x * safeScale))) { break; }
+      if (d >= earlyOutScale / sTf.x) { break; }
       let log2SNext = log2S + log2SafeScale;
       let log2CrNext = log2SNext - log2Zoom + log2ConeWorld;
       if (hasConeCut && i >= 2 && log2CrNext >= log2KCone) { break; }
 
-      let fx = tfMengerFoldCoord(zx, sTf, safeScale, basePhase, g);
-      let fy = tfMengerFoldCoord(zy, sTf, safeScale, basePhase, g);
-      let fz = tfMengerFoldCoord(zz, sTf, safeScale, basePhase, g);
+      let sSp = tfSplitScale(sTf, g);
+      let fx = tfMengerFoldCoordPre(zx, sTf, sSp, safeScale, basePhase, g);
+      let fy = tfMengerFoldCoordPre(zy, sTf, sSp, safeScale, basePhase, g);
+      let fz = tfMengerFoldCoordPre(zz, sTf, sSp, safeScale, basePhase, g);
       sTf = tfMulF32(sTf, safeScale, g);
       log2S = log2SNext;
 

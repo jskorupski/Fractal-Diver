@@ -63,7 +63,8 @@ export const MANDELBULB_SHADER: FractalShaderModule = {
 
     let n = i32(floor(iterFloat));
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
-    let pLen = length(point);
+    let p2 = dot(point, point);
+    let pLen = select(0.0, sqrt(p2), p2 > 4.84);
     let isIntPow = abs(safePower - round(safePower)) < 1e-5 && safePower >= 1.0 && safePower <= 24.0;
     let intPow = i32(round(safePower));
     let sinPPi = preA.x;
@@ -239,7 +240,8 @@ export const MANDELBULB_SHADER: FractalShaderModule = {
 
     let n = i32(floor(iterFloat));
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
-    let pLen = length(pt.hi);
+    let p2 = dot(pt.hi, pt.hi);
+    let pLen = select(0.0, sqrt(p2), p2 > 4.84);
     let isIntPow = abs(safePower - round(safePower)) < 1e-5 && safePower >= 1.0 && safePower <= 24.0;
     let intPow = i32(round(safePower));
     let hasTilt = abs(tilt) > 1e-6;

@@ -4296,5 +4296,103 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       const exactFrac = Math.fround(5.9604645e-8) + Math.fround(3.45e-15) + Math.fround(1e-8);
       expect(Math.abs((gotFrac.x + gotFrac.y) - exactFrac)).toBeLessThan(1e-18);
     });
+
+    it('preserves strict numerical parity for df64/TF72 zero-loss fast paths across Julia, Mandelbulb, Sierpinski, Mandelbox, and Menger', () => {
+      // 1. Structural assertions on optimized kernels
+      expect(wgslDf64Code).toContain('var derivSq');
+      expect(wgslDf64Code).not.toContain('2.0 * sqrt(r2Approx) * derivative');
+      expect(wgslF32Code).toContain('p2 > 4.84');
+      expect(wgslDf64Code).toContain('p2 > 4.84');
+      expect(wgslF32Code).toContain('p2 > 4.0');
+      expect(wgslDf64Code).toContain('p2 > 4.0');
+      expect(wgslDf64Code).toContain('1e-5 * (abs(zx.x) + abs(zy.x)) + 1e-30');
+      expect(wgslDf64Code).toContain('fixR2.x * 1.02 + 1e-5');
+      expect(wgslDf64Code).toContain('minR2.x * 0.98 - 1e-5');
+      expect(wgslDf64Code).toContain('tfSplitScale');
+      expect(wgslDf64Code).toContain('earlyOutScale');
+      expect(wgslF32Code).toContain('earlyOutScale');
+      expect(wgslDf64Code).not.toMatch(/\bfma\s*\(/);
+      const localDf64FmaCode = getWgslCode(getRenderFractalDf64(true));
+      expect(localDf64FmaCode).toMatch(/\bfma\s*\(/);
+
+      // 2. Numerical parity (f32Mode DF64/TF72 vs float64 CPU DE & reference DF64)
+      const { vec3, df3, getJuliaDf64, getMandelbulbDf64, getSierpinskiDf64, getMandelboxDf64, getMengerSpongeTf } = shaderF32;
+      const modFma = compileWGSLModule(localDf64FmaCode, { f32Mode: true });
+
+      // Julia df64 derivSq: macro + deep zoom + near-origin critical orbit
+      for (const [pt, zoom, iter] of [
+        [[0.24, -0.18, 0.15], 1.0, 28.0],
+        [[0.24, -0.18, 0.15], 1e8, 48.0],
+        [[0.0, 0.0, 0.0], 1.0, 12.0],
+        [[2.35, -0.1, 0.1], 1.0, 12.0],
+      ] as Array<[[number, number, number], number, number]>) {
+        const o = splitOrigin3(pt, vec3);
+        const oFma = splitOrigin3(pt, modFma.vec3);
+        const got = getJuliaDf64(df3(o.hi, o.lo), vec3(-0.8, 0.156, 0.1), iter, Math.log2(zoom), 0.0, 96.0, 0);
+        const gotFma = modFma.getJuliaDf64(modFma.df3(oFma.hi, oFma.lo), modFma.vec3(-0.8, 0.156, 0.1), iter, Math.log2(zoom), 0.0, 96.0, 0);
+        const ref = evalFractalDE64(2, pt, { param1: 0.1, param2: -0.8, param3: 0.156 }, iter) * zoom;
+        expect(Number.isFinite(got.x)).toBe(true);
+        expect(Math.abs(got.x - ref)).toBeLessThan(Math.max(1e-3, Math.abs(ref) * 1e-3));
+        expect(Math.abs(gotFma.x - got.x)).toBeLessThan(Math.max(1e-3, Math.abs(got.x) * 1e-3));
+      }
+
+      // Mandelbulb deferred pLen sqrt (inside and right across 2.2^2 = 4.84 boundary)
+      for (const pt of [[0.3, -0.2, -0.8], [2.19, 0.0, 0.0], [2.21, 0.0, 0.0], [0.1, 0.1, -0.9854886466366202]] as Array<[number, number, number]>) {
+        const o = splitOrigin3(pt, vec3);
+        const got = getMandelbulbDf64(df3(o.hi, o.lo), 8.0, 0.0, 0.0, 10.0, 0.0, 0.0, 96.0, 0);
+        const ref = evalFractalDE64(0, pt, { param1: 8.0, param2: 0.0, param3: 0.0 }, 10.0);
+        expect(Math.abs(got.x - ref)).toBeLessThan(Math.max(1e-4, Math.abs(ref) * 1e-3));
+      }
+
+      // Sierpinski df64 fold-plane fast sign filter: test points RIGHT ON x+y=0, x+z=0, y+z=0 with sub-ULP offsets
+      for (const pt of [
+        [0.5, -0.5 + 1e-10, 0.3],
+        [0.5, -0.5 - 1e-10, 0.3],
+        [0.4, 0.25, -0.4 + 1e-10],
+        [0.4, 0.25, -0.4 - 1e-10],
+        [0.2, 0.35, -0.35 + 1e-10],
+        [0.2, 0.35, -0.35 - 1e-10],
+        [1.0, 1.0, 1.0],
+      ] as Array<[number, number, number]>) {
+        const o = splitOrigin3(pt, vec3);
+        const got = getSierpinskiDf64(df3(o.hi, o.lo), 1.75, 0.0, 1.0, 18.0, 0.0, 0.0, 4.0, 0);
+        const ref = evalFractalDE64(3, pt, { param1: 1.75, param2: 0.0, param3: 1.0 }, 18.0);
+        expect(Number.isFinite(got.x)).toBe(true);
+        expect(Math.abs(got.x - ref)).toBeLessThan(Math.max(1e-4, Math.abs(ref) * 1e-3));
+      }
+
+      // Mandelbox df64 sphere-fold annulus guard: strictly inside minR2, on minR2, mid-annulus, on fixR2, outside fixR2
+      const mbxMinR = 0.25;
+      const mbxFixR = 1.0;
+      for (const pt of [
+        [0.05, 0.05, 0.05], // strictly inside minR2 (0.0075 < 0.0625)
+        [mbxMinR - 1e-7, 0.0, 0.0],
+        [mbxMinR + 1e-7, 0.0, 0.0],
+        [0.6, 0.1, -0.1], // mid-annulus
+        [mbxFixR - 1e-7, 0.0, 0.0],
+        [mbxFixR + 1e-7, 0.0, 0.0],
+        [1.8, -1.6, 0.9], // box-folded to within annulus / outside
+      ] as Array<[number, number, number]>) {
+        const o = splitOrigin3(pt, vec3);
+        const got = getMandelboxDf64(df3(o.hi, o.lo), 2.0, mbxMinR, mbxFixR, 18.0, 0.0, 0.0, 48.0, 0);
+        const ref = evalFractalDE64(4, pt, { param1: 2.0, param2: mbxMinR, param3: mbxFixR }, 18.0);
+        expect(Number.isFinite(got.x)).toBe(true);
+        expect(Math.abs(got.x - ref)).toBeLessThan(Math.max(1e-4, Math.abs(ref) * 2e-3));
+      }
+
+      // Menger TF72 hoisted tfSplitScale & earlyOutScale parity across SPLIT, FMA, and CPU at 1e12x
+      const mengerPt: [number, number, number] = [-0.7315421429653923, 0.36328085691575723, -0.9434240754588102];
+      const fScale = Math.fround(3.48);
+      const om = splitOrigin3(mengerPt, vec3);
+      const omf = splitOrigin3(mengerPt, modFma.vec3);
+      for (const zoom of [1.0, 1e6, 1e12]) {
+        const log2Z = Math.log2(zoom);
+        const gotSplit = getMengerSpongeTf(om.hi, om.lo, om.sub, vec3(0, 0, 0), fScale, 1.0, 0.0, 20.0, log2Z, 0.0, 8.0, 0);
+        const gotFma = modFma.getMengerSpongeTf(omf.hi, omf.lo, omf.sub, modFma.vec3(0, 0, 0), fScale, 1.0, 0.0, 20.0, log2Z, 0.0, 8.0, 0);
+        const ref = evalFractalDE64(1, mengerPt, { param1: 3.48, param2: 1.0, param3: 0.0 }, 20.0) * zoom;
+        expect(Math.abs(gotSplit.x - ref)).toBeLessThan(Math.max(1e-4, Math.abs(ref) * 1e-4));
+        expect(Math.abs(gotFma.x - gotSplit.x)).toBeLessThan(Math.max(1e-5, Math.abs(gotSplit.x) * 1e-5));
+      }
+    });
   });
 });

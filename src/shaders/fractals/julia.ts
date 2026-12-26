@@ -37,7 +37,8 @@ export const JULIA_SHADER: FractalShaderModule = {
 
     let n = i32(floor(iterFloat));
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
-    let pLen = length(point);
+    let p2 = dot(point, point);
+    let pLen = select(0.0, sqrt(p2), p2 > 4.0);
     let log2ConeWorld = select(0.0, log2(max(1e-30, coneWorld)), coneWorld > 0.0);
 
     var hasBlend = false;
@@ -108,14 +109,15 @@ export const JULIA_SHADER: FractalShaderModule = {
     var zx2 = dfSqr(zx, g);
     var zy2 = dfSqr(zy, g);
     var zz2 = dfSqr(zz, g);
-    var derivative: f32 = 1.0;
+    var derivSq: f32 = 1.0;
     var derivLog2: f32 = 0.0;
     var r2Approx = max(0.0, (zx2.x + zy2.x) + zz2.x);
     var orbitTrap: f32 = r2Approx;
 
     let n = i32(floor(iterFloat));
     let sf = smoothstep(0.0, 1.0, fract(iterFloat));
-    let pLen = length(pt.hi);
+    let p2 = dot(pt.hi, pt.hi);
+    let pLen = select(0.0, sqrt(p2), p2 > 4.0);
     let log2ConeWorld = select(0.0, log2(max(1e-30, coneWorld)), coneWorld > 0.0);
 
     var hasBlend = false;
@@ -126,24 +128,24 @@ export const JULIA_SHADER: FractalShaderModule = {
     for (var i: i32 = 0; i < 568; i = i + 1) {
       if (r2Approx > 16.0) { break; }
       if (coneWorld > 0.0 && i >= 2 && r2Approx > 4.0) {
-        let log2DerivWorld = log2(max(1e-30, derivative)) + derivLog2 - log2Zoom;
+        let log2DerivWorld = 0.5 * log2(max(1e-36, derivSq)) + derivLog2 - log2Zoom;
         if (log2DerivWorld + log2ConeWorld > log2KEscape) { break; }
       }
       if (i == n) {
         if (sf < 1e-5) { break; }
         let prevRDf = dfSqrt(dfAdd(dfAdd(zx2, zy2, g), zz2, g), g);
-        dPrev = hubbardDouadyDistWithScale(prevRDf.x, prevRDf.y, derivative, derivLog2, pLen, log2Zoom, zoomScale, 0.5, 0.2, 2.0, 1.8, g);
+        dPrev = hubbardDouadyDistWithScale(prevRDf.x, prevRDf.y, sqrt(derivSq), derivLog2, pLen, log2Zoom, zoomScale, 0.5, 0.2, 2.0, 1.8, g);
         trapPrev = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
         hasBlend = true;
         blendW = sf;
       }
 
-      if (derivative > 1e18) {
-        derivative = derivative * POW2_NEG60;
-        derivLog2 = derivLog2 + 60.0;
+      if (derivSq > 1e18) {
+        derivSq = derivSq * POW2_NEG60;
+        derivLog2 = derivLog2 + 30.0;
       }
 
-      derivative = max(1e-20, 2.0 * sqrt(r2Approx) * derivative);
+      derivSq = select(max(1e-36, 4.0 * r2Approx * derivSq), 1e-36, r2Approx < 1e-36);
       let nx = dfAddF32(dfSub(dfSub(zx2, zy2, g), zz2, g), constant.x, g);
       let ny = dfAddF32(dfMul(zx, zy, g) * 2.0, constant.y, g);
       let nz = dfAddF32(dfMul(zx, zz, g) * 2.0, constant.z, g);
@@ -160,7 +162,7 @@ export const JULIA_SHADER: FractalShaderModule = {
     }
 
     let rDf = dfSqrt(dfAdd(dfAdd(zx2, zy2, g), zz2, g), g);
-    let dCurr = hubbardDouadyDistWithScale(rDf.x, rDf.y, derivative, derivLog2, pLen, log2Zoom, zoomScale, 0.5, 0.2, 2.0, 1.8, g);
+    let dCurr = hubbardDouadyDistWithScale(rDf.x, rDf.y, sqrt(derivSq), derivLog2, pLen, log2Zoom, zoomScale, 0.5, 0.2, 2.0, 1.8, g);
     let trapCurr = clamp(sqrt(max(0.0, orbitTrap)) / 2.0, 0.0, 1.0);
     if (hasBlend) {
       return vec2<f32>(mix(dPrev, dCurr, blendW), mix(trapPrev, trapCurr, blendW));
