@@ -131,7 +131,14 @@ export function useWallpaperExport({
     } catch (e) {
       console.error('Screenshot failed', e);
       if (isMountedRef.current) {
-        showCaptureError('Wallpaper export failed — WebGPU unavailable or GPU busy.');
+        const msg = e instanceof Error ? e.message : String(e ?? '');
+        const isChunkErr =
+          /chunk|dynamically imported module|importing a module script failed/i.test(msg);
+        showCaptureError(
+          isChunkErr
+            ? 'App updated — reload the page to export wallpapers.'
+            : 'Wallpaper export failed — WebGPU unavailable or GPU busy.',
+        );
       }
     } finally {
       isCapturingRef.current = false;

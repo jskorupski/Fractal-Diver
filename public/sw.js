@@ -43,6 +43,17 @@ function isCriticalShellUrl(url) {
   return url === '/' || url === '/index.html' || url.startsWith('/assets/');
 }
 
+function isCacheableAssetResponse(pathname, response) {
+  if (!response?.ok || response.type !== 'basic') return false;
+  const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
+  if (pathname.startsWith('/assets/')) {
+    if (contentType.includes('text/html')) return false;
+    if (/\.(m?js)$/i.test(pathname) && !contentType.includes('javascript')) return false;
+    if (/\.css$/i.test(pathname) && !contentType.includes('text/css')) return false;
+  }
+  return true;
+}
+
 self.addEventListener('install', (event) => {
   if (IS_DEV_SERVER) {
     event.waitUntil(self.skipWaiting());
@@ -129,7 +140,13 @@ self.addEventListener('fetch', (event) => {
           );
           if (networkResponse?.ok) {
             const cleanResponse = await stripRedirectFlag(networkResponse);
-            await shellCache.put('/', cleanResponse.clone());
+            const contentType = (cleanResponse.headers?.get?.('content-type') || '').toLowerCase();
+            if (
+              (url.pathname === '/' || url.pathname === '/index.html') &&
+              contentType.includes('text/html')
+            ) {
+              await shellCache.put('/', cleanResponse.clone());
+            }
             return cleanResponse;
           }
         } catch {
@@ -165,7 +182,7 @@ self.addEventListener('fetch', (event) => {
 
       try {
         const response = await fetch(request);
-        if (response?.ok && response.type === 'basic') {
+        if (isCacheableAssetResponse(url.pathname, response)) {
           const cleanResponse = await stripRedirectFlag(response);
           const targetCacheName = APP_SHELL_URLS.includes(url.pathname)
             ? SHELL_CACHE

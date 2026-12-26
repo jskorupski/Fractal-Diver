@@ -7,6 +7,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import FractalCanvas from './components/FractalCanvas';
 import { AnchorReticle, type AnchorReticleHandle } from './components/AnchorReticle';
 import { CameraRail } from './components/CameraRail';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { InteractionInstructions } from './components/InteractionInstructions';
 import { StudioDock } from './components/StudioDock';
 import { UtilityBar } from './components/UtilityBar';
@@ -468,9 +469,11 @@ export default function App() {
       </p>
       <AnchorReticle ref={reticleRef} />
       {(overlays.helpOpen || helpMounted) && (
-        <Suspense fallback={null}>
-          <HelpDialog open={overlays.helpOpen} onClose={overlays.handleCloseHelp} />
-        </Suspense>
+        <ErrorBoundary variant="overlay" onDismiss={overlays.handleCloseHelp}>
+          <Suspense fallback={null}>
+            <HelpDialog open={overlays.helpOpen} onClose={overlays.handleCloseHelp} />
+          </Suspense>
+        </ErrorBoundary>
       )}
       <WallpaperOverlay
         isCapturing={wallpaper.isCapturing}
@@ -509,31 +512,34 @@ export default function App() {
         onHideUi={handleHideUi}
       />
       {!isTestMode && (overlays.debugExpanded || debugMounted) && (
-        <Suspense fallback={null}>
-          <DebugPanel
-            expanded={overlays.debugExpanded}
-            onClose={overlays.handleCloseDebug}
-            currentInteractiveIterations={adaptation.interactiveIterations}
-            currentSettledIterations={adaptation.settledIterations}
-            settleTimeRef={timing.settleTimeRef}
-            fractalType={views.fractalType}
-            renderCountRef={timing.renderCountRef}
-            fpsRef={timing.fpsRef}
-            dprRef={viewport.dprRef}
-            tileCountRef={timing.tileCountRef}
-            gpuTierId={tierInfo?.id}
-            activeDf64={activeDf64}
-            df64Kernel={df64Kernel ?? undefined}
-            viewportSize={viewport.viewportSize}
-            isInteracting={overlays.debugExpanded && timing.activeInteracting}
-            isSettledQualityLocked={timing.isSettledQualityLocked}
-            performanceKnobs={performanceKnobs}
-            onUpdateKnobs={timing.handleUpdateDebugKnobs}
-            onResetKnobs={timing.handleResetDebugKnobs}
-          />
-        </Suspense>
+        <ErrorBoundary variant="overlay" onDismiss={overlays.handleCloseDebug}>
+          <Suspense fallback={null}>
+            <DebugPanel
+              expanded={overlays.debugExpanded}
+              onClose={overlays.handleCloseDebug}
+              currentInteractiveIterations={adaptation.interactiveIterations}
+              currentSettledIterations={adaptation.settledIterations}
+              settleTimeRef={timing.settleTimeRef}
+              fractalType={views.fractalType}
+              renderCountRef={timing.renderCountRef}
+              fpsRef={timing.fpsRef}
+              dprRef={viewport.dprRef}
+              tileCountRef={timing.tileCountRef}
+              gpuTierId={tierInfo?.id}
+              activeDf64={activeDf64}
+              df64Kernel={df64Kernel ?? undefined}
+              viewportSize={viewport.viewportSize}
+              isInteracting={overlays.debugExpanded && timing.activeInteracting}
+              isSettledQualityLocked={timing.isSettledQualityLocked}
+              performanceKnobs={performanceKnobs}
+              onUpdateKnobs={timing.handleUpdateDebugKnobs}
+              onResetKnobs={timing.handleResetDebugKnobs}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
-      <FractalCanvas
+      <ErrorBoundary variant="canvas">
+        <FractalCanvas
         {...views.currentView}
         cameraPosition={position}
         focusDist={focusDist}
@@ -577,7 +583,8 @@ export default function App() {
         onDoubleClick={interaction.handleDoubleClick}
         cameraJumpId={views.cameraJumpId}
         wallSlideId={(views.currentView as { orbitWallSlideId?: number } | undefined)?.orbitWallSlideId}
-      />
+        />
+      </ErrorBoundary>
       <StudioDock
         dockOverlayRef={overlays.dockOverlayRef}
         fractalType={views.fractalType}

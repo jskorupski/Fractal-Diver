@@ -156,8 +156,21 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     expect(sitemap).toContain('Warm-gold 3D Julia');
 
     const headers = fs.readFileSync(path.join(PUBLIC_DIR, '_headers'), 'utf8');
+    expect(headers).toContain('Strict-Transport-Security: max-age=31536000; includeSubDomains');
     expect(headers).toContain('X-Content-Type-Options: nosniff');
     expect(headers).toContain('/\n  Cache-Control: no-cache, no-store, must-revalidate');
+    for (const iconPath of [
+      '/favicon-32x32.png',
+      '/favicon-48x48.png',
+      '/icon-maskable.svg',
+      '/icon-192.png',
+      '/icon-512.png',
+      '/icon-maskable-192.png',
+      '/icon-maskable-512.png',
+      '/apple-touch-icon.png',
+    ]) {
+      expect(headers).toContain(`${iconPath}\n  Cache-Control: public, max-age=604800`);
+    }
     expect(headers).toContain('/index.html\n  Cache-Control: no-cache, no-store, must-revalidate');
     expect(headers).toContain('/sw.js');
     expect(headers).toContain('Service-Worker-Allowed: /');
