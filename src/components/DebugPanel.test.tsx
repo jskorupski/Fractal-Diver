@@ -216,4 +216,22 @@ describe('DebugPanel', () => {
     rerender(<DebugPanel {...baseProps} fractalType={2} dprRef={{ current: 0.5 }} />);
     expect(screen.getByText('0.50×')).toBeInTheDocument();
   });
+
+  it('displays full Menger Sponge name without truncation and pauses 2Hz poll when settled & locked', () => {
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const { rerender } = render(
+      <DebugPanel {...baseProps} fractalType={1} isSettledQualityLocked={true} isInteracting={false} />,
+    );
+
+    const worldVal = screen.getByText('Menger Sponge');
+    expect(worldVal.className).not.toContain('truncate');
+    expect(worldVal.parentElement?.className).toContain('col-span-2');
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+
+    rerender(
+      <DebugPanel {...baseProps} fractalType={1} isSettledQualityLocked={false} isInteracting={false} />,
+    );
+    expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 500);
+    setIntervalSpy.mockRestore();
+  });
 });

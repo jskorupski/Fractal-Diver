@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { STOP_HUD_PROPS } from '../utils/theme';
 import { Icon } from './Icons';
 import { ShareStatusPopover } from './ShareStatusPopover';
@@ -69,7 +69,50 @@ export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
   onResetView,
   onToggleDebug,
   onHideUi,
-}) => (
+}) => {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const getMenuItems = (): HTMLElement[] => {
+    if (!menuRef.current) return [];
+    return Array.from(
+      menuRef.current.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).filter(
+      (el) =>
+        el.getAttribute('aria-hidden') !== 'true' &&
+        window.getComputedStyle(el).display !== 'none',
+    );
+  };
+
+  useEffect(() => {
+    if (!overflowOpen) return;
+    const rafItems = getMenuItems();
+    rafItems[0]?.focus();
+  }, [overflowOpen]);
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Tab') {
+      onCloseOverflow();
+      return;
+    }
+    const items = getMenuItems();
+    if (items.length === 0) return;
+    const curIdx = items.findIndex((el) => el === document.activeElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(curIdx + 1) % items.length]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(curIdx - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
+
+  return (
   <>
     {uiHidden && (
       <div data-nosnippet="" className="contents">
@@ -158,6 +201,7 @@ export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
           data-testid="more-menu-button"
           onClick={onToggleOverflow}
           aria-label="More options"
+          aria-haspopup="menu"
           aria-expanded={overflowOpen}
           title="More options"
           className={`${NAV_BTN_CLS} ${overflowOpen || debugExpanded ? 'fd-accent-pill' : ''}`}
@@ -176,11 +220,17 @@ export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
 
       {overflowOpen && (
         <div
+          ref={menuRef}
           data-testid="overflow-menu"
+          role="menu"
+          aria-label="More options"
+          onKeyDown={handleMenuKeyDown}
           className="absolute top-full right-0 mt-2.5 w-56 max-w-[calc(100vw-1.75rem)] p-2 fd-surface-panel animate-in fade-in z-40 flex flex-col gap-0.5"
         >
           <button
             type="button"
+            role="menuitem"
+            tabIndex={-1}
             onClick={() => {
               onCloseOverflow();
               onCopyShareLink();
@@ -194,6 +244,8 @@ export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
 
           <button
             type="button"
+            role="menuitem"
+            tabIndex={-1}
             onClick={() => {
               onCloseOverflow();
               onResetView();
@@ -211,6 +263,8 @@ export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
           {!isTestMode && (
             <button
               type="button"
+              role="menuitem"
+              tabIndex={-1}
               onClick={() => {
                 onCloseOverflow();
                 onToggleDebug();
@@ -229,6 +283,8 @@ export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
 
           <button
             type="button"
+            role="menuitem"
+            tabIndex={-1}
             onClick={() => {
               onCloseOverflow();
               onHideUi();
@@ -247,6 +303,8 @@ export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
             href="https://github.com/jskorupski/Fractal-Diver"
             target="_blank"
             rel="noopener noreferrer"
+            role="menuitem"
+            tabIndex={-1}
             aria-label="Source Code on GitHub"
             onClick={onCloseOverflow}
             className="fd-focus fd-menu-item fd-muted"
@@ -258,4 +316,5 @@ export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
       )}
     </div>
   </>
-));
+  );
+});

@@ -45,7 +45,7 @@ flowchart LR
 
 - **Six Fractal Worlds (`src/fractals/catalog.ts`)**: Each world exposes three sculpted geometry sliders calibrated over coherent ranges alongside adaptive **Primary** and **Accent** colors (and an adaptive live SVG specimen emblem).
 - **Four-Tab Sculpt Panel (`src/components/ParameterControls.tsx`)**:
-  - **Form**: Per-world geometry sliders (`param1`–`param3`) and camera-preserving **Reset**.
+  - **Form**: Per-world geometry sliders (`param1`–`param3`) and undoable, camera-preserving **Reset**.
   - **Color**: Always-open inline color studio (`FolioColorPicker.tsx` w/ 2D S×V plane, Hue slider, curated swatches & `#RRGGBB` input) switched via the compact **Prim | ⇄ | Acc | Fog | Sky** target strip, plus one-click **Swap** between Primary and Accent.
   - **Light**: **Key | Fine** sub-toggle dividing **Key** (**Key Intensity**, **Fill Intensity**, **Ambient**, **Exposure**) from **Fine** (**Specular**, **Spec Power**, **Rim Light**) so every tab stays scroll-free.
   - **Atmos**: **Ambient Occlusion** switch + **AO Strength**, and **Distance Fog** switch + **Fog Density** / **Fog Start**.

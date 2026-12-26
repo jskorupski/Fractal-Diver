@@ -342,5 +342,48 @@ describe('ParameterControls', () => {
       fireEvent.change(screen.getByLabelText('Fog Density'), { target: { value: '0.5' } });
       expect(onUpdateRenderConfig).toHaveBeenCalledWith({ atmosphere: { fogDensity: 0.5 } });
     });
+
+    it('implements WAI-ARIA tablist/tabpanel associations, roving tabIndex, and Arrow/Home/End keyboard switching', () => {
+      render(
+        <ParameterPanel
+          fractalType={0}
+          parameters={FRACTAL_CONFIGS['0']!.parameters}
+          enabled={true}
+          onUpdate={vi.fn()}
+          isDragging={false}
+          draggingParam={null}
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
+        />,
+      );
+
+      const formTab = screen.getByRole('tab', { name: 'Form' });
+      const colorTab = screen.getByRole('tab', { name: 'Color' });
+      const atmosTab = screen.getByRole('tab', { name: 'Atmos' });
+
+      expect(formTab).toHaveAttribute('tabindex', '0');
+      expect(colorTab).toHaveAttribute('tabindex', '-1');
+      const formPanel = screen.getByRole('tabpanel');
+      expect(formTab.getAttribute('aria-controls')).toBe(formPanel.id);
+      expect(formPanel.getAttribute('aria-labelledby')).toBe(formTab.id);
+
+      formTab.focus();
+      fireEvent.keyDown(formTab, { key: 'ArrowRight' });
+      expect(colorTab).toHaveAttribute('aria-selected', 'true');
+      expect(colorTab).toHaveAttribute('tabindex', '0');
+      expect(document.activeElement).toBe(colorTab);
+
+      fireEvent.keyDown(colorTab, { key: 'End' });
+      expect(atmosTab).toHaveAttribute('aria-selected', 'true');
+      expect(document.activeElement).toBe(atmosTab);
+
+      fireEvent.keyDown(atmosTab, { key: 'Home' });
+      expect(formTab).toHaveAttribute('aria-selected', 'true');
+      expect(document.activeElement).toBe(formTab);
+
+      fireEvent.keyDown(formTab, { key: 'ArrowLeft' });
+      expect(atmosTab).toHaveAttribute('aria-selected', 'true');
+      expect(document.activeElement).toBe(atmosTab);
+    });
   });
 });

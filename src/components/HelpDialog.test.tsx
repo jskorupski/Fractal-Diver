@@ -38,14 +38,21 @@ describe('HelpDialog', () => {
     expect(document.activeElement).toBe(closeBtn);
     expect(screen.getByText(/Save & Share/i)).toBeInTheDocument();
 
-    // Switching to Touch mode reveals touch gesture bindings
+    // Switching to Touch mode reveals touch gesture bindings with non-truncating stacked mobile rows
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /^Touch$/i }));
     });
     expect(screen.getByText(/2-finger pinch/i)).toBeInTheDocument();
+    const dialog = screen.getByTestId('help-dialog') as HTMLDialogElement;
+    dialog.querySelectorAll('dt span:not([aria-hidden])').forEach((label) => {
+      expect(label.className).not.toContain('truncate');
+    });
+    dialog.querySelectorAll('dl > div').forEach((row) => {
+      expect(row.className).toContain('flex-col');
+      expect(row.className).toContain('sm:flex-row');
+    });
 
     // Header stays sticky and scroll container is not stripped of scrollbars
-    const dialog = screen.getByTestId('help-dialog') as HTMLDialogElement;
     expect(dialog.querySelector('.sticky')).not.toBeNull();
     expect(dialog.querySelector('.no-scrollbar')).toBeNull();
 

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { getFractalDefinition } from '../fractals/catalog';
 import {
   DEFAULT_RENDER_CONFIG,
@@ -160,6 +160,8 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = React.memo(({
   const [lightSubTab, setLightSubTab] = useState<LightSubTab>('key');
   const [activeColorKey, setActiveColorKey] = useState<ColorKey>('baseColor');
   const pickerId = useId();
+  const tabsIdPrefix = useId();
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (!enabled) setActiveColorKey('baseColor');
@@ -220,6 +222,21 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = React.memo(({
 
   const activeColorMeta = COLOR_WELL_META[activeColorKey];
   const activeColorBinding = colorValueMap[activeColorKey];
+  const getTabId = (tabId: SculptTab) => `${tabsIdPrefix}-tab-${tabId}`;
+  const getPanelId = (tabId: SculptTab) => `${tabsIdPrefix}-panel-${tabId}`;
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % SCULPT_TABS.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + SCULPT_TABS.length) % SCULPT_TABS.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = SCULPT_TABS.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const nextTab = SCULPT_TABS[nextIdx];
+    setActiveTab(nextTab.id);
+    tabRefs.current[nextIdx]?.focus();
+  };
 
   return (
     <DockPanelShell
@@ -251,26 +268,41 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = React.memo(({
         aria-label="Sculpt sections"
         className={`fd-seg grid grid-cols-4 w-full transition-opacity ${fadeOthers}`}
       >
-        {SCULPT_TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            className={`fd-focus min-h-9 sm:min-h-7 text-[11px] font-medium transition-colors cursor-pointer ${
-              activeTab === tab.id
-                ? 'fd-accent-pill font-semibold'
-                : 'fd-muted hover:text-white hover:bg-white/5'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+        {SCULPT_TABS.map((tab, idx) => {
+          const isSelected = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              ref={(el) => {
+                tabRefs.current[idx] = el;
+              }}
+              id={getTabId(tab.id)}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              aria-controls={getPanelId(tab.id)}
+              tabIndex={isSelected ? 0 : -1}
+              onClick={() => setActiveTab(tab.id)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
+              className={`fd-focus min-h-9 sm:min-h-7 text-[11px] font-medium transition-colors cursor-pointer ${
+                isSelected
+                  ? 'fd-accent-pill font-semibold'
+                  : 'fd-muted hover:text-white hover:bg-white/5'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
       </div>
 
       {activeTab === 'form' && (
-        <div className="flex flex-col gap-3">
+        <div
+          id={getPanelId('form')}
+          role="tabpanel"
+          aria-labelledby={getTabId('form')}
+          className="flex flex-col gap-3"
+        >
           {specs.map((spec) => (
             <VernierSlider
               key={spec.key}
@@ -292,7 +324,12 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = React.memo(({
       )}
 
       {activeTab === 'color' && (
-        <div className="flex flex-col gap-2.5">
+        <div
+          id={getPanelId('color')}
+          role="tabpanel"
+          aria-labelledby={getTabId('color')}
+          className="flex flex-col gap-2.5"
+        >
           <div
             role="group"
             aria-label="Color targets"
@@ -354,7 +391,12 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = React.memo(({
       )}
 
       {activeTab === 'light' && (
-        <div className="flex flex-col gap-2.5">
+        <div
+          id={getPanelId('light')}
+          role="tabpanel"
+          aria-labelledby={getTabId('light')}
+          className="flex flex-col gap-2.5"
+        >
           <div
             role="group"
             aria-label="Light controls"
@@ -481,7 +523,12 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = React.memo(({
       )}
 
       {activeTab === 'atmosphere' && (
-        <div className="flex flex-col gap-2.5">
+        <div
+          id={getPanelId('atmosphere')}
+          role="tabpanel"
+          aria-labelledby={getTabId('atmosphere')}
+          className="flex flex-col gap-2.5"
+        >
           <div className={`flex items-center justify-between gap-2 transition-opacity ${fadeOthers}`}>
             <span className="text-xs font-medium fd-muted">Ambient Occlusion</span>
             <button

@@ -28,6 +28,7 @@ interface UseGlobalShortcutsOptions {
     | 'paramsEnabled'
     | 'slicerExpanded'
     | 'overflowOpen'
+    | 'debugExpanded'
     | 'uiHidden'
     | 'closeOverlays'
     | 'setUiHidden'
@@ -81,6 +82,7 @@ export function useGlobalShortcuts({
     paramsEnabled,
     slicerExpanded,
     overflowOpen,
+    debugExpanded,
     uiHidden,
     closeOverlays,
     setUiHidden,
@@ -131,11 +133,13 @@ export function useGlobalShortcuts({
           paramsEnabled ||
           slicerExpanded ||
           overflowOpen ||
+          debugExpanded ||
           uiHidden
         ) {
           e.preventDefault();
           const hadOverflow = overflowOpen;
           closeOverlays();
+          setDebugExpanded(false);
           setUiHidden(false);
           if (hadOverflow) moreButtonRef.current?.focus();
         } else if (navMode === 'fly') {
@@ -168,13 +172,15 @@ export function useGlobalShortcuts({
         (plain && !e.shiftKey && e.key === 'Backspace') ||
         (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key === 'ArrowLeft')
       ) {
-        if (viewHistoryRef.current.length > 0) once(handleStepBack);
+        e.preventDefault();
+        if (viewHistoryRef.current.length > 0 && !e.repeat) handleStepBack();
       } else if (
         (mod && e.shiftKey && k === 'z') ||
         (mod && !e.shiftKey && k === 'y') ||
         (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key === 'ArrowRight')
       ) {
-        if (redoHistoryRef.current.length > 0) once(handleStepForward);
+        e.preventDefault();
+        if (redoHistoryRef.current.length > 0 && !e.repeat) handleStepForward();
       } else if (k === 'd' && e.altKey && !e.metaKey && !e.ctrlKey) {
         once(() => {
           setOverflowOpen(false);
@@ -247,6 +253,7 @@ export function useGlobalShortcuts({
     moreButtonRef,
     navMode,
     overflowOpen,
+    debugExpanded,
     paramsEnabled,
     redoHistoryRef,
     resetView,

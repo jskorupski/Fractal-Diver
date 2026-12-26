@@ -201,7 +201,7 @@
   .fd-seg > button + button { border-left: 1px solid var(--fd-hairline); }
   .fd-plate-head { position: sticky; top: 0; z-index: 10; background: rgba(14, 13, 15, 0.96); border-bottom: 3px double var(--fd-border); }
   .fd-rail-lbl { font-size: 9px; font-weight: 600; line-height: 1; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fd-ink-muted); }
-  .fd-vernier-readout { position: relative; background: rgba(var(--fd-accent-rgb), 0.05); padding: 5px 2px; }
+  .fd-vernier-readout { position: relative; background: rgba(var(--fd-accent-rgb), 0.05); padding: 5px 1px; }
   .fd-vernier-readout::before,
   .fd-vernier-readout::after {
     content: '';
@@ -433,12 +433,12 @@
   }
 
   .fd-brand-scrim {
-    background: radial-gradient(ellipse 100% 100% at 0% 0%, rgba(10, 9, 10, 0.72) 0%, rgba(10, 9, 10, 0.34) 50%, transparent 96%);
+    background: radial-gradient(ellipse 100% 100% at 0% 0%, rgba(8, 7, 9, 0.84) 0%, rgba(8, 7, 9, 0.46) 54%, transparent 96%);
     contain: layout style paint;
     will-change: opacity;
   }
 
-  .fd-text-shadow { text-shadow: 0 2px 14px rgba(0, 0, 0, 0.75), 0 1px 2px rgba(0, 0, 0, 0.9); }
+  .fd-text-shadow { text-shadow: 0 2px 16px rgba(0, 0, 0, 0.88), 0 1px 3px rgba(0, 0, 0, 0.96); }
   .fd-drag-shadow { text-shadow: 0 1px 8px rgba(0, 0, 0, 0.98); }
 
   .fd-kbd {

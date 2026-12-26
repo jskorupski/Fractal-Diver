@@ -102,7 +102,7 @@ export const CameraRail: React.FC<CameraRailProps> = React.memo(({
         data-testid="scale-readout"
         className={`fd-vernier-readout flex flex-col items-center justify-center text-center transition-opacity ${scaleReadoutOpacityCls}`}
       >
-        <span className="fd-scale-value text-[10px] font-medium fd-ink whitespace-nowrap">
+        <span className="fd-scale-value text-[8.5px] sm:text-[10px] tracking-tighter sm:tracking-normal font-medium fd-ink whitespace-nowrap">
           {scaleReadout.exponent !== undefined ? (
             <>
               {scaleReadout.mantissa}×10<sup>{scaleReadout.exponent}</sup>

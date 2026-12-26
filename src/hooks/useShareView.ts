@@ -96,14 +96,15 @@ export function useShareView({ fractalTypeRef, fractalViewsRef }: UseShareViewOp
       };
 
       const isStandalone = isStandaloneDisplayMode();
-
-      if (win && !isStandalone) {
-        try {
-          win.history.replaceState(null, '', `${win.location.pathname}${hash}`);
-        } catch {
-          // Ignore history restrictions in sandboxed/opaque origins
+      const syncBrowserUrl = () => {
+        if (win && !isStandalone) {
+          try {
+            win.history.replaceState(null, '', `${win.location.pathname}${win.location.search}${hash}`);
+          } catch {
+            // Ignore history restrictions in sandboxed/opaque origins
+          }
         }
-      }
+      };
 
       if (typeof navigator.share === 'function' && win?.matchMedia?.('(pointer: coarse)').matches) {
         try {
@@ -112,6 +113,7 @@ export function useShareView({ fractalTypeRef, fractalViewsRef }: UseShareViewOp
             url: shareUrl,
           });
           if (!isMountedRef.current) return;
+          syncBrowserUrl();
           setFallbackShareUrl(null);
           announceShare('shared', 'Shared');
           return;
@@ -121,6 +123,8 @@ export function useShareView({ fractalTypeRef, fractalViewsRef }: UseShareViewOp
           }
         }
       }
+
+      syncBrowserUrl();
 
       let ok = false;
       try {

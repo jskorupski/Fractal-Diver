@@ -70,6 +70,7 @@ interface DebugPanelProps {
   df64Kernel?: Df64KernelMode;
   viewportSize?: { width: number; height: number };
   isInteracting?: boolean;
+  isSettledQualityLocked?: boolean;
   performanceKnobs: {
     interactiveSteps: number;
     settledSteps: number;
@@ -96,6 +97,7 @@ const DebugPanel = memo(function DebugPanel({
   df64Kernel,
   viewportSize,
   isInteracting = false,
+  isSettledQualityLocked = false,
   performanceKnobs,
   onUpdateKnobs,
   onResetKnobs,
@@ -131,7 +133,7 @@ const DebugPanel = memo(function DebugPanel({
   const updateValues = () => {
     resetPendingSyncRef.current = false;
     const p = propsRef.current;
-    setValues({
+    const next = {
       interactive: p.currentInteractiveIterations,
       settled: p.currentSettledIterations,
       interactiveEpsilon: p.performanceKnobs.interactiveEpsilon,
@@ -143,7 +145,22 @@ const DebugPanel = memo(function DebugPanel({
       dpr: dprRef?.current ?? 1,
       tiles: tileCountRef?.current ?? 1,
       renderCount: renderCountRef.current,
-    });
+    };
+    setValues((prev) =>
+      prev.interactive === next.interactive &&
+      prev.settled === next.settled &&
+      prev.interactiveEpsilon === next.interactiveEpsilon &&
+      prev.settledEpsilon === next.settledEpsilon &&
+      prev.interactiveSteps === next.interactiveSteps &&
+      prev.settledSteps === next.settledSteps &&
+      prev.settleProgress === next.settleProgress &&
+      prev.fps === next.fps &&
+      prev.dpr === next.dpr &&
+      prev.tiles === next.tiles &&
+      prev.renderCount === next.renderCount
+        ? prev
+        : next,
+    );
   };
 
   useEffect(() => {
@@ -160,10 +177,11 @@ const DebugPanel = memo(function DebugPanel({
   useEffect(() => {
     if (!expanded) return;
     updateValues();
+    if (isSettledQualityLocked && !isInteracting) return;
     const id = setInterval(updateValues, 500);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expanded, fractalType]);
+  }, [expanded, fractalType, isSettledQualityLocked, isInteracting]);
 
   useEffect(() => {
     focusedFieldRef.current = null;
@@ -337,7 +355,7 @@ const DebugPanel = memo(function DebugPanel({
             disabled={isReadOnly}
             aria-label="Reset performance overrides"
             title="Reset Auto"
-            className="fd-focus fd-close-btn min-h-8 px-2.5 gap-1 text-[11px] font-medium disabled:opacity-40 disabled:cursor-not-allowed"
+            className="fd-focus fd-close-btn min-h-11 sm:min-h-8 px-3 sm:px-2.5 gap-1 text-[11px] font-medium disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Icon name="reset" size={11} />
             <span>Auto</span>
@@ -346,7 +364,7 @@ const DebugPanel = memo(function DebugPanel({
             type="button"
             onClick={onClose}
             aria-label="Close Debug Panel"
-            className="fd-focus fd-close-btn min-w-6 min-h-6 w-8 h-8"
+            className="fd-focus fd-close-btn min-w-6 min-h-6 w-11 h-11 sm:w-8 sm:h-8"
           >
             <Icon name="close" size={14} />
           </button>
@@ -384,12 +402,12 @@ const DebugPanel = memo(function DebugPanel({
       </div>
 
       <div className="grid grid-cols-2 gap-1.5 mb-3 font-mono text-[11px]">
-        <div className="fd-metric"><span className="fd-subtle">World</span><span className="truncate">{fractalName}</span></div>
+        <div className="fd-metric col-span-2"><span className="fd-subtle">World</span><span>{fractalName}</span></div>
         <div className="fd-metric"><span className="fd-subtle">DPR</span><span className="tabular-nums">{dprLabel}×</span></div>
         <div className="fd-metric"><span className="fd-subtle">Tiles</span><span className="tabular-nums">{values.tiles}×</span></div>
-        <div className="fd-metric">
+        <div className="fd-metric col-span-2">
           <span className="fd-subtle">{gpuTierId ? 'Tier' : 'Buffer'}</span>
-          <span className="truncate tabular-nums">{gpuTierId ?? (physW && physH ? `${physW}×${physH}` : '—')}</span>
+          <span className="tabular-nums">{gpuTierId ?? (physW && physH ? `${physW}×${physH}` : '—')}</span>
         </div>
       </div>
 

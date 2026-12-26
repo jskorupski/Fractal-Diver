@@ -526,6 +526,7 @@ export default function App() {
             df64Kernel={df64Kernel ?? undefined}
             viewportSize={viewport.viewportSize}
             isInteracting={overlays.debugExpanded && timing.activeInteracting}
+            isSettledQualityLocked={timing.isSettledQualityLocked}
             performanceKnobs={performanceKnobs}
             onUpdateKnobs={timing.handleUpdateDebugKnobs}
             onResetKnobs={timing.handleResetDebugKnobs}

@@ -191,4 +191,39 @@ describe('FolioColorPicker', () => {
     expect(setIsDragging).toHaveBeenCalledWith(false);
     expect(setDraggingParam).toHaveBeenCalledWith(null);
   });
+
+  it('invalidates cached SV rect on ancestor .fd-panel-scroll scroll during drag', () => {
+    const rectSpy = vi.fn()
+      .mockReturnValueOnce({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100, x: 0, y: 0, toJSON: () => ({}) })
+      .mockReturnValueOnce({ left: 0, top: 50, width: 200, height: 100, right: 200, bottom: 150, x: 0, y: 50, toJSON: () => ({}) });
+
+    const { getByRole, container } = render(
+      <div className="fd-panel-scroll">
+        <FolioColorPicker
+          id="scroll-picker"
+          label="Primary Tone"
+          paramKey="color-baseColor"
+          value="#ff0000"
+          defaultValue="#d4a373"
+          draggingParam="color-baseColor"
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
+          onChange={vi.fn()}
+        />
+      </div>,
+    );
+    const svPad = getByRole('slider', { name: 'Primary Tone saturation and brightness' });
+    svPad.getBoundingClientRect = rectSpy;
+
+    fireEvent.pointerDown(svPad, { pointerId: 7, pointerType: 'mouse', button: 0, clientX: 100, clientY: 50 });
+    expect(rectSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.pointerMove(svPad, { pointerId: 7, clientX: 150, clientY: 50 });
+    expect(rectSpy).toHaveBeenCalledTimes(1);
+
+    // Scroll ancestor invalidates svRectRef so next pointerMove re-measures
+    fireEvent.scroll(container.querySelector('.fd-panel-scroll')!);
+    fireEvent.pointerMove(svPad, { pointerId: 7, clientX: 150, clientY: 100 });
+    expect(rectSpy).toHaveBeenCalledTimes(2);
+  });
 });

@@ -622,4 +622,27 @@ describe('App Studio HUD & Navigation', () => {
     expect(header?.querySelector('h1')).not.toBeNull();
     expect(header?.querySelector('p [data-nosnippet]')).not.toBeNull();
   });
+
+  it('pushes Undo history on Sculpt Reset and resets qualityOffset to 0', async () => {
+    mockCanvasBounds();
+    render(<App />);
+    const bridge = window.__FRACTAL_DIVER_DEBUG__!;
+
+    await act(async () => {
+      bridge.setView({ parameters: { param1: 12, qualityOffset: 3 } });
+      fireEvent.click(screen.getByTestId('sculpt-toggle'));
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /reset fractal parameters/i }));
+    });
+    expect(bridge.getState().view!.parameters.param1).toBe(8);
+    expect(bridge.getState().view!.parameters.qualityOffset).toBe(0);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('undo-btn'));
+    });
+    expect(bridge.getState().view!.parameters.param1).toBe(12);
+    expect(bridge.getState().view!.parameters.qualityOffset).toBe(3);
+  });
 });

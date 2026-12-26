@@ -459,7 +459,15 @@ export function useFractalViews({
     const curView = fractalViewsRef.current[curType];
     if (!cfg || !curView) return;
     const { param1, param2, param3, baseColor, accentColor } = cfg.parameters;
-    const resetParams = { param1, param2, param3, baseColor, accentColor };
+    const resetParams = { qualityOffset: 0, param1, param2, param3, baseColor, accentColor };
+    const targetCandidate = createWaypoint(curType, {
+      ...curView,
+      parameters: resetParams,
+      renderConfig: DEFAULT_RENDER_CONFIG,
+    });
+    if (isWaypointDistinct(createWaypoint(curType, curView), targetCandidate)) {
+      pushViewToHistory(curType, curView);
+    }
     updateCurrentView({ parameters: resetParams, renderConfig: DEFAULT_RENDER_CONFIG });
     syncInsideForView(
       curType,
@@ -468,7 +476,7 @@ export function useFractalViews({
       withSlicerInvert(curView.slicer, DEFAULT_RENDER_CONFIG),
       interactiveIterationsRef.current,
     );
-  }, [syncInsideForView, updateCurrentView]);
+  }, [pushViewToHistory, syncInsideForView, updateCurrentView]);
 
   const currentView = fractalViews[fractalType];
 

@@ -54,7 +54,7 @@ describe('App Component', () => {
   it('resets the view when the reset button is clicked from the overflow menu', () => {
     render(<App />);
     fireEvent.click(screen.getByTestId('more-menu-button'));
-    const resetButton = screen.getByRole('button', { name: /reset view/i });
+    const resetButton = screen.getByRole('menuitem', { name: /reset view/i });
     
     fireEvent.click(resetButton);
     expect(screen.queryByTestId('overflow-menu')).not.toBeInTheDocument();
@@ -294,7 +294,7 @@ describe('App Component', () => {
     
     // Reset view to ensure we start from default state
     fireEvent.click(screen.getByTestId('more-menu-button'));
-    const resetButton = screen.getByRole('button', { name: /Reset View/i });
+    const resetButton = screen.getByRole('menuitem', { name: /Reset View/i });
     await act(async () => {
       fireEvent.click(resetButton);
     });
@@ -751,7 +751,7 @@ describe('App Component', () => {
       fireEvent.click(screen.getByTestId('more-menu-button'));
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /reset view/i }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /reset view/i }));
     });
     latestProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     expect(latestProps.isInteracting).toBe(true);

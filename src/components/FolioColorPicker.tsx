@@ -120,8 +120,13 @@ export const FolioColorPicker: React.FC<FolioColorPickerProps> = ({
     const invalidateRect = () => {
       svRectRef.current = null;
     };
+    const scrollParent = svRef.current?.closest?.('.fd-panel-scroll') ?? null;
     window.addEventListener('resize', invalidateRect);
-    return () => window.removeEventListener('resize', invalidateRect);
+    scrollParent?.addEventListener('scroll', invalidateRect, { passive: true });
+    return () => {
+      window.removeEventListener('resize', invalidateRect);
+      scrollParent?.removeEventListener('scroll', invalidateRect);
+    };
   }, [dragPart]);
 
   useEffect(() => {

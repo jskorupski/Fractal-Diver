@@ -77,6 +77,7 @@ describe('useShareView', () => {
     const url = writeText.mock.calls[0][0] as string;
     expect(url).toContain('#v=');
     expect(url).not.toContain('utm_source');
+    expect(window.location.search).toBe('?utm_source=test');
     expect(window.location.hash.startsWith('#v=')).toBe(true);
     expect(result.current.shareState).toBe('copied');
     expect(result.current.shareText).toBe('Copied');
@@ -105,6 +106,17 @@ describe('useShareView', () => {
       await result.current.handleCopyShareLink();
     });
     expect(writeText).not.toHaveBeenCalled();
+
+    // Cancelled share sheet must NOT mutate browser URL bar on non-standalone coarse pointer
+    isStandaloneMock = false;
+    window.history.replaceState(null, '', '/?q=keep');
+    nativeShare.mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError'));
+    await act(async () => {
+      await result.current.handleCopyShareLink();
+    });
+    expect(window.location.hash).toBe('');
+    expect(window.location.search).toBe('?q=keep');
+    isStandaloneMock = true;
 
     nativeShare.mockRejectedValueOnce(new Error('Share unavailable'));
     await act(async () => {
