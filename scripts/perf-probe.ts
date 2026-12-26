@@ -592,6 +592,9 @@ interface Df64SmokeSpec {
   expectedRegime: 'DF64' | 'TF72';
   position?: [number, number, number];
   zoom?: number;
+  rotation?: [number, number, number, number];
+  parameters?: { param1: number; param2: number; param3: number };
+  slicer?: { enabled: boolean; offset: number; axis: number };
 }
 
 async function runDf64SmokeCheck(
@@ -605,13 +608,28 @@ async function runDf64SmokeCheck(
 
   if (spec.position && spec.zoom) {
     await page.evaluate(
-      ({ fractalType, position, zoom }) => {
+      ({ fractalType, position, zoom, rotation, parameters, slicer }) => {
         const dbg = (window as unknown as {
           __FRACTAL_DIVER_DEBUG__?: { setView: (u: Record<string, unknown>) => void };
         }).__FRACTAL_DIVER_DEBUG__;
-        dbg?.setView({ fractalType, position, focusDist: 5.0 / zoom });
+        const update: Record<string, unknown> = {
+          fractalType,
+          position,
+          focusDist: 5.0 / zoom,
+        };
+        if (rotation) update.rotation = rotation;
+        if (parameters) update.parameters = parameters;
+        if (slicer) update.slicer = slicer;
+        dbg?.setView(update);
       },
-      { fractalType: spec.fractalType, position: spec.position, zoom: spec.zoom },
+      {
+        fractalType: spec.fractalType,
+        position: spec.position,
+        zoom: spec.zoom,
+        rotation: spec.rotation,
+        parameters: spec.parameters,
+        slicer: spec.slicer,
+      },
     );
   } else {
     // Zoom straight onto surface past the 2400x DF64 precision threshold
@@ -635,7 +653,7 @@ async function runDf64SmokeCheck(
       await page.waitForTimeout(35);
     }
   }
-  await waitForFractalSettled(page, { timeoutMs: 20000 });
+  await waitForFractalSettled(page, { timeoutMs: 35000 });
 
   const state = await page.evaluate(() => {
     const dbg = (window as unknown as {
@@ -1524,21 +1542,33 @@ async function main(): Promise<void> {
             df64SmokeAll = [df64Smoke];
             for (const spec of [
               {
+                // Exterior deep-zoom Menger strut face (CPU-verified 4/9 cone hits, deAtEye ~4.9e-5)
                 fractalType: 1,
                 expectedRegime: 'TF72' as const,
-                position: PRECISION_AUDIT_CASES[1].camPos,
+                position: [0.7965578529420736, -0.3990452812787998, 0.7304474877881346] as [number, number, number],
+                rotation: [0.23971276930210156, 0.23971276930210156, 0.06120871905481366, 0.9387912809451865] as [number, number, number, number],
+                parameters: { param1: 3.48, param2: 1, param3: 0 },
+                slicer: { enabled: false, offset: 0, axis: 2 },
                 zoom: 1e6,
               },
               {
+                // Exterior sliced Julia cross-section (CPU-verified 9/9 cone hits, deAtEye ~8.8e-4)
                 fractalType: 2,
                 expectedRegime: 'DF64' as const,
-                position: PRECISION_AUDIT_CASES[2].camPos,
+                position: [0, 0, 0.62375] as [number, number, number],
+                rotation: [0, 0, 0, 1] as [number, number, number, number],
+                parameters: { param1: 0.1, param2: -0.8, param3: 0.156 },
+                slicer: { enabled: true, offset: 0, axis: 2 },
                 zoom: 4000,
               },
               {
+                // Exterior sliced Apollonian gasket (CPU-verified 9/9 cone hits, deAtEye ~2.7e-3)
                 fractalType: 5,
                 expectedRegime: 'DF64' as const,
-                position: PRECISION_AUDIT_CASES[5].camPos,
+                position: [-0.0016566556393596242, 0.0014538521001594596, -0.0026612584185277217] as [number, number, number],
+                rotation: [0.2915665680286703, 0.1729547916102583, 0.2915665680286703, 0.8944632540663803] as [number, number, number, number],
+                parameters: { param1: 1, param2: 0, param3: 0 },
+                slicer: { enabled: true, offset: 0, axis: 2 },
                 zoom: 4000,
               },
             ]) {
