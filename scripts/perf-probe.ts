@@ -899,11 +899,17 @@ async function runDprSweetSpotCheck(
 
   await waitForFractalSettled(page);
   const runtimeErrors = drainRuntimeErrorCount(errors);
+  const recoveredFromDeepFloor =
+    deepZoomMinDpr >= 0.5 - 1e-6 || macroStats.macroEndDpr > deepZoomMinDpr + 1e-6;
+  const noStuckRegression =
+    macroStats.macroStartDpr >= 0.75 - 1e-6 ||
+    macroStats.macroEndDpr >= macroStats.macroStartDpr - 1e-6;
   const passed =
     runtimeErrors === 0 &&
     macroStats.reversals <= 1 &&
     (macroStats.fps < 45 || macroStats.macroEndDpr >= 0.5) &&
-    macroStats.macroEndDpr >= macroStats.macroStartDpr - 1e-6;
+    recoveredFromDeepFloor &&
+    noStuckRegression;
 
   return {
     viewport: preset.name,
