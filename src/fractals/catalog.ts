@@ -86,6 +86,7 @@ export interface FractalQualityProfile {
 
 export interface FractalPerfProfile {
   heavyF32PreSplit: boolean;
+  allowDeepInteractiveF32: boolean;
   df64TileFloor: FractalDf64TileFloor;
   deepZoomSettledStepCap: { base: number; floor: number };
   quality: FractalQualityProfile;
@@ -217,6 +218,7 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
     },
     perfProfile: {
       heavyF32PreSplit: false,
+      allowDeepInteractiveF32: true,
       df64TileFloor: STANDARD_DF64_TILE_FLOOR,
       deepZoomSettledStepCap: STANDARD_DEEP_ZOOM_SETTLED_STEP_CAP,
       quality: {
@@ -282,6 +284,7 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
     },
     perfProfile: {
       heavyF32PreSplit: true,
+      allowDeepInteractiveF32: true,
       df64TileFloor: STANDARD_DF64_TILE_FLOOR,
       deepZoomSettledStepCap: STANDARD_DEEP_ZOOM_SETTLED_STEP_CAP,
       quality: {
@@ -346,6 +349,7 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
     },
     perfProfile: {
       heavyF32PreSplit: true,
+      allowDeepInteractiveF32: false,
       df64TileFloor: ALWAYS_HIGH_DF64_TILE_FLOOR,
       deepZoomSettledStepCap: STANDARD_DEEP_ZOOM_SETTLED_STEP_CAP,
       quality: {
@@ -411,6 +415,7 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
     },
     perfProfile: {
       heavyF32PreSplit: true,
+      allowDeepInteractiveF32: true,
       df64TileFloor: STANDARD_DF64_TILE_FLOOR,
       deepZoomSettledStepCap: STANDARD_DEEP_ZOOM_SETTLED_STEP_CAP,
       quality: {
@@ -477,6 +482,7 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
     },
     perfProfile: {
       heavyF32PreSplit: true,
+      allowDeepInteractiveF32: true,
       df64TileFloor: STANDARD_DF64_TILE_FLOOR,
       deepZoomSettledStepCap: STANDARD_DEEP_ZOOM_SETTLED_STEP_CAP,
       quality: {
@@ -541,6 +547,7 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
     },
     perfProfile: {
       heavyF32PreSplit: true,
+      allowDeepInteractiveF32: true,
       df64TileFloor: STANDARD_DF64_TILE_FLOOR,
       deepZoomSettledStepCap: STANDARD_DEEP_ZOOM_SETTLED_STEP_CAP,
       quality: {

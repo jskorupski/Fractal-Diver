@@ -23,22 +23,38 @@ export interface TierDprBudget {
   allowSubOneMaxDpr?: boolean;
 }
 
+export function isSplitDf64Kernel(df64Kernel?: string | null): boolean {
+  return df64Kernel !== null && df64Kernel !== undefined && df64Kernel !== 'fma';
+}
+
 /**
  * Returns a deep-zoom (`df64`) DPR budget that caps interactive pixel work per frame
- * (`320k`/`420k`/`750k` px, scaling down to `0.25` on mobile tiers or `0.375` on desktop)
+ * (`320k`/`420k`/`750k` px in `FMA`/default, tightening mobile `SPLIT` to `240k`/`320k` px
+ * with a `0.1875x` emergency interactive floor; `0.25x` on mobile `FMA` or `0.375x` on desktop)
  * and caps Retina settled `df64` accumulation (`600k`/`650k`/`1.5M` px, `1.25x` on mobile
  * tiers and `1.5x` on desktop).
  */
 export function getDeepZoomDprBudget(
   tierId: 'mobile-low' | 'mobile-high' | 'desktop-high',
-  baseBudget: TierDprBudget
+  baseBudget: TierDprBudget,
+  isSplitKernel: boolean = false
 ): TierDprBudget {
+  const isSplitMobile = isSplitKernel && (tierId === 'mobile-low' || tierId === 'mobile-high');
   const deepInteractiveBudget =
-    tierId === 'mobile-low' ? 320_000 : tierId === 'mobile-high' ? 420_000 : 750_000;
+    tierId === 'mobile-low'
+      ? isSplitMobile
+        ? 240_000
+        : 320_000
+      : tierId === 'mobile-high'
+        ? isSplitMobile
+          ? 320_000
+          : 420_000
+        : 750_000;
   const deepSettledBudget =
     tierId === 'mobile-low' ? 600_000 : tierId === 'mobile-high' ? 650_000 : 1_500_000;
   const deepMaxSettledDpr = tierId === 'desktop-high' ? 1.5 : 1.25;
-  const deepMinInteractiveDpr = tierId === 'desktop-high' ? 0.375 : 0.25;
+  const deepMinInteractiveDpr =
+    tierId === 'desktop-high' ? 0.375 : isSplitMobile ? 0.1875 : 0.25;
   return {
     ...baseBudget,
     interactivePixelBudget: Math.min(baseBudget.interactivePixelBudget, deepInteractiveBudget),
@@ -110,33 +126,44 @@ export const UPWARD_DPR_HYSTERESIS = 0.05;
 
 /**
  * Quantizes a raw DPR target to `0.25×` rungs at `>= 0.75×` (and always when settled),
- * inserting intermediate `0.375×` (`3/8`) and `0.625×` (`5/8`) rungs below `0.75×` during
- * interactive dragging so phones/laptops avoid steep pixel cliffs (`0.50 → 0.75` `2.25×`
- * and `0.50 → 0.25` `4×`).
+ * inserting intermediate `0.375×` (`3/8`) and `0.625×` (`5/8`) rungs below `0.75×` and
+ * the `0.1875×` (`3/16`) emergency rung below `0.25×` during interactive dragging so
+ * phones/laptops avoid steep pixel cliffs (`0.50 → 0.75`, `0.50 → 0.25`, `0.25 → 0.125`).
  */
 export function quantizeDprValue(rawDpr: number, isSettled: boolean = true): number {
-  if (!isSettled && rawDpr < 0.75 - 1e-6) {
-    return Math.floor(rawDpr * 8 + 1e-6) / 8;
+  if (!isSettled) {
+    if (rawDpr < 0.25 - 1e-6) {
+      return Math.floor(rawDpr * 16 + 1e-6) / 16;
+    }
+    if (rawDpr < 0.75 - 1e-6) {
+      return Math.floor(rawDpr * 8 + 1e-6) / 8;
+    }
   }
   return Math.floor(rawDpr * 4 + 1e-6) / 4;
 }
 
 /**
- * Steps an interactive DPR down by one quantized rung (`1/8` steps below `0.75×`:
- * `0.75 → 0.625 → 0.50 → 0.375 → 0.25`; `0.25×` steps above `0.75×`).
+ * Steps an interactive DPR down by one quantized rung (`1/16` below `0.25×`, `1/8` steps
+ * in `(0.25×, 0.75×]`, and `0.25×` steps above `0.75×`).
  */
 export function stepDownDprValue(dpr: number): number {
   if (dpr > 0.75 + 1e-6) {
     return Math.floor(dpr * 4 - 1e-4) / 4;
   }
-  return Math.floor(dpr * 8 - 1e-4) / 8;
+  if (dpr > 0.25 + 1e-6) {
+    return Math.floor(dpr * 8 - 1e-4) / 8;
+  }
+  return Math.floor(dpr * 16 - 1e-4) / 16;
 }
 
 /**
- * Steps an interactive DPR up by one quantized rung (`1/8` steps below `0.75×`:
- * `0.25 → 0.375 → 0.50 → 0.625 → 0.75`; `0.25×` steps at `>= 0.75×`).
+ * Steps an interactive DPR up by one quantized rung (`1/16` below `0.25×`, `1/8` steps
+ * in `[0.25×, 0.75×)`, and `0.25×` steps at `>= 0.75×`).
  */
 export function stepUpDprValue(dpr: number): number {
+  if (dpr < 0.25 - 1e-6) {
+    return Math.ceil((dpr + 1e-4) * 16) / 16;
+  }
   if (dpr < 0.75 - 1e-6) {
     return Math.ceil((dpr + 1e-4) * 8) / 8;
   }

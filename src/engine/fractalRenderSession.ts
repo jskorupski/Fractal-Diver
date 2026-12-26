@@ -5,7 +5,9 @@
 
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
+import { getFractalDefinition } from '../fractals/catalog';
 import { splitVec3To3Limbs, type Vec3Tuple } from '../utils/cpuFractalDE';
+import { isSplitDf64Kernel } from '../utils/dpr';
 import {
   buildAccumSignature,
   createAccumRtOptions,
@@ -23,6 +25,8 @@ import {
 } from '../utils/gpuTier';
 import {
   MAX_F32_FALLBACK_ZOOM,
+  MAX_SPLIT_F32_FALLBACK_DPR,
+  MAX_SPLIT_F32_FALLBACK_ZOOM,
   type FrameTimeSliceMeta,
 } from './performanceController';
 import { CameraSmoother, resolveTargetCamera } from './cameraSmoother';
@@ -257,6 +261,7 @@ export class FractalRenderSession {
   private directRenderConfig: RenderConfig | undefined = undefined;
   private directPhysW = -1;
   private directPhysH = -1;
+  private df64KernelMode: Df64KernelMode | null = null;
 
   // Cached last locked blit inputs to skip redundant repaints on unrelated prop churn
   private hasLastLockedRender = false;
@@ -701,6 +706,7 @@ export class FractalRenderSession {
       settled,
       scale,
       isDeepZoom,
+      isSplitKernel: isSplitDf64Kernel(this.df64KernelMode),
       tier: this.tier,
       isInteracting: this.props.isInteracting,
       applyCanvasImmediately,
@@ -994,6 +1000,17 @@ export class FractalRenderSession {
     precIn.precisionDemand = camFrame.precisionDemand;
     precIn.zoomVal = camFrame.zoomVal;
     precIn.forceInteractiveF32 = Boolean(p.forceInteractiveF32);
+    const activeDef = getFractalDefinition(p.fractalType);
+    const isSplitMobileEmergency =
+      isSplitDf64Kernel(this.df64KernelMode) &&
+      (this.tier.id === 'mobile-high' || this.tier.id === 'mobile-low') &&
+      this.viewportSizer.lastConfigured !== null &&
+      this.viewportSizer.lastConfigured.dpr <= MAX_SPLIT_F32_FALLBACK_DPR + 1e-6;
+    precIn.maxF32FallbackZoom = !activeDef.perfProfile.allowDeepInteractiveF32
+      ? 0
+      : isSplitMobileEmergency
+        ? MAX_SPLIT_F32_FALLBACK_ZOOM + 1e-6
+        : MAX_F32_FALLBACK_ZOOM;
     precIn.isActivelyMoving = isActivelyMoving;
     precIn.wantsDirectBranch = wantsDirectBranch;
     const { effectivePrecisionMode, mustWaitForPrecision, mustWaitForFractal } =
@@ -1440,6 +1457,7 @@ export class FractalRenderSession {
         this.resolutionScale,
         this.cameraSmoother.precisionMode === 1,
         this.tier,
+        isSplitDf64Kernel(this.df64KernelMode),
       );
 
       const r = new WebGPURenderer({
@@ -1560,6 +1578,7 @@ export class FractalRenderSession {
             this.pipelineManager.setFmaProbePromise(fmaProbePromise);
             this.pipelineManager.activateKernelMode(kernelMode);
             if (!fmaProbePromise) {
+              this.df64KernelMode = kernelMode;
               this.callbacks.onDf64KernelChange?.(kernelMode);
             }
 
@@ -1587,6 +1606,7 @@ export class FractalRenderSession {
               this.resolutionScale,
               initPrecision === 1,
               detectedTier,
+              isSplitDf64Kernel(this.df64KernelMode),
             );
 
             if (
@@ -1683,8 +1703,10 @@ export class FractalRenderSession {
             const fmaProbePromise = canProbeFma
               ? probeHardwareFmaKernel(device).then((kernelMode) => {
                   if (sessionActive()) {
+                    this.df64KernelMode = kernelMode;
                     this.pipelineManager.activateKernelMode(kernelMode);
                     this.callbacks.onDf64KernelChange?.(kernelMode);
+                    this.scheduleFrame();
                   }
                   return kernelMode;
                 })

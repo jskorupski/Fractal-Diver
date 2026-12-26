@@ -928,4 +928,87 @@ describe('PerformanceController (pure engine)', () => {
     });
     expect(desktop.getSnapshot().interactiveResolutionScale).toBe(1.0);
   });
+
+  it('scales SPLIT minInteractiveSteps by 0.75x (>=36), reaches 0.1875x DPR, and enforces pixel-safe F32 valve (Box 31k & Bulb 72k trip; Julia 34k blocked)', () => {
+    const driveLag = (ctrl: PerformanceController, startNow: number, count = 40, dt = 0.25) => {
+      let now = startNow;
+      for (let i = 0; i < count; i++) {
+        now += 100;
+        ctrl.onFrameTime(dt, now, { mode: 'interactive' });
+      }
+      return now;
+    };
+
+    // View 1: Mandelbox (id=4, precisionDemand=31_164) on mobile-high SPLIT (maxDpr=0.75, minDpr=0.1875 -> minScale=0.25)
+    const boxOpts = {
+      minInteractiveScale: 0.1875 / 0.75,
+      maxInteractiveDpr: 0.75,
+      tierId: 'mobile-high' as const,
+      interactiveTargetMs: 1000 / 30,
+      sliceBudgetMs: 24,
+      maxTileCount: 16,
+      allowInteractiveF32Fallback: true,
+      isDeepZoom: true,
+      df64Kernel: 'split' as const,
+      zoom: 6_120.53,
+      precisionDemand: 31_164,
+    };
+    const box = new PerformanceController(4, true, boxOpts);
+    box.syncContext(4, true, boxOpts);
+    driveLag(box, 1000);
+    const boxSnap = box.getSnapshot();
+    expect(boxSnap.interactiveResolutionScale).toBeCloseTo(0.25, 6);
+    expect(boxSnap.interactiveSteps).toBe(42); // floor(56 * 0.75) = 42
+    expect(boxSnap.forceInteractiveF32).toBe(true);
+    // Restores to full DF64 immediately on release
+    box.syncContext(4, false, boxOpts);
+    expect(box.getSnapshot().forceInteractiveF32).toBe(false);
+
+    // View 2: Mandelbulb (id=0, precisionDemand=72_252) on mobile-high SPLIT
+    const bulbOpts = {
+      ...boxOpts,
+      zoom: 72_252,
+      precisionDemand: 72_252,
+    };
+    const bulb = new PerformanceController(0, true, bulbOpts);
+    bulb.syncContext(0, true, bulbOpts);
+    driveLag(bulb, 2000);
+    const bulbSnap = bulb.getSnapshot();
+    expect(bulbSnap.interactiveResolutionScale).toBeCloseTo(0.25, 6);
+    expect(bulbSnap.interactiveSteps).toBe(39); // floor(52 * 0.75) = 39
+    expect(bulbSnap.forceInteractiveF32).toBe(true);
+
+    // Blocking check: above 0.375x DPR, SPLIT emergency valve must stay off even on Mandelbulb/Mandelbox
+    const highDprBulbOpts = {
+      ...bulbOpts,
+      minInteractiveScale: 0.5 / 0.75,
+    };
+    const highDprBulb = new PerformanceController(0, true, highDprBulbOpts);
+    highDprBulb.syncContext(0, true, highDprBulbOpts);
+    driveLag(highDprBulb, 2500);
+    expect(highDprBulb.getSnapshot().forceInteractiveF32).toBe(false);
+
+    // View 3: Julia (id=2, allowDeepInteractiveF32=false) at 34_106x (and even 3_000x!) must NEVER trip F32
+    const juliaOpts = {
+      ...boxOpts,
+      zoom: 34_106,
+      precisionDemand: 34_106,
+    };
+    const julia = new PerformanceController(2, true, juliaOpts);
+    julia.syncContext(2, true, juliaOpts);
+    driveLag(julia, 3000);
+    const juliaSnap = julia.getSnapshot();
+    expect(juliaSnap.interactiveSteps).toBe(42); // floor(56 * 0.75) = 42
+    expect(juliaSnap.forceInteractiveF32).toBe(false);
+
+    const juliaLowDeepOpts = { ...juliaOpts, zoom: 3_000, precisionDemand: 3_000 };
+    const juliaLowDeep = new PerformanceController(2, true, juliaLowDeepOpts);
+    juliaLowDeep.syncContext(2, true, juliaLowDeepOpts);
+    driveLag(juliaLowDeep, 4000);
+    expect(juliaLowDeep.getSnapshot().forceInteractiveF32).toBe(false);
+
+    // Zooming out from deep SPLIT Mandelbulb to macro f32 raises step floor back up to 52
+    bulb.syncContext(0, true, { ...bulbOpts, isDeepZoom: false, zoom: 1.2, precisionDemand: 1.2 });
+    expect(bulb.getSnapshot().interactiveSteps).toBe(52);
+  });
 });

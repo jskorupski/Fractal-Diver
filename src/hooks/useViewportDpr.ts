@@ -5,13 +5,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { computePrecisionMode, type Vec3Tuple } from '../utils/cpuFractalDE';
-import { getDeepZoomDprBudget, getDprBounds } from '../utils/dpr';
-import type { GpuTierConfig } from '../utils/gpuTier';
+import { getDeepZoomDprBudget, getDprBounds, isSplitDf64Kernel } from '../utils/dpr';
+import type { Df64KernelMode, GpuTierConfig } from '../utils/gpuTier';
 
 interface UseViewportDprOptions {
   fractalType: number;
   currentView: { position: Vec3Tuple; zoom: number } | undefined;
   activeDf64: boolean;
+  df64Kernel?: Df64KernelMode | null;
   tierInfo: GpuTierConfig | null;
   settleTimeRef: React.MutableRefObject<number>;
   setIsSettledQualityLocked: (locked: boolean) => void;
@@ -25,6 +26,7 @@ export function useViewportDpr({
   fractalType,
   currentView,
   activeDf64,
+  df64Kernel,
   tierInfo,
   settleTimeRef,
   setIsSettledQualityLocked,
@@ -136,12 +138,13 @@ export function useViewportDpr({
 
   const targetIsDeepZoom = resolvedPrecisionMode === 1;
   const isDeepZoom = targetIsDeepZoom || activeDf64;
+  const isSplitKernel = isSplitDf64Kernel(df64Kernel);
   const activeDprBudget = useMemo(
     () =>
       tierInfo && isDeepZoom
-        ? getDeepZoomDprBudget(tierInfo.id, tierInfo.dprBudget)
+        ? getDeepZoomDprBudget(tierInfo.id, tierInfo.dprBudget, isSplitKernel)
         : tierInfo?.dprBudget,
-    [tierInfo, isDeepZoom],
+    [tierInfo, isDeepZoom, isSplitKernel],
   );
 
   const interactiveDprBounds = useMemo(

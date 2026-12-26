@@ -41,9 +41,11 @@ export function usePerformanceAdaptation(
   }, []);
 
   const { minInteractiveScale } = resolveScaleFloors(options);
+  const maxInteractiveDpr = options?.maxInteractiveDpr;
   const tierId = options?.tierId;
   const maxTileCount = options?.maxTileCount;
   const isDeepZoom = Boolean(options?.isDeepZoom);
+  const df64Kernel = options?.df64Kernel;
   const allowInteractiveF32Fallback = options?.allowInteractiveF32Fallback;
   const effectiveDemand = options?.precisionDemand ?? options?.zoom;
   const zoomVal = options?.zoom;
@@ -62,9 +64,11 @@ export function usePerformanceAdaptation(
     fractalType,
     isInteracting,
     minInteractiveScale,
+    maxInteractiveDpr,
     tierId,
     maxTileCount,
     isDeepZoom,
+    df64Kernel,
     allowInteractiveF32Fallback,
     zoomTooDeep,
     effectiveDemand,

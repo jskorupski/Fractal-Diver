@@ -33,6 +33,7 @@ export interface ConfigureViewportInput {
   settled: boolean;
   scale: number;
   isDeepZoom: boolean;
+  isSplitKernel?: boolean;
   tier: GpuTierConfig;
   isInteracting: boolean;
   applyCanvasImmediately: boolean;
@@ -95,8 +96,11 @@ export class ViewportSizer {
     resolutionScale: number,
     isDeepZoom: boolean,
     tier: GpuTierConfig,
+    isSplitKernel: boolean = false,
   ): { dpr: number; physW: number; physH: number; safeW: number; safeH: number } {
-    const budget = isDeepZoom ? getDeepZoomDprBudget(tier.id, tier.dprBudget) : tier.dprBudget;
+    const budget = isDeepZoom
+      ? getDeepZoomDprBudget(tier.id, tier.dprBudget, isSplitKernel)
+      : tier.dprBudget;
     const dpr = calculateTargetDpr(
       width,
       height,
@@ -129,7 +133,7 @@ export class ViewportSizer {
 
   configureViewportSize(input: ConfigureViewportInput): ConfigureViewportResult {
     const activeBudget = input.isDeepZoom
-      ? getDeepZoomDprBudget(input.tier.id, input.tier.dprBudget)
+      ? getDeepZoomDprBudget(input.tier.id, input.tier.dprBudget, Boolean(input.isSplitKernel))
       : input.tier.dprBudget;
     const prevDpr = !input.settled ? this.lastConfigured?.dpr : undefined;
     const nextDpr = calculateTargetDpr(

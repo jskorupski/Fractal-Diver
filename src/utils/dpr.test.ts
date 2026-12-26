@@ -273,5 +273,65 @@ describe('dpr helpers', () => {
       expect(calculateTargetDpr(412, 915, 3.5, false, 0.43, mobileLowBudget, 0.375)).toBe(0.375);
       expect(calculateTargetDpr(412, 915, 3.5, false, 0.445, mobileLowBudget, 0.375)).toBe(0.5);
     });
+
+    it('unlocks 0.1875x emergency rung and tighter mobile pixel budgets strictly under SPLIT deep zoom while keeping settled and >=0.25x unchanged', () => {
+      // Quantization and stepping strictly below 0.25x when interactive (!isSettled)
+      expect(quantizeDprValue(0.24, false)).toBe(0.1875);
+      expect(quantizeDprValue(0.1875, false)).toBe(0.1875);
+      expect(quantizeDprValue(0.18, false)).toBe(0.125);
+      expect(quantizeDprValue(0.25, false)).toBe(0.25);
+      expect(quantizeDprValue(0.24, true)).toBe(0.0);
+      expect(quantizeDprValue(0.49, true)).toBe(0.25);
+      expect(stepDownDprValue(0.375)).toBe(0.25);
+      expect(stepDownDprValue(0.25)).toBe(0.1875);
+      expect(stepDownDprValue(0.1875)).toBe(0.125);
+      expect(stepUpDprValue(0.125)).toBe(0.1875);
+      expect(stepUpDprValue(0.1875)).toBe(0.25);
+      expect(stepUpDprValue(0.25)).toBe(0.375);
+
+      const mobileHighBase = getGpuTierConfig('mobile-high').dprBudget;
+      const mobileLowBase = getGpuTierConfig('mobile-low').dprBudget;
+      const desktopBase = getGpuTierConfig('desktop-high').dprBudget;
+
+      // Default/FMA budgets remain unchanged
+      const fmaMobileHigh = getDeepZoomDprBudget('mobile-high', mobileHighBase, false);
+      expect(fmaMobileHigh.interactivePixelBudget).toBe(420_000);
+      expect(fmaMobileHigh.minLargeViewportInteractiveDpr).toBe(0.25);
+      const fmaMobileLow = getDeepZoomDprBudget('mobile-low', mobileLowBase, false);
+      expect(fmaMobileLow.interactivePixelBudget).toBe(320_000);
+      expect(fmaMobileLow.minLargeViewportInteractiveDpr).toBe(0.25);
+
+      // SPLIT mobile budgets tighten interactive px and unlock 0.1875x floor; settled unchanged
+      const splitMobileHigh = getDeepZoomDprBudget('mobile-high', mobileHighBase, true);
+      expect(splitMobileHigh.interactivePixelBudget).toBe(320_000);
+      expect(splitMobileHigh.minLargeViewportInteractiveDpr).toBe(0.1875);
+      expect(splitMobileHigh.settledPixelBudget).toBe(650_000);
+      expect(getDprBounds(412, 915, 3.5, false, splitMobileHigh)).toEqual({
+        minDpr: 0.1875,
+        maxDpr: 0.75,
+      });
+      expect(getDprBounds(412, 915, 3.5, true, splitMobileHigh)).toEqual({
+        minDpr: 1,
+        maxDpr: 1.25,
+      });
+
+      const splitMobileLow = getDeepZoomDprBudget('mobile-low', mobileLowBase, true);
+      expect(splitMobileLow.interactivePixelBudget).toBe(240_000);
+      expect(splitMobileLow.minLargeViewportInteractiveDpr).toBe(0.1875);
+      expect(getDprBounds(412, 915, 3.5, false, splitMobileLow)).toEqual({
+        minDpr: 0.1875,
+        maxDpr: 0.75,
+      });
+
+      // Desktop-high is unaffected by isSplitKernel
+      const splitDesktop = getDeepZoomDprBudget('desktop-high', desktopBase, true);
+      expect(splitDesktop.interactivePixelBudget).toBe(750_000);
+      expect(splitDesktop.minLargeViewportInteractiveDpr).toBe(0.375);
+
+      // Downward step 0.25 -> 0.1875 immediately; upward hysteresis holds 0.1875 until rawDpr - 0.05 >= 0.25 (0.30)
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.25, splitMobileHigh, 0.25)).toBe(0.1875);
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.39, splitMobileHigh, 0.1875)).toBe(0.1875); // 0.2925 < 0.30
+      expect(calculateTargetDpr(412, 915, 3.5, false, 0.41, splitMobileHigh, 0.1875)).toBe(0.25); // 0.3075 >= 0.30
+    });
   });
 });

@@ -92,6 +92,7 @@ export default function App() {
     fractalType: views.fractalType,
     currentView: views.currentView,
     activeDf64,
+    df64Kernel,
     tierInfo,
     settleTimeRef: timing.settleTimeRef,
     setIsSettledQualityLocked: timing.setIsSettledQualityLocked,
@@ -111,6 +112,7 @@ export default function App() {
           defaultSettledSamples: tierInfo.defaultSettledSamples,
           allowInteractiveF32Fallback: tierInfo.allowInteractiveF32Fallback,
           isDeepZoom: viewport.isDeepZoom,
+          df64Kernel,
           zoom: views.currentView?.zoom,
           precisionDemand: viewport.precisionDemand,
         }

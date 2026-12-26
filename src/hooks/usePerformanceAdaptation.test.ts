@@ -1453,6 +1453,50 @@ describe('usePerformanceAdaptation Hook', () => {
     expect(result.current.forceInteractiveF32).toBe(false);
   });
 
+  it('threads df64Kernel through usePerformanceAdaptation to unlock SPLIT step floor and block Julia F32 fallback', () => {
+    let now = 30_000;
+    const { result, rerender } = renderHook(
+      ({ fractalType, df64Kernel, zoom }: { fractalType: number; df64Kernel: 'split' | 'fma'; zoom: number }) =>
+        usePerformanceAdaptation(fractalType, true, {
+          minInteractiveScale: 0.1875 / 0.75,
+          minSettledScale: 1 / 1.25,
+          maxInteractiveDpr: 0.75,
+          tierId: 'mobile-high',
+          interactiveTargetMs: 1000 / 30,
+          sliceBudgetMs: 24,
+          maxTileCount: 32,
+          defaultSettledSamples: 10,
+          allowInteractiveF32Fallback: true,
+          isDeepZoom: true,
+          df64Kernel,
+          zoom,
+          precisionDemand: zoom,
+        }),
+      { initialProps: { fractalType: 4, df64Kernel: 'split', zoom: 31_164 } },
+    );
+
+    for (let i = 0; i < 40; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.interactiveSteps).toBe(42);
+    expect(result.current.forceInteractiveF32).toBe(true);
+
+    // Switching to Julia (id=2) clears forceInteractiveF32 immediately and never re-trips under SPLIT lag
+    rerender({ fractalType: 2, df64Kernel: 'split', zoom: 34_106 });
+    expect(result.current.forceInteractiveF32).toBe(false);
+    for (let i = 0; i < 40; i++) {
+      now += 100;
+      act(() => {
+        result.current.onFrameTime(0.25, now, { mode: 'interactive' });
+      });
+    }
+    expect(result.current.interactiveSteps).toBe(42);
+    expect(result.current.forceInteractiveF32).toBe(false);
+  });
+
   it('clears DPR backoff on >=4x zoom-out within the same precision regime and stabilizes snapshot refs', () => {
     let now = 20_000;
     const { result, rerender } = renderHook(

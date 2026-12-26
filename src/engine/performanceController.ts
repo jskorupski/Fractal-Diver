@@ -10,11 +10,12 @@ import {
 } from '../fractals/catalog';
 import {
   UPWARD_DPR_HYSTERESIS,
+  isSplitDf64Kernel,
   quantizeDprValue,
   stepDownDprValue,
   stepUpDprValue,
 } from '../utils/dpr';
-import type { GpuTierId } from '../utils/gpuTier';
+import type { Df64KernelMode, GpuTierId } from '../utils/gpuTier';
 
 /**
  * Pure, framework-free closed-loop adaptive performance controller for real-time WebGPU raymarching.
@@ -43,6 +44,44 @@ import type { GpuTierId } from '../utils/gpuTier';
  */
 
 export const MAX_F32_FALLBACK_ZOOM = 10_000;
+export const MAX_SPLIT_F32_FALLBACK_ZOOM = 80_000;
+export const MAX_SPLIT_F32_FALLBACK_DPR = 0.375;
+
+export function resolveEffectiveMinInteractiveSteps(
+  quality: FractalQualityProfile,
+  isDeepZoom: boolean,
+  isSplitKernel: boolean,
+): number {
+  if (isDeepZoom && isSplitKernel) {
+    return Math.max(36, Math.floor(quality.minInteractiveSteps * 0.75));
+  }
+  return quality.minInteractiveSteps;
+}
+
+function canUseInteractiveF32Valve(
+  perfProfile: FractalPerfProfile,
+  options: PerformanceAdaptationOptions | undefined,
+  effectiveDemand: number | undefined,
+  interactiveDpr: number,
+): boolean {
+  if (!options?.allowInteractiveF32Fallback || !options?.isDeepZoom) {
+    return false;
+  }
+  if (!perfProfile.allowDeepInteractiveF32) {
+    return false;
+  }
+  if (effectiveDemand === undefined || effectiveDemand < MAX_F32_FALLBACK_ZOOM) {
+    return true;
+  }
+  const isSplitMobile =
+    isSplitDf64Kernel(options.df64Kernel) &&
+    (options.tierId === 'mobile-high' || options.tierId === 'mobile-low');
+  return (
+    isSplitMobile &&
+    effectiveDemand <= MAX_SPLIT_F32_FALLBACK_ZOOM &&
+    interactiveDpr <= MAX_SPLIT_F32_FALLBACK_DPR + 1e-6
+  );
+}
 
 export interface AdaptationState {
   interactiveResolutionScale: number;
@@ -79,6 +118,7 @@ export interface PerformanceAdaptationOptions {
   defaultSettledSamples?: number;
   allowInteractiveF32Fallback?: boolean;
   isDeepZoom?: boolean;
+  df64Kernel?: Df64KernelMode | null;
   zoom?: number;
   precisionDemand?: number;
   cameraJumpId?: number;
@@ -125,7 +165,7 @@ export function resolveScaleFloors(options?: PerformanceAdaptationOptions): {
   const rawMinSettled = options?.minSettledScale;
   return {
     minInteractiveScale: Math.max(
-      0.2,
+      0.15,
       Math.min(
         1.0,
         typeof rawMinInteractive === 'number' && Number.isFinite(rawMinInteractive)
@@ -308,7 +348,9 @@ export function applyInteractiveDegradation(
   multiplier: number,
   minInteractiveScale: number,
   dprSteps: number,
+  minInteractiveStepsOverride?: number,
 ): boolean {
+  const minInteractiveSteps = minInteractiveStepsOverride ?? quality.minInteractiveSteps;
   let updated = false;
   let remaining = multiplier;
 
@@ -355,9 +397,9 @@ export function applyInteractiveDegradation(
   }
 
   // Tier 2: Interactive raymarch steps
-  if (remaining > 1.001 && state.interactiveSteps > quality.minInteractiveSteps) {
+  if (remaining > 1.001 && state.interactiveSteps > minInteractiveSteps) {
     const prevSteps = state.interactiveSteps;
-    const nextSteps = Math.max(quality.minInteractiveSteps, Math.floor(prevSteps / remaining));
+    const nextSteps = Math.max(minInteractiveSteps, Math.floor(prevSteps / remaining));
     if (nextSteps < prevSteps) {
       const used = prevSteps / nextSteps;
       state.interactiveSteps = nextSteps;
@@ -754,6 +796,17 @@ export class PerformanceController {
     }
 
     const nextIsDeepZoom = Boolean(options?.isDeepZoom);
+    const isSplitKernel = isSplitDf64Kernel(options?.df64Kernel);
+    const effectiveMinSteps = resolveEffectiveMinInteractiveSteps(
+      perfProfile.quality,
+      nextIsDeepZoom,
+      isSplitKernel,
+    );
+    if (state.interactiveSteps < effectiveMinSteps) {
+      state.interactiveSteps = effectiveMinSteps;
+      changed = true;
+    }
+
     const enteredDeepZoom = nextIsDeepZoom && !this.lastIsDeepZoom;
     if (tierId !== undefined && (tierChanged || fractalChanged || enteredDeepZoom)) {
       if (
@@ -814,10 +867,17 @@ export class PerformanceController {
         this.lastPrecisionDemand = effectiveDemand;
       }
     }
-    const zoomTooDeepForF32 =
-      effectiveDemand !== undefined && effectiveDemand >= MAX_F32_FALLBACK_ZOOM;
-    const valveDisallowed =
-      !options?.isDeepZoom || !options?.allowInteractiveF32Fallback || zoomTooDeepForF32;
+    const dprStepsCtx = inferInteractiveDprSteps(minInteractiveScale, options?.maxInteractiveDpr);
+    const interactiveDprCtx =
+      quantizeInteractiveScale(state.interactiveResolutionScale, dprStepsCtx, minInteractiveScale) *
+      (dprStepsCtx / 4);
+    const valveAllowed = canUseInteractiveF32Valve(
+      perfProfile,
+      options,
+      effectiveDemand,
+      interactiveDprCtx,
+    );
+    const valveDisallowed = !valveAllowed;
     const stillMoving = Boolean(this.lastMoving);
     if (valveDisallowed && extra.f32StickyUntil > 0) {
       extra.f32StickyUntil = 0;
@@ -840,9 +900,7 @@ export class PerformanceController {
             extra.f32StickyUntil > 0 &&
             this.lastNow > 0 &&
             this.lastNow < extra.f32StickyUntil &&
-            options?.allowInteractiveF32Fallback &&
-            options?.isDeepZoom &&
-            !(effectiveDemand !== undefined && effectiveDemand >= MAX_F32_FALLBACK_ZOOM),
+            valveAllowed,
         );
         if (canPreEngageF32) {
           extra.forceInteractiveF32 = true;
@@ -907,13 +965,15 @@ export class PerformanceController {
           this.dirty = true;
         }
         const effDemand = opts?.precisionDemand ?? opts?.zoom;
+        const dprStepsPre = inferInteractiveDprSteps(minInteractiveScale, opts?.maxInteractiveDpr);
+        const curDprPre =
+          quantizeInteractiveScale(state.interactiveResolutionScale, dprStepsPre, minInteractiveScale) *
+          (dprStepsPre / 4);
         const canPreEngageF32 = Boolean(
           !extra.forceInteractiveF32 &&
             extra.f32StickyUntil > 0 &&
             now < extra.f32StickyUntil &&
-            opts?.allowInteractiveF32Fallback &&
-            opts?.isDeepZoom &&
-            !(effDemand !== undefined && effDemand >= MAX_F32_FALLBACK_ZOOM),
+            canUseInteractiveF32Valve(perfProfile, opts, effDemand, curDprPre),
         );
         if (canPreEngageF32) {
           extra.forceInteractiveF32 = true;
@@ -1194,24 +1254,37 @@ export class PerformanceController {
     const error = this.smoothedDelta - targetFrameTime;
 
     const effectiveDemand = opts?.precisionDemand ?? opts?.zoom;
-    const canUseF32Valve = Boolean(
-      opts?.allowInteractiveF32Fallback &&
-        opts?.isDeepZoom &&
-        !(effectiveDemand !== undefined && effectiveDemand >= MAX_F32_FALLBACK_ZOOM),
+    const isSplitKernel = isSplitDf64Kernel(opts?.df64Kernel);
+    const effectiveMinSteps = resolveEffectiveMinInteractiveSteps(
+      quality,
+      Boolean(opts?.isDeepZoom),
+      isSplitKernel,
     );
+    const dprStepsForValve = inferInteractiveDprSteps(minInteractiveScale, opts?.maxInteractiveDpr);
+    const effMaxDprForValve = dprStepsForValve / 4;
+    const getCanUseF32Valve = (): boolean => {
+      const curDpr =
+        quantizeInteractiveScale(
+          state.interactiveResolutionScale,
+          dprStepsForValve,
+          minInteractiveScale,
+        ) * effMaxDprForValve;
+      return canUseInteractiveF32Valve(perfProfile, opts, effectiveDemand, curDpr);
+    };
 
     const maybeReleaseForceF32 = (): boolean => {
       if (!effectiveInteracting || !extra.forceInteractiveF32) return false;
+      const canUse = getCanUseF32Valve();
       const isFullyRecovered =
         state.interactiveResolutionScale >= 1.0 - 1e-6 &&
         state.interactiveSteps >= quality.interactiveSteps &&
         state.interactiveEpsilon <= quality.defaultInteractiveEpsilon + 1e-9 &&
         state.interactiveIterations >= quality.defaultInteractiveIterations;
       const cooldownActive = now < extra.f32CooldownUntil || extra.f32TripCount >= 2;
-      if (!canUseF32Valve || (isFullyRecovered && !cooldownActive)) {
+      if (!canUse || (isFullyRecovered && !cooldownActive)) {
         extra.forceInteractiveF32 = false;
         extra.f32StickyUntil = 0;
-        if (!canUseF32Valve) {
+        if (!canUse) {
           extra.f32TripCount = 0;
           extra.f32CooldownUntil = 0;
         }
@@ -1258,6 +1331,7 @@ export class PerformanceController {
             multiplier,
             minInteractiveScale,
             dprSteps,
+            effectiveMinSteps,
           );
           if (state.interactiveResolutionScale < prevScale - 1e-6) {
             const hadRecentStepUp = extra.lastDprStepUpAt > 0;
@@ -1344,10 +1418,11 @@ export class PerformanceController {
 
       const tiersExhausted =
         state.interactiveResolutionScale <= minInteractiveScale + 1e-6 &&
-        state.interactiveSteps <= quality.minInteractiveSteps &&
+        state.interactiveSteps <= effectiveMinSteps &&
         state.interactiveEpsilon >= quality.maxInteractiveEpsilon - 1e-9 &&
         state.interactiveIterations <= quality.minInteractiveIterations;
 
+      const canUseF32Valve = getCanUseF32Valve();
       if (
         canUseF32Valve &&
         ((delta > 0.35 && this.consecutiveSevereStallCount >= 2) ||

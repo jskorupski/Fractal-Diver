@@ -1258,8 +1258,8 @@ describe('FractalCanvas Component', () => {
         for (let i = 0; i < 6; i++) await Promise.resolve();
       });
 
-      // Interactive df64 on 1440x900 mobile-high uses 420k budget -> 0.5x DPR
-      expect(onDprChange).toHaveBeenLastCalledWith(0.5);
+      // Interactive df64 SPLIT on 1440x900 mobile-high uses 320k budget -> 0.375x DPR
+      expect(onDprChange).toHaveBeenLastCalledWith(0.375);
 
       // Release interaction and allow 150ms DPR settle debounce to step back up to 1.0x
       rerender(
@@ -1530,7 +1530,7 @@ describe('FractalCanvas Component', () => {
       runNextRaf(100);
       expect(renderedMatIndices[0]).toBe(3);
 
-      // Enter interactive -> drops DPR to 0.5x and presents live df64 interactive frame
+      // Enter interactive -> drops DPR to 0.375x (SPLIT 320k budget) and presents live df64 interactive frame
       rerender(
         <FractalCanvas
           {...defaultProps}
@@ -1544,7 +1544,7 @@ describe('FractalCanvas Component', () => {
         />,
       );
       runNextRaf(120);
-      expect(onDprChange).toHaveBeenLastCalledWith(0.5);
+      expect(onDprChange).toHaveBeenLastCalledWith(0.375);
 
       // Release interaction and allow 150ms settle timer -> DPR computes 1.0x, but canvas resize MUST NOT run before Sample 0 blits!
       events.length = 0;
@@ -1593,9 +1593,9 @@ describe('FractalCanvas Component', () => {
       );
       expect(events).toEqual([]);
       runNextRaf(300);
-      expect(events.some((e) => e === 'setPixelRatio:0.5')).toBe(true);
+      expect(events.some((e) => e === 'setPixelRatio:0.375')).toBe(true);
       expect(events.some((e) => e === 'render:3')).toBe(true);
-      expect(events.indexOf('setPixelRatio:0.5')).toBeLessThan(events.indexOf('render:3'));
+      expect(events.indexOf('setPixelRatio:0.375')).toBeLessThan(events.indexOf('render:3'));
 
       unmount();
     } finally {
@@ -2576,7 +2576,7 @@ describe('FractalCanvas Component', () => {
       // Interrupt settled accumulation 280ms later with drag start + forceInteractiveF32:
       // 1) ResizeObserver & window.resize must NOT tear down / recreate
       // 2) Frame 1 must report clean 1/60s delta (NOT 0.28s stale gap!)
-      // 3) Deep-zoom DPR budget (0.5x on 1440x900 mobile-high) must stay active under forceInteractiveF32!
+      // 3) Deep-zoom DPR budget (0.375x SPLIT 320k on 1440x900 mobile-high) must stay active under forceInteractiveF32!
       rerender(
         <FractalCanvas
           {...defaultProps}
@@ -2597,7 +2597,7 @@ describe('FractalCanvas Component', () => {
       expect(roConstructCount).toBe(roAfterInit);
       expect(roDisconnectCount).toBe(0);
       expect(addEvtSpy.mock.calls.filter((c) => c[0] === 'resize').length).toBe(resizeAddsAfterInit);
-      expect(onDprChange).toHaveBeenLastCalledWith(0.5);
+      expect(onDprChange).toHaveBeenLastCalledWith(0.375);
 
       runNextRaf(1300);
       expect(onFrameTime).toHaveBeenLastCalledWith(
@@ -2605,7 +2605,7 @@ describe('FractalCanvas Component', () => {
         true,
         expect.objectContaining({ mode: 'interactive', isMoving: true }),
       );
-      expect(onDprChange).toHaveBeenLastCalledWith(0.5);
+      expect(onDprChange).toHaveBeenLastCalledWith(0.375);
       unmount();
 
       // Verify sampleStartMsRef accurately enforces 3000ms budget when K increases from Sample 0 (K=1) to Sample 1 (K=4)
