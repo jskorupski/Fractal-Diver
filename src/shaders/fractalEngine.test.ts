@@ -8,6 +8,7 @@ import path from 'node:path';
 import ts from 'typescript';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { wgslCompactPlugin } from '../../vite.config';
+import { assembleFractalShader } from './assemble';
 import {
   getRenderFractalDf64,
   getRenderFractalDf64ForType,
@@ -3395,9 +3396,14 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         '  const MY_CONST: f32 = 1.0;',
         '  fn helperTwoSum(a: f32, b: f32, g: u32) -> f32 {',
         '    var intTypedFloat: f32 = 0;',
+        '    var negIntTypedFloat: f32 = -1;',
+        '    var exprIntTypedFloat: f32 = 1 + 2;',
+        '    var untypedU32: u32 = 0;',
         '    var normalFloat: f32 = 1.0;',
+        '    var typedFloatSuffix: f32 = 0.5f;',
+        '    var explicitU32: u32 = 0u;',
         '    let negDiff = a - -b;',
-        '    return - intTypedFloat + normalFloat + negDiff + bitcast<f32>(bitcast<u32>(a) ^ g) + MY_CONST;',
+        '    return - intTypedFloat + negIntTypedFloat + exprIntTypedFloat + f32(untypedU32 + explicitU32) + normalFloat + typedFloatSuffix + negDiff + bitcast<f32>(bitcast<u32>(a) ^ g) + MY_CONST;',
         '  }',
         '`;',
       ].join('\n');
@@ -3408,7 +3414,12 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       expect(out).toContain('const ');
       expect(out).toMatch(/const [a-zA-Z_]\w*:f32=1\./);
       expect(out).toMatch(/var [a-zA-Z_]\w*:f32=0;/);
+      expect(out).toMatch(/var [a-zA-Z_]\w*:f32=-1;/);
+      expect(out).toMatch(/var [a-zA-Z_]\w*:f32=1\+2;/);
+      expect(out).toMatch(/var [a-zA-Z_]\w*:u32=0;/);
       expect(out).toMatch(/var [a-zA-Z_]\w*=1\.;/);
+      expect(out).toMatch(/var [a-zA-Z_]\w*=\.5f;/);
+      expect(out).toMatch(/var [a-zA-Z_]\w*=0u;/);
       expect(out).not.toContain('--');
       expect(out).toContain('return -');
       // Guarded 1-char locals (a, b, g) must never be reused as compacted targets
@@ -4191,5 +4202,99 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
         }
       }
     }, 15000);
+
+    it('guards slicer empty-halfspace skips against phantom exhaustion hits, preserves TF72 3rd-limb slicer precision, and assembles all regimes cleanly', () => {
+      // 1. Direct assembleFractalShader() smoke check across all 3 regimes
+      const assembledF32 = assembleFractalShader({ regime: 'f32' });
+      const assembledDf64 = assembleFractalShader({ regime: 'df64' });
+      const assembledDual = assembleFractalShader({ regime: 'dual' });
+      expect(assembledF32).toContain('fn renderFractalF32(');
+      expect(assembledDf64).toContain('fn renderFractalDf64(');
+      expect(assembledDual).toContain('fn renderFractal(');
+      expect(assembledDual).toContain('skippedSlicer');
+      expect(assembledF32).toContain('if (!skippedSlicer)');
+      expect(assembledDf64).toContain('if (!skippedSlicer && totalDist >= minHitDist && dist >= 0.0)');
+
+      // 2. Regression: Apollonian View Peel (zoom=1.5, axis=3, offset=0, steps=128, focal=1.5)
+      //    must produce zero phantom exhaustion hits from skipped empty-halfspace air.
+      const instrumentedWgsl = assembledDual.replace(
+        'bestStepCount = stepCount;',
+        'bestStepCount = stepCount;\n            if (skippedSlicer) { return vec4<f32>(9.0, 0.0, 9.0, 1.0); }',
+      );
+      expect(instrumentedWgsl).toContain('return vec4<f32>(9.0, 0.0, 9.0, 1.0)');
+      const instMod = compileWGSLModule(instrumentedWgsl, { f32Mode: true });
+      const idMat = instMod.mat3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+      const oCam = splitOrigin3([0, 0, -3.3333333333333335], instMod.vec3);
+      for (const [focal, steps] of [[1.5, 128], [0.7, 64]] as const) {
+        let phantomHits = 0;
+        for (let i = 0; i <= 20; i++) {
+          const u = i / 20;
+          for (let j = 0; j <= 10; j++) {
+            const v = j / 10;
+            const px = instMod.renderFractal(
+              instMod.vec2(u, v),
+              instMod.vec2(1280, 720),
+              5,
+              oCam.hi,
+              oCam.lo,
+              oCam.sub,
+              1 / 1.5,
+              Math.log2(1.5),
+              idMat,
+              0.0,
+              0,
+              instMod.vec2(0, 0),
+              0,
+              1.0,
+              0,
+              14,
+              14,
+              0.0,
+              steps,
+              steps,
+              0.0005,
+              0.0001,
+              1.0,
+              0.0,
+              3,
+              instMod.vec4(focal, 1.0, 0.0, 0.0),
+              instMod.vec3(0.8, 0.2, 0.2),
+              instMod.vec3(0.2, 0.2, 0.8),
+              instMod.vec4(0.485, 0.728, -0.485, 0.65),
+              instMod.vec4(0.22, 0.13, 32, 0.12),
+              instMod.vec4(1.35, 0.15, 0.0, 0.0),
+              instMod.vec4(0, 5.5, 0.88, 1.0),
+              instMod.vec3(0, 0, 0),
+              instMod.vec3(0, 0, 0),
+              1,
+            );
+            if (px.x === 9.0 && px.y === 0.0 && px.z === 9.0) {
+              phantomHits++;
+            }
+          }
+        }
+        expect(phantomHits).toBe(0);
+      }
+
+      // 3. Regression: WGSL_SLICER_CSG_TF_1AXIS subtracts slicerOffset before accumulating oSubA + dFracA
+      //    so the 3rd limb survives at 1e13x zoom even when oHiA + oLoA spans >48 bits.
+      const tfProbeCode = `
+        ${WGSL_SHARED_CONSTANTS}
+        ${buildDf64Helpers(false)}
+        fn evalTf1AxisPlaneFrac(originHi: vec3<f32>, originLo: vec3<f32>, originSub: vec3<f32>, deltaFrac: vec3<f32>, slicerOffset: f32, slicerAxis: i32, zeroMask: u32) -> vec2<f32> {
+          ${(wgslDf64Code.match(/let oHiA = [\s\S]*?let planeFrac = [^\n]+;/) ?? [''])[0]}
+          return planeFrac;
+        }
+      `;
+      expect(tfProbeCode).toContain('hiMinusOff');
+      const tfMod = compileWGSLModule(tfProbeCode, { f32Mode: true });
+      const oHi = tfMod.vec3(Math.fround(1.0), 0.0, 0.0);
+      const oLo = tfMod.vec3(Math.fround(5.9604645e-8), 0.0, 0.0);
+      const oSub = tfMod.vec3(Math.fround(3.45e-15), 0.0, 0.0);
+      const dFrac = tfMod.vec3(Math.fround(1e-8), 0.0, 0.0);
+      const gotFrac = tfMod.evalTf1AxisPlaneFrac(oHi, oLo, oSub, dFrac, Math.fround(1.0), 0, 0);
+      const exactFrac = Math.fround(5.9604645e-8) + Math.fround(3.45e-15) + Math.fround(1e-8);
+      expect(Math.abs((gotFrac.x + gotFrac.y) - exactFrac)).toBeLessThan(1e-18);
+    });
   });
 });

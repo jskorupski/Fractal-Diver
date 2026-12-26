@@ -317,16 +317,18 @@ export function buildRenderFractalEntry(
         let signedDist = data.x;
         if ((bitcast<u32>(signedDist) & 0x7f800000u) == 0x7f800000u) { break; }
         let dist = select(abs(signedDist), signedDist, uniformSlicerEnabled > 0.5);
-        lastDist = dist;
-        lastValidDist = totalDist;
-        lastSigned = signedDist;
-        lastOrbitTrap = data.y;
+        if (!skippedSlicer) {
+          lastDist = dist;
+          lastValidDist = totalDist;
+          lastSigned = signedDist;
+          lastOrbitTrap = data.y;
+        }
 
         ${stepperPreStepBlock}
 
         // Record closest valid post-clip angular approach strictly AFTER the step-back guard
-        // so rejected over-relaxed samples never pollute bestRatio.
-        if (totalDist >= minHitDist && dist >= 0.0) {
+        // and only on evaluated fractal samples so skipped empty-halfspace air never pollutes bestRatio.
+        if (!skippedSlicer && totalDist >= minHitDist && dist >= 0.0) {
           let curRatio = dist / threshold;
           if (curRatio < bestRatio) {
             bestRatio = curRatio;

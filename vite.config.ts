@@ -87,6 +87,7 @@ const WGSL_EXCLUDED_SYMS = new Set([
   // WGSL keywords, storage classes, and control flow
   'fn', 'let', 'var', 'const', 'struct', 'if', 'else', 'for', 'while', 'loop',
   'switch', 'case', 'default', 'break', 'continue', 'return', 'discard',
+  'of', 'do', 'as', 'is',
   'true', 'false', 'alias', 'override', 'enable', 'diagnostic',
   'private', 'workgroup', 'storage', 'read', 'write', 'read_write', 'function', 'in', 'out',
   // WGSL types and builtin constructors
@@ -360,8 +361,9 @@ export function wgslCompactPlugin(shadersDirOverride?: string): Plugin {
           .replace(/\bvec2f\(0\.0,0\.0\)/g, 'vec2f(0.0)')
           .replace(/(?<![.\w])(\d+)\.0(?![0-9eE])/g, '$1.')
           .replace(/(?<![.\w])0(\.\d+)/g, '$1')
-          .replace(/\bvar ([a-zA-Z_]\w*):(?:i32|u32|vec[234]f)=/g, 'var $1=')
-          .replace(/\bvar ([a-zA-Z_]\w*):f32=(?!\d+(?:[;,\s)]|$))/g, 'var $1=')
+          .replace(/\bvar ([a-zA-Z_]\w*):(?:i32|vec[234]f)=/g, 'var $1=')
+          .replace(/\bvar ([a-zA-Z_]\w*):u32=(?=(?:\d+|0x[0-9a-fA-F]+)u\b|u32\(|bitcast<u32>\()/g, 'var $1=')
+          .replace(/\bvar ([a-zA-Z_]\w*):f32=(?=(?:-?(?:\d+\.\d*|\.\d+|\d+[eE][+-]?\d+)[fF]?|-?\d+[fF]|[a-zA-Z_]\w*(?:\.[xyzwrgba]+)?)(?:[;,\s)]|$))/g, 'var $1=')
           .replace(/,}/g, '}')
           .replace(/(?<![.\w$])([a-zA-Z_]\w*)(?![\w$])/g, (m) => activeMap.get(m) ?? m);
         if (!cleaned) return hadLead || hadTrail ? ' ' : '';

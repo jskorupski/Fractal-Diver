@@ -99,6 +99,7 @@ export const WGSL_SLICER_HIT_PLANE_CHECK = `if (uniformSlicerEnabled > 0.5) {
 export function buildSlicerEvalBlock(fractalDataRayFnName: string): string {
   return `var data = vec2<f32>(10.0, 0.0);
       var planeWorld: f32 = 0.0;
+      var skippedSlicer = false;
       if (uniformSlicerEnabled > 0.5 && phase != 6) {
         planeWorld = select(
           (sliceOrigAxisFrac + sliceDirAxis * (totalDist * uniformWorldScale)) * zoomScale,
@@ -108,8 +109,10 @@ export function buildSlicerEvalBlock(fractalDataRayFnName: string): string {
       }
       if (isViewPeel && phase == 0 && -planeWorld > threshold * 2.0) {
         data = vec2<f32>(-planeWorld, 0.0);
+        skippedSlicer = true;
       } else if (uniformSlicerEnabled > 0.5 && !isViewPeel && phase == 0 && -planeWorld > threshold * 4.0) {
         data = vec2<f32>(max(threshold * 1.5, -planeWorld - threshold * 1.5), 0.0);
+        skippedSlicer = true;
       } else {
         data = ${fractalDataRayFnName}(
           uniformOriginHi,
@@ -167,10 +170,8 @@ export const WGSL_SLICER_CSG_TF_1AXIS = `if (abs(slicerEnabled) > 0.5) {
       let oLoA = select(select(originLo.z, originLo.y, slicerAxis == 1), originLo.x, slicerAxis == 0);
       let oSubA = select(select(originSub.z, originSub.y, slicerAxis == 1), originSub.x, slicerAxis == 0);
       let dFracA = select(select(deltaFrac.z, deltaFrac.y, slicerAxis == 1), deltaFrac.x, slicerAxis == 0);
-      let subDeltaA = dfTwoSum(oSubA, dFracA, zeroMask);
-      let loPartA = dfAddF32(subDeltaA, oLoA, zeroMask);
-      let axisCoord = dfAddF32(loPartA, oHiA, zeroMask);
-      let planeFrac = dfSubF32(axisCoord, slicerOffset, zeroMask);
+      let hiMinusOff = dfSubF32(vec2<f32>(oHiA, oLoA), slicerOffset, zeroMask);
+      let planeFrac = dfAddF32(dfAddF32(hiMinusOff, oSubA, zeroMask), dFracA, zeroMask);
       let planeWorld = (planeFrac.x + planeFrac.y) * zoomScale * sSign;
       data.x = max(data.x, -planeWorld);
     }`;
