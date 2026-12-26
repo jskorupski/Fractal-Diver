@@ -64,9 +64,9 @@ export function evaluateForwardFraming(
     let dy = forward.y;
     let dz = forward.z;
     if (i !== 0) {
-      const vx = forward.x * 1.5 + right.x * ox + up.x * oy;
-      const vy = forward.y * 1.5 + right.y * ox + up.y * oy;
-      const vz = forward.z * 1.5 + right.z * ox + up.z * oy;
+      const vx = forward.x * focalLength + right.x * ox + up.x * oy;
+      const vy = forward.y * focalLength + right.y * ox + up.y * oy;
+      const vz = forward.z * focalLength + right.z * ox + up.z * oy;
       const inv = 1.0 / Math.hypot(vx, vy, vz);
       dx = vx * inv;
       dy = vy * inv;

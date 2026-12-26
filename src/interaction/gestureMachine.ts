@@ -340,6 +340,10 @@ export function transitionTouchMove(
         state.gestureMode = 1;
         state.gestureHadMotion = true;
         state.twoFingerTap = null;
+        // Re-baseline pinch distance on threshold lock so the deadzone does not lurch zoom
+        state.lastPinchDist = Math.max(1e-3, dist);
+        state.lastTouch = { x: avgX, y: avgY };
+        return effects;
       } else if (panDist > PAN_THRESHOLD && panDist > pinchDelta) {
         state.gestureMode = 2;
         state.gestureHadMotion = true;
@@ -609,6 +613,7 @@ export function transitionWheelEvent(
     deltaY: number;
     deltaMode: number;
     viewportHeight: number;
+    ctrlKey?: boolean;
     clientX?: number;
     clientY?: number;
     isTrusted?: boolean;
@@ -617,7 +622,7 @@ export function transitionWheelEvent(
 ): GestureEffect[] {
   let deltaPx = Number.isFinite(input.deltaY) ? input.deltaY : 0;
   if (input.deltaMode === 1) {
-    deltaPx *= 16;
+    deltaPx *= 32;
   } else if (input.deltaMode === 2) {
     deltaPx *= input.viewportHeight || 800;
   }
@@ -630,7 +635,9 @@ export function transitionWheelEvent(
   effects.push({ type: 'primeViewportCache' });
   effects.push({ type: 'startInteraction', interactionType: 2, resetThrottle: false });
 
-  const rawIncrement = -deltaPx * 0.001;
+  // Trackpad pinch gestures dispatch small deltaY values with ctrlKey=true
+  const wheelGain = input.ctrlKey ? 0.004 : 0.001;
+  const rawIncrement = -deltaPx * wheelGain;
   if (Number.isFinite(rawIncrement)) {
     state.pendingWheelDelta += rawIncrement;
   }

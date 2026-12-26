@@ -21,6 +21,7 @@ import {
   getMaxFocusDist,
   getPrecisionMinFocusDist,
   isFiniteFractal,
+  withSlicerInvert,
 } from '../utils/cpuFractalDE';
 import type { FractalViewState } from '../utils/debugBridge';
 import { clearStaleViewHash } from './useViewPersistence';
@@ -49,7 +50,7 @@ interface UseCameraNavigationOptions {
       rotation: THREE.Quaternion | readonly [number, number, number, number];
     },
     params: FractalViewState['parameters'],
-    sl: FractalViewState['slicer'],
+    sl: FractalViewState['slicer'] & { invert?: boolean },
     baseIters?: number,
   ) => void;
   patchFractalView: (targetType: number, updater: (cur: FractalViewState) => FractalViewState) => void;
@@ -105,6 +106,7 @@ export function useCameraNavigation({
     cleanupListeners: (() => void) | null;
   }>({ active: false, holding: false, dir: 1, rafId: null, downTs: 0, lastTs: 0, cleanupListeners: null });
   const flyPointerHandledRef = useRef<0 | 1 | -1>(0);
+  const flyPointerClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFlyWaypointTimeRef = useRef<number>(0);
   const lastRollWaypointTimeRef = useRef<number>(0);
   const canOverviewRef = useRef<boolean>(false);
@@ -144,7 +146,13 @@ export function useCameraNavigation({
       pushViewToHistory(curType, curView);
       startCameraTransition();
       setCameraJumpId((n) => n + 1);
-      syncInsideForView(curType, targetCam, curView.parameters, nextSlicer ?? curView.slicer, baseIters);
+      syncInsideForView(
+        curType,
+        targetCam,
+        curView.parameters,
+        withSlicerInvert(nextSlicer ?? curView.slicer, curView.renderConfig),
+        baseIters,
+      );
       const rx =
         typeof screenX === 'number' && Number.isFinite(screenX)
           ? screenX
@@ -173,7 +181,7 @@ export function useCameraNavigation({
       curView,
       curView.parameters,
       baseIters,
-      curView.slicer,
+      withSlicerInvert(curView.slicer, curView.renderConfig),
       getActiveFocalLength(),
     );
     if (!targetCam) {
@@ -196,7 +204,7 @@ export function useCameraNavigation({
         curView,
         curView.parameters,
         baseIters,
-        curView.slicer,
+        withSlicerInvert(curView.slicer, curView.renderConfig),
         getActiveFocalLength(),
       );
       if (!targetCam) return;
@@ -219,7 +227,7 @@ export function useCameraNavigation({
       curView,
       curView.parameters,
       baseIters,
-      curView.slicer,
+      withSlicerInvert(curView.slicer, curView.renderConfig),
       getActiveFocalLength(),
     );
     if (!res) return;
@@ -241,7 +249,7 @@ export function useCameraNavigation({
         stepFrac,
         curView.parameters,
         baseIters,
-        curView.slicer,
+        withSlicerInvert(curView.slicer, curView.renderConfig),
         {
           skipInsideResolve: isRepeat || curView.slicer.enabled,
           curInsideHint: isInsideFractalRef.current,
@@ -317,7 +325,7 @@ export function useCameraNavigation({
               curType,
               curView,
               curView.parameters,
-              curView.slicer,
+              withSlicerInvert(curView.slicer, curView.renderConfig),
               interactiveIterationsRef.current,
             );
           }
@@ -335,7 +343,13 @@ export function useCameraNavigation({
     ],
   );
 
-  useEffect(() => () => stopFlyHold(false), [stopFlyHold]);
+  useEffect(() => () => {
+    if (flyPointerClearTimerRef.current !== null) {
+      clearTimeout(flyPointerClearTimerRef.current);
+      flyPointerClearTimerRef.current = null;
+    }
+    stopFlyHold(false);
+  }, [stopFlyHold]);
   useEffect(() => {
     stopFlyHold(false);
   }, [fractalType, stopFlyHold]);
@@ -360,6 +374,11 @@ export function useCameraNavigation({
     (dir: 1 | -1) => (e: React.PointerEvent<HTMLButtonElement>) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       stopFlyHold();
+      if (flyPointerClearTimerRef.current !== null) {
+        clearTimeout(flyPointerClearTimerRef.current);
+        flyPointerClearTimerRef.current = null;
+      }
+      const btnEl = e.currentTarget;
       flyPointerHandledRef.current = dir;
       handleMoveStep('fly', dir, false, 0.18);
 
@@ -371,7 +390,28 @@ export function useCameraNavigation({
       state.downTs = now;
       state.lastTs = now;
 
-      const onRelease = () => stopFlyHold();
+      const onRelease = (ev?: Event) => {
+        const releasedOutside =
+          ev?.type === 'pointercancel' ||
+          ev?.type === 'blur' ||
+          (ev?.target instanceof Node && !btnEl.contains(ev.target));
+        if (releasedOutside) {
+          if (flyPointerClearTimerRef.current !== null) {
+            clearTimeout(flyPointerClearTimerRef.current);
+            flyPointerClearTimerRef.current = null;
+          }
+          flyPointerHandledRef.current = 0;
+        } else {
+          if (flyPointerClearTimerRef.current !== null) {
+            clearTimeout(flyPointerClearTimerRef.current);
+          }
+          flyPointerClearTimerRef.current = setTimeout(() => {
+            flyPointerClearTimerRef.current = null;
+            flyPointerHandledRef.current = 0;
+          }, 0);
+        }
+        stopFlyHold();
+      };
       window.addEventListener('pointerup', onRelease);
       window.addEventListener('pointercancel', onRelease);
       window.addEventListener('blur', onRelease);
@@ -405,6 +445,10 @@ export function useCameraNavigation({
 
   const handleFlyClick = useCallback(
     (dir: 1 | -1) => () => {
+      if (flyPointerClearTimerRef.current !== null) {
+        clearTimeout(flyPointerClearTimerRef.current);
+        flyPointerClearTimerRef.current = null;
+      }
       if (flyPointerHandledRef.current === dir) {
         flyPointerHandledRef.current = 0;
         return;
@@ -444,7 +488,8 @@ export function useCameraNavigation({
     [fractalTypeRef, fractalViewsRef, isInteractingRef, patchFractalView, pushViewToHistory, setKeyboardDragResetNonce, startCameraTransition],
   );
 
-  const { position, focusDist, rotation, slicer } = currentView;
+  const { position, focusDist, rotation, slicer, renderConfig } = currentView;
+  const slicerInvert = Boolean(renderConfig?.flags?.slicerInvert);
   const finiteWorld = isFiniteFractal(fractalType);
   const canSurface = focusDist < getMaxFocusDist(fractalType) * (1 - 1e-6);
   const isAtPrecisionLimit = focusDist <= getPrecisionMinFocusDist(fractalType, position) * 1.05;
@@ -459,11 +504,12 @@ export function useCameraNavigation({
           (() => {
             const fwd = getCameraBasis(rotation).forward;
             const ax = slicer.axis === 0 || slicer.axis === 1 ? slicer.axis : 2;
-            return (ax === 0 ? fwd.x : ax === 1 ? fwd.y : fwd.z) <= 0.25;
+            const slicerSign = slicerInvert ? -1 : 1;
+            return (ax === 0 ? fwd.x : ax === 1 ? fwd.y : fwd.z) * slicerSign <= 0.25;
           })());
     canOverviewRef.current = next;
     return next;
-  }, [isUiFaded, finiteWorld, fractalType, position, focusDist, rotation, slicer, apolHomeD]);
+  }, [isUiFaded, finiteWorld, fractalType, position, focusDist, rotation, slicer, slicerInvert, apolHomeD]);
 
   return useMemo(
     () => ({

@@ -27,6 +27,22 @@ export function getViewPeelDepthFrac(offset: number, focusDist: number): number 
 }
 
 /**
+ * Returns `slicer` carrying `invert` synced from `renderConfig.flags.slicerInvert`
+ * without allocating when the flag already matches.
+ */
+export function withSlicerInvert(
+  slicer: SlicerProbeConfig | undefined,
+  renderConfig?: { flags?: { slicerInvert?: boolean } },
+): SlicerProbeConfig {
+  const base = slicer ?? DEFAULT_SLICER;
+  const invert = Boolean(renderConfig?.flags?.slicerInvert ?? base.invert);
+  if (Boolean(base.invert) === invert) {
+    return base;
+  }
+  return { ...base, invert };
+}
+
+/**
  * Attaches the camera-aligned peel plane (`viewPlane`) to `slicer` when `axis === 3`
  * so all CPU DE probes, orbit anchors, and zoom/pan cushions match WGSL View Peel.
  */
@@ -42,6 +58,7 @@ export function resolveSlicerForCamera(
     enabled: true,
     offset: slicer.offset,
     axis: 3,
+    invert: Boolean(slicer.invert),
     viewPlane: {
       origin: toFiniteVec3Tuple(cam.position),
       forward,
@@ -67,7 +84,8 @@ export function getMacroOrigin(slicer: SlicerProbeConfig = DEFAULT_SLICER): Vec3
 
 /**
  * Evaluates the signed slicer plane distance at local point `(px, py, pz)` for
- * World X/Y/Z (`axis 0..2`) or camera-aligned View Peel (`axis === 3`).
+ * World X/Y/Z (`axis 0..2`) or camera-aligned View Peel (`axis === 3`), applying
+ * `slicerInvert` (`-1` sign flip) to match GPU `slicerSign`.
  */
 export function evalSlicerSignedPlane(
   px: number,
@@ -76,25 +94,31 @@ export function evalSlicerSignedPlane(
   slicerOffset: number,
   slicerAxis: number,
   viewPlane?: SlicerViewPlane,
+  slicerInvert = false,
 ): number {
+  const sign = slicerInvert ? -1.0 : 1.0;
   if (slicerAxis === 3) {
     return viewPlane
-      ? (px - viewPlane.origin[0]) * viewPlane.forward[0] +
+      ? ((px - viewPlane.origin[0]) * viewPlane.forward[0] +
           (py - viewPlane.origin[1]) * viewPlane.forward[1] +
           (pz - viewPlane.origin[2]) * viewPlane.forward[2] -
-          viewPlane.depth
+          viewPlane.depth) *
+          sign
       : 1e30;
   }
-  return slicerAxis === 0
-    ? px - slicerOffset
-    : slicerAxis === 1
-      ? py - slicerOffset
-      : pz - slicerOffset;
+  const raw =
+    slicerAxis === 0
+      ? px - slicerOffset
+      : slicerAxis === 1
+        ? py - slicerOffset
+        : pz - slicerOffset;
+  return raw * sign;
 }
 
 /**
  * Computes fast analytical ray-skip distance `t` up to just ahead of the active
  * `View` Peel cut plane, or reports `missedMaxDist` if the cut plane lies beyond `maxDist`.
+ * Inverted View Peel keeps the slab in front of the plane so ray-skip is disabled.
  */
 export function computeViewPeelRaySkip(
   ox: number,
@@ -107,7 +131,11 @@ export function computeViewPeelRaySkip(
   worldScale: number,
   eps: number,
   maxDist: number,
+  slicerInvert = false,
 ): { skipT?: number; missedMaxDist?: number } {
+  if (slicerInvert) {
+    return {};
+  }
   const dirFwd =
     dx * viewPlane.forward[0] +
     dy * viewPlane.forward[1] +

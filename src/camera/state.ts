@@ -103,6 +103,7 @@ export interface SlicerProbeConfig {
   enabled: boolean;
   offset: number;
   axis: number;
+  invert?: boolean;
   viewPlane?: SlicerViewPlane;
 }
 

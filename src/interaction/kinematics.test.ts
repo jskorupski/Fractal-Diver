@@ -243,6 +243,9 @@ describe('interaction/kinematics', () => {
     expect(
       canReuseStickyOrbitSession(record, cam, params, { ...slicer, axis: 3 }),
     ).toBe(false);
+    expect(
+      canReuseStickyOrbitSession(record, cam, params, { ...slicer, invert: true }),
+    ).toBe(false);
     // Rejects degenerate zero-distance anchor and exceeded pivotDist tolerance (> 0.65)
     expect(
       canReuseStickyOrbitSession(

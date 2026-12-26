@@ -500,9 +500,9 @@ export function resolveOrbitSession(
     };
     const innerHits: number[] = [];
     for (const [ox, oy] of FRAMING_INNER_OFFSETS) {
-      const vx = right.x * ox + up.x * oy + forward.x * 1.5;
-      const vy = right.y * ox + up.y * oy + forward.y * 1.5;
-      const vz = right.z * ox + up.z * oy + forward.z * 1.5;
+      const vx = right.x * ox + up.x * oy + forward.x * focalLength;
+      const vy = right.y * ox + up.y * oy + forward.y * focalLength;
+      const vz = right.z * ox + up.z * oy + forward.z * focalLength;
       const inv = 1.0 / Math.hypot(vx, vy, vz);
       const h = probeRay64(
         type,
@@ -521,9 +521,9 @@ export function resolveOrbitSession(
     const allHits = [...innerHits];
     if (!centerHit.hit && innerHits.length < 2) {
       for (const [ox, oy] of FRAMING_OUTER_OFFSETS) {
-        const vx = right.x * ox + up.x * oy + forward.x * 1.5;
-        const vy = right.y * ox + up.y * oy + forward.y * 1.5;
-        const vz = right.z * ox + up.z * oy + forward.z * 1.5;
+        const vx = right.x * ox + up.x * oy + forward.x * focalLength;
+        const vy = right.y * ox + up.y * oy + forward.y * focalLength;
+        const vz = right.z * ox + up.z * oy + forward.z * focalLength;
         const inv = 1.0 / Math.hypot(vx, vy, vz);
         const h = probeRay64(
           type,
@@ -620,9 +620,9 @@ export function resolveOrbitSession(
   let hasCrossBest = false;
   if (!centerHit.hit && !Number.isFinite(dRim)) {
     for (const [ox, oy] of CROSS_RAY_OFFSETS) {
-      const vx = right.x * ox + up.x * oy + forward.x * 1.5;
-      const vy = right.y * ox + up.y * oy + forward.y * 1.5;
-      const vz = right.z * ox + up.z * oy + forward.z * 1.5;
+      const vx = right.x * ox + up.x * oy + forward.x * focalLength;
+      const vy = right.y * ox + up.y * oy + forward.y * focalLength;
+      const vz = right.z * ox + up.z * oy + forward.z * focalLength;
       const inv = 1.0 / Math.hypot(vx, vy, vz);
       const dx = vx * inv;
       const dy = vy * inv;

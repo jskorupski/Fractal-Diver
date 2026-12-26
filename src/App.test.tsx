@@ -1192,4 +1192,32 @@ describe('App Component', () => {
     expect(orbitSpy).toHaveBeenCalledTimes(1);
     expect(rail).not.toHaveAttribute('data-ghost');
   });
+
+  it('clears flyPointerHandledRef on pointercancel/drag-off so next keyboard click advances', async () => {
+    render(<App />);
+    const flyModeBtn = screen.getByTestId('fly-mode-btn');
+    await act(async () => {
+      fireEvent.click(flyModeBtn);
+    });
+    const fwdBtn = screen.getByTestId('fly-forward-btn');
+    const getPosZ = () => window.__FRACTAL_DIVER_DEBUG__!.getState().view!.position[2];
+    const startZ = getPosZ();
+
+    // Pointer down on button, then pointercancel (simulates OS interruption or drag-off without click)
+    await act(async () => {
+      fireEvent.pointerDown(fwdBtn, { pointerType: 'touch', button: 0 });
+    });
+    const afterPointerZ = getPosZ();
+    expect(afterPointerZ).toBeGreaterThan(startZ);
+
+    await act(async () => {
+      window.dispatchEvent(new Event('pointercancel'));
+    });
+
+    // Subsequent keyboard-synthesized click (no pointerDown) must NOT be swallowed
+    await act(async () => {
+      fireEvent.click(fwdBtn);
+    });
+    expect(getPosZ()).toBeGreaterThan(afterPointerZ);
+  });
 });

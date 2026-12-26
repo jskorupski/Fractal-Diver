@@ -23,7 +23,7 @@ import {
   slideOrbitStepWithinClearance,
 } from '../camera/orbit';
 import { probeRay64 as defaultProbeRay64 } from '../camera/raymarch';
-import { resolveSlicerForCamera } from '../camera/slicer';
+import { resolveSlicerForCamera, withSlicerInvert } from '../camera/slicer';
 import {
   type CameraState64,
   type DiveTargetResult,
@@ -208,7 +208,7 @@ export function stepPowersOfTenZoom({
 
   const def = getFractalDefinition(isValidFractalId(fractalType) ? fractalType : 0);
   const params = current?.parameters ?? def.defaults.parameters;
-  const rawSlicer = current?.slicer ?? def.defaults.slicer;
+  const rawSlicer = withSlicerInvert(current?.slicer ?? def.defaults.slicer, current?.renderConfig);
   const slicer = resolveSlicerForCamera(rawSlicer, cam);
   const baseIterations =
     adaptiveIterations ?? def.perfProfile.quality.defaultSettledIterations;
@@ -504,7 +504,7 @@ export function stepDepthLockedPan({
   const cam = readCameraState(current);
   const def = getFractalDefinition(isValidFractalId(fractalType) ? fractalType : 0);
   const params = current?.parameters ?? def.defaults.parameters;
-  const rawSlicer = current?.slicer ?? def.defaults.slicer;
+  const rawSlicer = withSlicerInvert(current?.slicer ?? def.defaults.slicer, current?.renderConfig);
   const slicer = resolveSlicerForCamera(rawSlicer, cam);
   const baseIterations =
     adaptiveIterations ?? def.perfProfile.quality.defaultSettledIterations;
@@ -601,6 +601,7 @@ export interface StickyOrbitRecord {
   slicerEnabled: boolean;
   slicerAxis: number;
   slicerOffset: number;
+  slicerInvert: boolean;
 }
 
 /**
@@ -631,6 +632,7 @@ export function createStickyOrbitRecord(
     slicerEnabled: Boolean(rawSlicer?.enabled),
     slicerAxis: rawSlicer?.axis ?? 2,
     slicerOffset: rawSlicer?.offset ?? 0,
+    slicerInvert: Boolean(rawSlicer?.invert),
   };
 }
 
@@ -671,7 +673,8 @@ export function canReuseStickyOrbitSession(
     !Object.is(params?.param3 ?? NaN, sticky.param3) ||
     Boolean(rawSlicer?.enabled) !== sticky.slicerEnabled ||
     (rawSlicer?.axis ?? 2) !== sticky.slicerAxis ||
-    (rawSlicer?.offset ?? 0) !== sticky.slicerOffset
+    (rawSlicer?.offset ?? 0) !== sticky.slicerOffset ||
+    Boolean(rawSlicer?.invert) !== sticky.slicerInvert
   ) {
     return false;
   }
@@ -742,7 +745,7 @@ export function stepContextAwareOrbit({
   const cam = readCameraState(current);
   const def = getFractalDefinition(isValidFractalId(fractalType) ? fractalType : 0);
   const params = current?.parameters ?? def.defaults.parameters;
-  const rawSlicer = current?.slicer ?? def.defaults.slicer;
+  const rawSlicer = withSlicerInvert(current?.slicer ?? def.defaults.slicer, current?.renderConfig);
   const slicer = resolveSlicerForCamera(rawSlicer, cam);
   const baseIterations =
     adaptiveIterations ?? def.perfProfile.quality.defaultSettledIterations;
@@ -995,7 +998,7 @@ export function resolveDiveWithInterior({
   const cam = readCameraState(viewObj);
   const def = getFractalDefinition(isValidFractalId(fractalType) ? fractalType : 0);
   const params = viewObj?.parameters ?? def.defaults.parameters;
-  const slicer = viewObj?.slicer ?? def.defaults.slicer;
+  const slicer = withSlicerInvert(viewObj?.slicer ?? def.defaults.slicer, viewObj?.renderConfig);
   const baseIterations =
     adaptiveIterations ?? def.perfProfile.quality.defaultSettledIterations;
   const dRay = projectScreenToRay(

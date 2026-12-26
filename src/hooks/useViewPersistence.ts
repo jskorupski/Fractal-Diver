@@ -56,6 +56,7 @@ interface UseViewPersistenceOptions {
   isCapturingRef: React.MutableRefObject<boolean>;
   pushViewToHistory: (targetType: number, snapView?: FractalViewState) => void;
   restoreDecodedView: (targetType: number, nextView: DecodedViewHash['view']) => void;
+  onBeforeRestore?: () => void;
 }
 
 /**
@@ -69,6 +70,7 @@ export function useViewPersistence({
   isCapturingRef,
   pushViewToHistory,
   restoreDecodedView,
+  onBeforeRestore,
 }: UseViewPersistenceOptions): void {
   useEffect(() => {
     if (bootedFromSession && typeof window !== 'undefined') {
@@ -112,9 +114,10 @@ export function useViewPersistence({
       ) {
         pushViewToHistory(curType, curView);
       }
+      onBeforeRestore?.();
       restoreDecodedView(decoded.fractalType, decoded.view);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [fractalTypeRef, fractalViewsRef, pushViewToHistory, restoreDecodedView]);
+  }, [fractalTypeRef, fractalViewsRef, onBeforeRestore, pushViewToHistory, restoreDecodedView]);
 }

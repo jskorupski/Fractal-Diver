@@ -49,6 +49,7 @@ import {
   getCameraFocalLength,
   probeRay64,
   resolveOrbitSession,
+  withSlicerInvert,
 } from '../utils/cpuFractalDE';
 import { getCameraUpY, readCameraState, writeSyncedCamera } from '../camera/state';
 
@@ -164,6 +165,8 @@ export function useFractalInteraction({
   navModeRef.current = navMode;
 
   const ownViewsRef = useRef<WeakSet<object>>(new WeakSet());
+  const hasCurrentViewPropRef = useRef<boolean>(currentView !== undefined);
+  hasCurrentViewPropRef.current = currentView !== undefined;
   const currentViewRef = useRef<any>(currentView);
   const prevPropViewRef = useRef<any>(currentView);
   if (currentView !== prevPropViewRef.current) {
@@ -202,11 +205,58 @@ export function useFractalInteraction({
     }
   }, []);
 
+  const commitComputedView = useCallback(
+    (current: any, next: any) => {
+      if (!next || next === current) return false;
+      if (typeof next === 'object') ownViewsRef.current.add(next);
+      const curPos = current?.position;
+      const nextPos = next.position;
+      if (
+        !curPos || !nextPos ||
+        nextPos[0] !== curPos[0] || nextPos[1] !== curPos[1] || nextPos[2] !== curPos[2] ||
+        next.focusDist !== current?.focusDist
+      ) {
+        machineRef.current!.gestureChangedPosOrFocus = true;
+      }
+      currentViewRef.current = next;
+      setFractalViews((prev: any) => (prev[fractalType] === next ? prev : { ...prev, [fractalType]: next }));
+      return true;
+    },
+    [fractalType, setFractalViews],
+  );
+
   const applyFractalViewUpdate = useCallback(
-    (updaterFn: (cur: any) => any) => {
+    (
+      updaterFn: (cur: any) => any,
+      onCommitted?: (current: any, next: any) => void,
+    ) => {
+      const snap = hasCurrentViewPropRef.current ? currentViewRef.current : null;
+      if (snap) {
+        const next = updaterFn(snap);
+        if (!next || next === snap) {
+          onCommitted?.(snap, snap);
+          return;
+        }
+        onCommitted?.(snap, next);
+        commitComputedView(snap, next);
+        return;
+      }
+
+      // Fallback when caller mounts without passing currentView prop: guard updater against
+      // StrictMode double-invoke side effects by committing ref updates on the first call only.
+      let computed = false;
+      let capturedCur: any;
+      let capturedNext: any;
       setFractalViews((prev: any) => {
         const current = prev[fractalType];
+        if (computed) {
+          if (!capturedNext || capturedNext === current) return prev;
+          return { ...prev, [fractalType]: capturedNext };
+        }
+        computed = true;
+        capturedCur = current;
         const next = updaterFn(current);
+        capturedNext = next;
         if (!next || next === current) return prev;
         if (typeof next === 'object') ownViewsRef.current.add(next);
         const curPos = current?.position;
@@ -221,8 +271,11 @@ export function useFractalInteraction({
         currentViewRef.current = next;
         return { ...prev, [fractalType]: next };
       });
+      if (computed && capturedCur) {
+        onCommitted?.(capturedCur, capturedNext ?? capturedCur);
+      }
     },
-    [fractalType, setFractalViews],
+    [commitComputedView, fractalType, setFractalViews],
   );
 
   const getViewportBounds = useCallback(
@@ -281,7 +334,7 @@ export function useFractalInteraction({
         readCameraState(viewObj),
         viewObj?.parameters ?? def.defaults.parameters,
         adaptiveIterationsRef.current ?? def.perfProfile.quality.defaultSettledIterations,
-        viewObj?.slicer ?? def.defaults.slicer,
+        withSlicerInvert(viewObj?.slicer ?? def.defaults.slicer, viewObj?.renderConfig),
         focal,
         stickyOrbitRef.current ? undefined : { isInsideOnly: true },
       );
@@ -317,7 +370,7 @@ export function useFractalInteraction({
       }
       const def = getFractalDefinition(isValidFractalId(fractalType) ? fractalType : 0);
       const params = cur?.parameters ?? def.defaults.parameters;
-      const rawSlicer = cur?.slicer ?? def.defaults.slicer;
+      const rawSlicer = withSlicerInvert(cur?.slicer ?? def.defaults.slicer, cur?.renderConfig);
       if (!isAltOrbit && canReuseStickyOrbitSession(stickyOrbitRef.current, cam, params, rawSlicer)) {
         preSession = stickyOrbitRef.current.session;
         orbitSessionRef.current = preSession;
@@ -476,47 +529,60 @@ export function useFractalInteraction({
             if (isStationary) {
               stickyOrbitRef.current = null;
             }
-            applyFractalViewUpdate((current) => {
-              const res = stepContextAwareOrbit({
-                current, fractalType, dx: eff.dx, dy: eff.dy, inputKind: eff.inputKind,
-                viewport, focalLength: focal, preResolvedSession: preSession,
-                orbitSession: orbitSessionRef.current,
-                stickyOrbit: isStationary ? null : stickyOrbitRef.current,
-                navMode: navModeRef.current,
-                wasInside: wasInsideRef.current, forceStationaryLook: eff.forceStationaryLook,
-                sessionUpSign: sessionUpSignRef.current, adaptiveIterations: adaptiveIterationsRef.current, deps: DE_DEPS,
-              });
-              orbitSessionRef.current = res.session;
-              stickyOrbitRef.current =
-                isStationary || !res.session
-                  ? null
-                  : createStickyOrbitRecord(
-                      res.session,
-                      res.view &&
-                      Array.isArray(res.view.position) &&
-                      typeof res.view.focusDist === 'number'
-                        ? res.view
-                        : readCameraState(res.view),
-                      res.view?.parameters,
-                      res.view?.slicer,
-                    );
-              return res.view;
-            });
+            let lastOrbitRes: ReturnType<typeof stepContextAwareOrbit> | null = null;
+            applyFractalViewUpdate(
+              (current) => {
+                const res = stepContextAwareOrbit({
+                  current, fractalType, dx: eff.dx, dy: eff.dy, inputKind: eff.inputKind,
+                  viewport, focalLength: focal, preResolvedSession: preSession,
+                  orbitSession: orbitSessionRef.current,
+                  stickyOrbit: isStationary ? null : stickyOrbitRef.current,
+                  navMode: navModeRef.current,
+                  wasInside: wasInsideRef.current, forceStationaryLook: eff.forceStationaryLook,
+                  sessionUpSign: sessionUpSignRef.current, adaptiveIterations: adaptiveIterationsRef.current, deps: DE_DEPS,
+                });
+                lastOrbitRes = res;
+                return res.view;
+              },
+              () => {
+                if (!lastOrbitRes) return;
+                orbitSessionRef.current = lastOrbitRes.session;
+                stickyOrbitRef.current =
+                  isStationary || !lastOrbitRes.session
+                    ? null
+                    : createStickyOrbitRecord(
+                        lastOrbitRes.session,
+                        lastOrbitRes.view &&
+                        Array.isArray(lastOrbitRes.view.position) &&
+                        typeof lastOrbitRes.view.focusDist === 'number'
+                          ? lastOrbitRes.view
+                          : readCameraState(lastOrbitRes.view),
+                        lastOrbitRes.view?.parameters,
+                        withSlicerInvert(lastOrbitRes.view?.slicer, lastOrbitRes.view?.renderConfig),
+                      );
+              },
+            );
             break;
           }
           case 'pan': {
             stickyOrbitRef.current = null;
             const { viewport, focal } = getFocalAndViewport(targetEl);
-            applyFractalViewUpdate((current) => {
-              const res = stepDepthLockedPan({
-                current, fractalType, dx: eff.dx, dy: eff.dy,
-                pointerX: eff.pointerX, pointerY: eff.pointerY, viewport, focalLength: focal,
-                panDepth: panDepthRef.current, lastPointerPos: state.lastPointerPos,
-                adaptiveIterations: adaptiveIterationsRef.current, deps: DE_DEPS,
-              });
-              panDepthRef.current = res.panDepth;
-              return res.view;
-            });
+            let nextPanDepth = panDepthRef.current;
+            applyFractalViewUpdate(
+              (current) => {
+                const res = stepDepthLockedPan({
+                  current, fractalType, dx: eff.dx, dy: eff.dy,
+                  pointerX: eff.pointerX, pointerY: eff.pointerY, viewport, focalLength: focal,
+                  panDepth: panDepthRef.current, lastPointerPos: state.lastPointerPos,
+                  adaptiveIterations: adaptiveIterationsRef.current, deps: DE_DEPS,
+                });
+                nextPanDepth = res.panDepth;
+                return res.view;
+              },
+              () => {
+                panDepthRef.current = nextPanDepth;
+              },
+            );
             break;
           }
           case 'pinchZoom':
@@ -692,7 +758,7 @@ export function useFractalInteraction({
     e.preventDefault();
     const evt = e as unknown as { clientX?: number; clientY?: number };
     const viewportHeight = e.deltaMode === 2 ? getViewportBounds(e.currentTarget).height : 0;
-    runEffects(transitionWheelEvent(machineRef.current!, { deltaY: e.deltaY, deltaMode: e.deltaMode, viewportHeight, clientX: evt.clientX, clientY: evt.clientY, isTrusted: e.isTrusted }, performance.now()), e.currentTarget);
+    runEffects(transitionWheelEvent(machineRef.current!, { deltaY: e.deltaY, deltaMode: e.deltaMode, viewportHeight, ctrlKey: Boolean(e.ctrlKey), clientX: evt.clientX, clientY: evt.clientY, isTrusted: e.isTrusted }, performance.now()), e.currentTarget);
   }, [getViewportBounds, runEffects]);
 
   const handleDoubleClick = useCallback((e: ReactMouseEvent) => {

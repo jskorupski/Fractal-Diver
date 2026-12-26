@@ -42,6 +42,7 @@ export interface PreparedFractalDE64 {
   readonly maxCpuIters: number;
   readonly itersPerOctave: number;
   readonly slicerEnabled: boolean;
+  readonly slicerInvert: boolean;
   eval(px: number, py: number, pz: number, iterations: number): number;
   evalClearance(px: number, py: number, pz: number, iterations: number): number;
 }
@@ -165,6 +166,7 @@ export function evalFractalDE64Scalars(
   slicerOffset: number,
   slicerAxis: number,
   viewPlane?: SlicerViewPlane,
+  slicerInvert = false,
 ): number {
   // Quantize uniform parameters and slicer offset to f32 to match GPU uniform packing bit-for-bit
   const fp1 = Math.fround(p1);
@@ -205,7 +207,15 @@ export function evalFractalDE64Scalars(
   }
 
   if (slicerEnabled) {
-    const planeDist = evalSlicerSignedPlane(px, py, pz, fSlicerOffset, slicerAxis, viewPlane);
+    const planeDist = evalSlicerSignedPlane(
+      px,
+      py,
+      pz,
+      fSlicerOffset,
+      slicerAxis,
+      viewPlane,
+      slicerInvert,
+    );
     d = Math.max(d, -planeDist);
   }
 
@@ -255,6 +265,7 @@ export function prepareFractalDE64(
   const fp2 = Math.fround(params?.param2 ?? fallback?.param2 ?? 0.0);
   const fp3 = Math.fround(params?.param3 ?? fallback?.param3 ?? 0.0);
   const slicerEnabled = Boolean(slicer?.enabled);
+  const slicerInvert = Boolean(slicer?.invert);
   const fSlicerOffset = Math.fround(slicer?.offset ?? 0);
   const slicerAxis = slicer?.axis ?? 2;
   const viewPlane = slicer?.viewPlane;
@@ -269,7 +280,15 @@ export function prepareFractalDE64(
     const sf = smoothstep01(clampedIter - n);
     let d = coreEval(px, py, pz, n, sf);
     if (slicerEnabled) {
-      const planeDist = evalSlicerSignedPlane(px, py, pz, fSlicerOffset, slicerAxis, viewPlane);
+      const planeDist = evalSlicerSignedPlane(
+        px,
+        py,
+        pz,
+        fSlicerOffset,
+        slicerAxis,
+        viewPlane,
+        slicerInvert,
+      );
       d = Math.max(d, -planeDist);
     }
     return d;
@@ -281,6 +300,7 @@ export function prepareFractalDE64(
     maxCpuIters,
     itersPerOctave,
     slicerEnabled,
+    slicerInvert,
     eval: evalSigned,
     evalClearance: (px: number, py: number, pz: number, iterations: number): number => {
       const d = evalSigned(px, py, pz, iterations);
@@ -318,5 +338,6 @@ export function evalFractalDE64(
     slicer?.offset ?? 0,
     slicer?.axis ?? 2,
     slicer?.viewPlane,
+    Boolean(slicer?.invert),
   );
 }

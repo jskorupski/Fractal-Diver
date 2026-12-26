@@ -2372,5 +2372,123 @@ describe('cpuFractalDE', () => {
         expect(fast.eyeClearance).toBe(full.eyeClearance);
       }
     });
+
+    it('matches GPU slicerInvert sign flip across World Z, View Peel skip suppression, Apollonian Fit, and StepInside View Peel', () => {
+      const bulbCfg = FRACTAL_CONFIGS['0'];
+      const apolCfg = FRACTAL_CONFIGS['5'];
+      const pFront: [number, number, number] = [0.0, 0.0, -0.5];
+      const pBack: [number, number, number] = [0.0, 0.0, 0.5];
+
+      const normalFront = evalFractalDE64(0, pFront, bulbCfg.parameters, 12, {
+        enabled: true,
+        axis: 2,
+        offset: 0,
+        invert: false,
+      });
+      const normalBack = evalFractalDE64(0, pBack, bulbCfg.parameters, 12, {
+        enabled: true,
+        axis: 2,
+        offset: 0,
+        invert: false,
+      });
+      const invFront = evalFractalDE64(0, pFront, bulbCfg.parameters, 12, {
+        enabled: true,
+        axis: 2,
+        offset: 0,
+        invert: true,
+      });
+      const invBack = evalFractalDE64(0, pBack, bulbCfg.parameters, 12, {
+        enabled: true,
+        axis: 2,
+        offset: 0,
+        invert: true,
+      });
+      // Normal keeps z >= 0 (front cut away => positive plane dist >= 0.5); invert keeps z <= 0
+      expect(normalFront).toBeGreaterThanOrEqual(0.5);
+      expect(invBack).toBeGreaterThanOrEqual(0.5);
+      expect(invFront).toBeLessThan(normalFront);
+      expect(normalBack).toBeLessThan(invBack);
+
+      // Inverted View Peel must NOT skip straight past the kept front slab
+      const viewPeelCam = {
+        position: [0, 0, -2.5] as [number, number, number],
+        rotation: new THREE.Quaternion(),
+        focusDist: 2.5,
+      };
+      const invPeelHit = probeRay64(
+        0,
+        viewPeelCam.position,
+        [0, 0, 1],
+        viewPeelCam.focusDist,
+        bulbCfg.parameters,
+        12,
+        { enabled: true, axis: 3, offset: 0.0, invert: true },
+        { focalLength: 1.5 },
+      );
+      const normPeelHit = probeRay64(
+        0,
+        viewPeelCam.position,
+        [0, 0, 1],
+        viewPeelCam.focusDist,
+        bulbCfg.parameters,
+        12,
+        { enabled: true, axis: 3, offset: 0.0, invert: false },
+        { focalLength: 1.5 },
+      );
+      expect(normPeelHit.hit).toBe(true);
+      expect(invPeelHit.hit).toBe(true);
+      expect(invPeelHit.dist).toBeLessThan(normPeelHit.dist);
+
+      // Inverted Apollonian Fit frames the camera on the kept negative half-space looking -Z
+      const fitInv = computeFitEscapeTarget(
+        5,
+        {
+          position: [0, 0, -3.333],
+          rotation: new THREE.Quaternion(),
+          focusDist: 3.333,
+        },
+        apolCfg.parameters,
+        18,
+        { enabled: true, axis: 2, offset: 0, invert: true },
+      );
+      expect(fitInv).not.toBeNull();
+      const fwdInv = new THREE.Vector3(0, 0, 1).applyQuaternion(fitInv!.cam.rotation);
+      expect(fwdInv.z).toBeLessThan(-0.25);
+      expect(fitInv!.cam.position[2]).toBeGreaterThan(0);
+
+      // computeStepInsideTarget supports View Peel (axis === 3) without throwing or treating as World Z
+      const stepPeel = computeStepInsideTarget(
+        0,
+        {
+          position: [0, 0, -4.16],
+          rotation: new THREE.Quaternion(),
+          focusDist: 4.16,
+        },
+        [0, 0, 1],
+        bulbCfg.parameters,
+        12,
+        { enabled: true, axis: 3, offset: -0.2, invert: false },
+        { focalLength: 0.9 },
+      );
+      // Either finds a valid interior chamber behind peel plane with disableSlicer:true or returns null safely
+      if (stepPeel) {
+        expect(stepPeel.disableSlicer).toBe(true);
+      }
+
+      // Fly focalLength propagates cleanly to computeZoomInTarget cross-rays on a sky-center tunnel
+      const zoomFly = computeZoomInTarget(
+        1,
+        {
+          position: [0, 0, -2.5],
+          rotation: new THREE.Quaternion(),
+          focusDist: 2.5,
+        },
+        FRACTAL_CONFIGS['1'].parameters,
+        18,
+        { enabled: false, axis: 2, offset: 0 },
+        0.7,
+      );
+      expect(zoomFly === null || Number.isFinite(zoomFly.focusDist)).toBe(true);
+    });
   });
 });

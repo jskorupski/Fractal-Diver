@@ -71,4 +71,39 @@ describe('useViewPersistence', () => {
       }),
     );
   });
+
+  it('invokes onBeforeRestore (stopFlyHold) on same-fractal hashchange', () => {
+    const view0 = buildDefaultViewState('0');
+    const fractalTypeRef = { current: 0 };
+    const fractalViewsRef = { current: { 0: view0 } as Record<number, FractalViewState> };
+    const isCapturingRef = { current: false };
+    const pushViewToHistory = vi.fn();
+    const restoreDecodedView = vi.fn();
+    const onBeforeRestore = vi.fn();
+
+    renderHook(() =>
+      useViewPersistence({
+        bootedFromSession: false,
+        fractalTypeRef,
+        fractalViewsRef,
+        isCapturingRef,
+        pushViewToHistory,
+        restoreDecodedView,
+        onBeforeRestore,
+      }),
+    );
+
+    const movedView0 = {
+      ...view0,
+      position: [0.1, 0.2, -1.5] as [number, number, number],
+      focusDist: 1.5,
+    };
+    window.history.replaceState(null, '', `/${encodeViewHash(0, movedView0)}`);
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+
+    expect(onBeforeRestore).toHaveBeenCalledTimes(1);
+    expect(restoreDecodedView).toHaveBeenCalledWith(0, expect.objectContaining({ focusDist: 1.5 }));
+  });
 });

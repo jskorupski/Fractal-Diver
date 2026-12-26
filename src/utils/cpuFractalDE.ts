@@ -55,6 +55,7 @@ export {
 export {
   getViewPeelDepthFrac,
   resolveSlicerForCamera,
+  withSlicerInvert,
 } from '../camera/slicer';
 
 export {

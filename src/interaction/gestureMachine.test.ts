@@ -35,17 +35,17 @@ describe('interaction/gestureMachine', () => {
     const endTapEffs = transitionTouchEnd(s1, [], undefined, 1180);
     expect(endTapEffs.some((e) => e.type === 'surfaceOneLevel')).toBe(true);
 
-    // Pinch separation > PINCH_THRESHOLD locks gestureMode = 1 (pinchZoom)
+    // Pinch separation > PINCH_THRESHOLD locks gestureMode = 1 without deadzone lurch
     const s2 = createInitialGestureState();
     transitionTouchSessionStart(s2, [{ x: 100, y: 100 }, { x: 200, y: 100 }], 2000, false);
-    // Throttled inside 16ms if lastViewUpdate was set; here lastViewUpdate = -Infinity
-    const pinchEffs = transitionTouchMove(
+    const pinchLockEffs = transitionTouchMove(
       s2,
       [{ x: 100 - PINCH_THRESHOLD, y: 100 }, { x: 200 + PINCH_THRESHOLD, y: 100 }],
       2020,
     );
     expect(s2.gestureMode).toBe(1);
-    expect(pinchEffs.some((e) => e.type === 'pinchZoom')).toBe(true);
+    expect(pinchLockEffs.some((e) => e.type === 'pinchZoom')).toBe(false);
+    expect(s2.lastPinchDist).toBe(100 + 2 * PINCH_THRESHOLD);
     // Throttled within 16ms
     const throttled = transitionTouchMove(
       s2,
@@ -53,6 +53,15 @@ describe('interaction/gestureMachine', () => {
       2020 + GESTURE_THROTTLE_MS - 1,
     );
     expect(throttled).toEqual([]);
+    // Subsequent move > 16ms emits smooth incremental pinchZoom
+    const pinchEffs = transitionTouchMove(
+      s2,
+      [{ x: 75, y: 100 }, { x: 225, y: 100 }],
+      2020 + GESTURE_THROTTLE_MS + 2,
+    );
+    expect(pinchEffs.some((e) => e.type === 'pinchZoom')).toBe(true);
+    const zoomEff = pinchEffs.find((e) => e.type === 'pinchZoom') as { type: 'pinchZoom'; rawDelta: number };
+    expect(zoomEff.rawDelta).toBeCloseTo(Math.log(150 / (100 + 2 * PINCH_THRESHOLD)), 6);
 
     // Midpoint shift > PAN_THRESHOLD locks gestureMode = 2 (pan)
     const s3 = createInitialGestureState();
@@ -133,15 +142,26 @@ describe('interaction/gestureMachine', () => {
     expect(orphanEffs.some((e) => e.type === 'endInteraction')).toBe(true);
   });
 
-  it('coalesces 16ms wheel bursts, normalizes deltaMode, and settles cleanly after 200ms', () => {
+  it('coalesces 16ms wheel bursts, normalizes deltaMode (32px line), boosts ctrlKey trackpad pinch, and settles cleanly after 200ms', () => {
     const s = createInitialGestureState();
     const eff1 = transitionWheelEvent(
       s,
       { deltaY: -3, deltaMode: 1, viewportHeight: 800, clientX: 640, clientY: 360, isTrusted: true },
       1000,
     );
-    expect(eff1.some((e) => e.type === 'wheelZoom')).toBe(true);
+    const w1 = eff1.find((e) => e.type === 'wheelZoom') as { type: 'wheelZoom'; rawDelta: number };
+    expect(w1.rawDelta).toBeCloseTo(3 * 32 * 0.001, 6);
     expect(eff1).toContainEqual({ type: 'scheduleWheelSettle', delayMs: WHEEL_SETTLE_MS });
+
+    // Trackpad pinch (ctrlKey=true) gets 4x zoom gain
+    const sPinch = createInitialGestureState();
+    const effPinch = transitionWheelEvent(
+      sPinch,
+      { deltaY: -10, deltaMode: 0, ctrlKey: true, viewportHeight: 800, clientX: 640, clientY: 360, isTrusted: true },
+      1000,
+    );
+    const wPinch = effPinch.find((e) => e.type === 'wheelZoom') as { type: 'wheelZoom'; rawDelta: number };
+    expect(wPinch.rawDelta).toBeCloseTo(10 * 0.004, 6);
 
     // Burst within 16ms schedules a single flush timer instead of firing immediately
     const eff2 = transitionWheelEvent(

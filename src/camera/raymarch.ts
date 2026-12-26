@@ -80,6 +80,7 @@ export function probeRay64(
   const worldScale = safeFocusDist / 5.0;
   const log2Zoom = Math.log2(5.0 / safeFocusDist);
   const slicerEnabled = Boolean(slicer?.enabled);
+  const slicerInvert = Boolean(slicer?.invert);
   const slicerOffset = slicer?.offset ?? 0;
   const slicerAxis = slicer?.axis ?? 2;
 
@@ -123,6 +124,7 @@ export function probeRay64(
       worldScale,
       eps,
       maxDist,
+      slicerInvert,
     );
     if (peelSkip.missedMaxDist !== undefined) {
       return { hit: false, dist: peelSkip.missedMaxDist, steps: 0, exhausted: false };
@@ -135,7 +137,13 @@ export function probeRay64(
 
   const effectiveSlicer: SlicerProbeConfig =
     effectiveViewPlane && effectiveViewPlane !== slicer?.viewPlane
-      ? { enabled: true, offset: slicerOffset, axis: slicerAxis, viewPlane: effectiveViewPlane }
+      ? {
+          enabled: true,
+          offset: slicerOffset,
+          axis: slicerAxis,
+          invert: slicerInvert,
+          viewPlane: effectiveViewPlane,
+        }
       : slicer;
   const prepared = prepareFractalDE64(type, params, effectiveSlicer);
   // Keep CPU depth probe under ~60us per ray even at 1e12x zoom

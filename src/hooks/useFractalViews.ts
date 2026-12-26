@@ -17,6 +17,7 @@ import {
   applyCameraUpdate,
   getCameraFocalLength,
   resolveOrbitSession,
+  withSlicerInvert,
 } from '../utils/cpuFractalDE';
 import {
   type FractalViewState,
@@ -49,7 +50,7 @@ export function resolveViewInside(
     rotation: THREE.Quaternion | readonly [number, number, number, number];
   },
   parameters: FractalViewState['parameters'],
-  slicer: FractalViewState['slicer'],
+  slicer: FractalViewState['slicer'] & { invert?: boolean },
   baseIters?: number,
   focalLength?: number,
 ): boolean {
@@ -138,7 +139,7 @@ export function useFractalViews({
           bootView.fractalType,
           bootView.view,
           bootView.view.parameters,
-          bootView.view.slicer,
+          withSlicerInvert(bootView.view.slicer, bootView.renderConfig ?? bootView.view.renderConfig),
         )
       : false,
   );
@@ -166,7 +167,7 @@ export function useFractalViews({
         rotation: THREE.Quaternion | readonly [number, number, number, number];
       },
       params: FractalViewState['parameters'],
-      sl: FractalViewState['slicer'],
+      sl: FractalViewState['slicer'] & { invert?: boolean },
       baseIters?: number,
     ) => {
       const inside = resolveViewInside(type, cam, params, sl, baseIters, getActiveFocalLength());
@@ -328,7 +329,7 @@ export function useFractalViews({
         targetType,
         { position: nextView.position, focusDist: nextView.focusDist, rotation: rotQuat },
         nextView.parameters,
-        nextView.slicer,
+        withSlicerInvert(nextView.slicer, nextView.renderConfig),
       );
 
       patchFractalView(targetType, (existing) => ({
@@ -423,7 +424,12 @@ export function useFractalViews({
       fractalTypeRef.current = type;
       const targetView = fractalViewsRef.current[type];
       if (targetView) {
-        syncInsideForView(type, targetView, targetView.parameters, targetView.slicer);
+        syncInsideForView(
+          type,
+          targetView,
+          targetView.parameters,
+          withSlicerInvert(targetView.slicer, targetView.renderConfig),
+        );
       } else {
         isInsideFractalRef.current = false;
         setIsInsideFractal(false);
@@ -459,7 +465,7 @@ export function useFractalViews({
       curType,
       curView,
       { ...curView.parameters, ...resetParams },
-      curView.slicer,
+      withSlicerInvert(curView.slicer, DEFAULT_RENDER_CONFIG),
       interactiveIterationsRef.current,
     );
   }, [syncInsideForView, updateCurrentView]);

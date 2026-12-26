@@ -5,7 +5,7 @@
 
 import { useEffect } from 'react';
 import { type RenderConfigInput, clampRenderConfig } from '../renderConfig/types';
-import { applyCameraUpdate } from '../utils/cpuFractalDE';
+import { applyCameraUpdate, withSlicerInvert } from '../utils/cpuFractalDE';
 import {
   type FractalDiverDebugBridge,
   type FractalViewState,
@@ -109,7 +109,12 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
         setSlicerExpanded(false);
         setWorldPickerOpen(false);
         if (targetView) {
-          syncInsideForView(nextType, targetView, targetView.parameters, targetView.slicer);
+          syncInsideForView(
+            nextType,
+            targetView,
+            targetView.parameters,
+            withSlicerInvert(targetView.slicer, targetView.renderConfig),
+          );
         } else {
           isInsideFractalRef.current = false;
           setIsInsideFractal(false);
@@ -168,7 +173,12 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
             slicer: sanitized.slicer ?? curSnap.slicer,
             renderConfig: sanitized.renderConfig ?? curSnap.renderConfig,
           };
-          syncInsideForView(targetType, nextView, nextView.parameters, nextView.slicer);
+          syncInsideForView(
+            targetType,
+            nextView,
+            nextView.parameters,
+            withSlicerInvert(nextView.slicer, nextView.renderConfig),
+          );
           patchFractalView(targetType, (cur) =>
             cur === curSnap
               ? nextView
@@ -184,7 +194,12 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
                 })(),
           );
         } else if (updates.fractalType !== undefined) {
-          syncInsideForView(targetType, curSnap, curSnap.parameters, curSnap.slicer);
+          syncInsideForView(
+            targetType,
+            curSnap,
+            curSnap.parameters,
+            withSlicerInvert(curSnap.slicer, curSnap.renderConfig),
+          );
         }
       },
       setPanels: (panels) => {

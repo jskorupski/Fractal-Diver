@@ -840,6 +840,17 @@ describe('useFractalInteraction', () => {
         ],
       } as unknown as ReactTouchEvent);
     });
+    // Zero deadzone lurch on threshold lock frame; subsequent pinch frame zooms smoothly
+    expect(pinchCtx.getState().view.zoom).toBe(2.0);
+    currentTime += 25;
+    act(() => {
+      pinchCtx.hook.result.current.handleTouchMove({
+        touches: [
+          { clientX: 520, clientY: 360 },
+          { clientX: 760, clientY: 360 },
+        ],
+      } as unknown as ReactTouchEvent);
+    });
     expect(pinchCtx.getState().view.zoom).toBeGreaterThan(2.0);
     // Center pinch produces zero lateral X/Y offset drift
     expect(Math.abs(pinchCtx.getState().view.offset.x)).toBeLessThan(1e-12);
@@ -1362,11 +1373,22 @@ describe('useFractalInteraction', () => {
 
     currentTime += 20;
     act(() => {
-      // Meaningful 2-finger pan/pinch exceeds deadzone -> previous idle gap still triggers waypoint!
+      // Threshold lock frame re-baselines pinch distance without emitting a deadzone lurch
       hook.result.current.handleTouchMove({
         touches: [
           { clientX: 560, clientY: 380 },
           { clientX: 780, clientY: 380 },
+        ],
+        currentTarget: rectEl,
+      } as unknown as ReactTouchEvent);
+    });
+    currentTime += 20;
+    act(() => {
+      // Meaningful post-lock pinch move triggers waypoint capture
+      hook.result.current.handleTouchMove({
+        touches: [
+          { clientX: 540, clientY: 380 },
+          { clientX: 800, clientY: 380 },
         ],
         currentTarget: rectEl,
       } as unknown as ReactTouchEvent);
@@ -2751,6 +2773,15 @@ describe('useFractalInteraction', () => {
         ],
       } as unknown as ReactTouchEvent);
     });
+    currentTime += 25;
+    act(() => {
+      hook.result.current.handleTouchMove({
+        touches: [
+          { clientX: 510, clientY: 360 },
+          { clientX: 770, clientY: 360 },
+        ],
+      } as unknown as ReactTouchEvent);
+    });
     act(() => {
       hook.result.current.handleTouchEnd({ touches: [] } as unknown as ReactTouchEvent);
     });
@@ -2843,6 +2874,82 @@ describe('useFractalInteraction', () => {
     expect(orbitSpy).toHaveBeenCalledTimes(1);
     act(() => {
       hook.result.current.handleMouseUp();
+    });
+  });
+
+  it('keeps setFractalViews updaters strictly pure (zero raymarches on StrictMode double-invoke) when currentView is provided', () => {
+    const bulbCfg = FRACTAL_CONFIGS['0'];
+    const baseCam = legacyToCamera({
+      zoom: 1.2,
+      offset: new THREE.Vector3(0, 0, 0),
+      rotation: new THREE.Quaternion(),
+    });
+    let views: Record<number, any> = {
+      0: {
+        ...baseCam,
+        zoom: 1.2,
+        offset: new THREE.Vector3(0, 0, 0),
+        parameters: { qualityOffset: 0, ...bulbCfg.parameters },
+        slicer: { ...bulbCfg.slicer },
+        renderConfig: { flags: { aoEnabled: true, fogEnabled: true, slicerInvert: false } },
+      },
+    };
+    const orbitSpy = vi.spyOn(cpuFractalDE, 'resolveOrbitSession');
+    const raySpy = vi.spyOn(cpuFractalDE, 'probeRay64');
+    const setFractalViews = vi.fn((updater: any) => {
+      if (typeof updater === 'function') {
+        // Simulate React 19 StrictMode invoking the state updater twice
+        updater(views);
+        views = updater(views);
+      } else {
+        views = updater;
+      }
+    });
+    const setIsInteracting = vi.fn();
+    const setInteractionType = vi.fn();
+    const setIsSettledQualityLocked = vi.fn();
+    const updateCurrentView = vi.fn();
+    const settleTimeRef = { current: 1.0 };
+
+    const { result, rerender } = renderHook(
+      ({ interacting, view }: { interacting: boolean; view: any }) =>
+        useFractalInteraction({
+          fractalType: 0,
+          isInteracting: interacting,
+          setIsInteracting,
+          setInteractionType,
+          updateCurrentView,
+          setFractalViews,
+          settleTimeRef,
+          setIsSettledQualityLocked,
+          currentView: view,
+          adaptiveIterations: bulbCfg.defaultInteractiveIterations,
+        }),
+      { initialProps: { interacting: false, view: views[0] } },
+    );
+
+    orbitSpy.mockClear();
+    raySpy.mockClear();
+    act(() => {
+      result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    rerender({ interacting: true, view: views[0] });
+    currentTime += 30;
+    act(() => {
+      result.current.handleMouseMove({ buttons: 1, clientX: 680, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    // Despite StrictMode invoking the updater twice, orbit resolves only once outside the updater
+    expect(orbitSpy).toHaveBeenCalledTimes(1);
+    expect(setFractalViews).toHaveBeenCalledTimes(1);
+    // Pan/zoom raymarches stay strictly single-evaluated too
+    raySpy.mockClear();
+    currentTime += 30;
+    act(() => {
+      result.current.handleMouseMove({ buttons: 2, shiftKey: true, clientX: 700, clientY: 380 } as unknown as ReactMouseEvent);
+    });
+    expect(raySpy.mock.calls.length).toBeLessThanOrEqual(2);
+    act(() => {
+      result.current.handleMouseUp();
     });
   });
 });

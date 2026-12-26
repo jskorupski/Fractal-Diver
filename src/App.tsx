@@ -29,7 +29,7 @@ import { useShareView } from './hooks/useShareView';
 import { readBootView, useViewPersistence } from './hooks/useViewPersistence';
 import { useViewportDpr } from './hooks/useViewportDpr';
 import { useWallpaperExport } from './hooks/useWallpaperExport';
-import { getCameraFocalLength } from './utils/cpuFractalDE';
+import { getCameraFocalLength, withSlicerInvert } from './utils/cpuFractalDE';
 import type { Df64KernelMode, GpuTierConfig } from './utils/gpuTier';
 import { resolveAdaptiveTheme } from './utils/theme';
 import { formatScaleReadout } from './utils/viewHistory';
@@ -62,6 +62,8 @@ export default function App() {
 
   const timing = useFrameTiming({ isDragging });
   const overlays = useHudOverlays({ isInteracting: timing.isInteracting });
+  const slicerExpandedRef = useRef<boolean>(overlays.slicerExpanded);
+  slicerExpandedRef.current = overlays.slicerExpanded;
   const [helpMounted, setHelpMounted] = useState(false);
   const [debugMounted, setDebugMounted] = useState(false);
   useEffect(() => {
@@ -185,7 +187,7 @@ export default function App() {
         views.fractalTypeRef.current,
         curView,
         curView.parameters,
-        curView.slicer,
+        withSlicerInvert(curView.slicer, curView.renderConfig),
         views.interactiveIterationsRef.current,
       );
     }
@@ -216,6 +218,7 @@ export default function App() {
     isCapturingRef: wallpaper.isCapturingRef,
     pushViewToHistory: views.pushViewToHistory,
     restoreDecodedView: views.restoreDecodedView,
+    onBeforeRestore: nav.stopFlyHold,
   });
 
   const { closeOverlays, setSlicerExpanded, setWorldPickerOpen, setOverflowOpen, setHelpOpen, setDebugExpanded, setUiHidden, handleOpenWorldPickerWithFocus } = overlays;
@@ -231,24 +234,23 @@ export default function App() {
 
   const handleToggleSlicerPopover = useCallback(() => {
     closeOverlays('slicer');
-    setSlicerExpanded((wasOpen) => {
-      const nextOpen = !wasOpen;
-      if (nextOpen) {
-        const curType = fractalTypeRef.current;
-        const curView = fractalViewsRef.current[curType];
-        if (curView && !curView.slicer.enabled) {
-          updateCurrentView({ slicer: { enabled: true } });
-          syncInsideForView(
-            curType,
-            curView,
-            curView.parameters,
-            { ...curView.slicer, enabled: true },
-            interactiveIterationsRef.current,
-          );
-        }
+    const nextOpen = !slicerExpandedRef.current;
+    slicerExpandedRef.current = nextOpen;
+    setSlicerExpanded(nextOpen);
+    if (nextOpen) {
+      const curType = fractalTypeRef.current;
+      const curView = fractalViewsRef.current[curType];
+      if (curView && !curView.slicer.enabled) {
+        updateCurrentView({ slicer: { enabled: true } });
+        syncInsideForView(
+          curType,
+          curView,
+          curView.parameters,
+          withSlicerInvert({ ...curView.slicer, enabled: true }, curView.renderConfig),
+          interactiveIterationsRef.current,
+        );
       }
-      return nextOpen;
-    });
+    }
   }, [closeOverlays, fractalTypeRef, fractalViewsRef, interactiveIterationsRef, setSlicerExpanded, syncInsideForView, updateCurrentView]);
 
   const handleRestoreUi = useCallback(() => setUiHidden(false), [setUiHidden]);
@@ -289,17 +291,28 @@ export default function App() {
       curType,
       curView,
       curView.parameters,
-      { ...curView.slicer, enabled },
+      withSlicerInvert({ ...curView.slicer, enabled }, curView.renderConfig),
       interactiveIterationsRef.current,
     );
   }, [fractalTypeRef, fractalViewsRef, interactiveIterationsRef, syncInsideForView, updateCurrentView]);
   const handleToggleSlicerInvert = useCallback(() => {
-    const curView = fractalViewsRef.current[fractalTypeRef.current];
+    const curType = fractalTypeRef.current;
+    const curView = fractalViewsRef.current[curType];
     if (!curView) return;
+    const nextInvert = !curView.renderConfig.flags.slicerInvert;
     updateCurrentView({
-      renderConfig: { flags: { slicerInvert: !curView.renderConfig.flags.slicerInvert } },
+      renderConfig: { flags: { slicerInvert: nextInvert } },
     });
-  }, [fractalTypeRef, fractalViewsRef, updateCurrentView]);
+    if (curView.slicer.enabled) {
+      syncInsideForView(
+        curType,
+        curView,
+        curView.parameters,
+        { ...curView.slicer, invert: nextInvert },
+        interactiveIterationsRef.current,
+      );
+    }
+  }, [fractalTypeRef, fractalViewsRef, interactiveIterationsRef, syncInsideForView, updateCurrentView]);
   const handleUpdateSlicer = useCallback(
     (updates: { offset?: number; axis?: number }) => {
       updateCurrentView({ slicer: updates });
@@ -311,7 +324,7 @@ export default function App() {
             curType,
             curView,
             curView.parameters,
-            { ...curView.slicer, ...updates },
+            withSlicerInvert({ ...curView.slicer, ...updates }, curView.renderConfig),
             interactiveIterationsRef.current,
           );
         }
@@ -340,7 +353,7 @@ export default function App() {
             curType,
             curView,
             { ...curView.parameters, ...updates },
-            curView.slicer,
+            withSlicerInvert(curView.slicer, curView.renderConfig),
             interactiveIterationsRef.current,
           );
         }

@@ -342,17 +342,41 @@ export function computeStepInsideTarget(
     let minAdvanceDist = 0;
 
     if (slicer.enabled) {
-      // Case 1: Slicer-as-Doorway
-      const ax = slicer.axis === 0 || slicer.axis === 1 ? slicer.axis : 2;
-      const planeCoord = Math.max(-2.0, Math.min(2.0, slicer.offset));
-      const tPlane = Math.abs(r[ax]) > 1e-6 ? (planeCoord - C[ax]) / r[ax] : -1;
-      const hitSliced = probeRay64(type, C, r, D, params, baseIterations, slicer, { focalLength });
-      if (tPlane > 0 && (!hitSliced.hit || tPlane <= hitSliced.dist)) {
-        tStart = Math.max(0.05 * D, tPlane);
-      } else if (hitSliced.hit) {
-        tStart = hitSliced.dist + Math.min(0.02 * D, 0.015 * homeD);
+      // Case 1: Slicer-as-Doorway (supports both World X/Y/Z and camera-aligned View Peel)
+      const resolvedSlicer = resolveSlicerForCamera(slicer, cam);
+      const hitSliced = probeRay64(
+        type,
+        C,
+        r,
+        D,
+        params,
+        baseIterations,
+        resolvedSlicer,
+        { focalLength },
+      );
+      if (slicer.axis === 3 && resolvedSlicer.viewPlane) {
+        const vp = resolvedSlicer.viewPlane;
+        const dirFwd =
+          r[0] * vp.forward[0] + r[1] * vp.forward[1] + r[2] * vp.forward[2];
+        const tPlane = !slicer.invert && dirFwd > 1e-6 ? vp.depth / dirFwd : -1;
+        if (tPlane > 0 && (!hitSliced.hit || tPlane <= hitSliced.dist)) {
+          tStart = Math.max(0.05 * D, tPlane);
+        } else if (hitSliced.hit) {
+          tStart = hitSliced.dist + Math.min(0.02 * D, 0.015 * homeD);
+        } else {
+          tStart = 0.15 * D;
+        }
       } else {
-        tStart = 0.15 * D;
+        const ax = slicer.axis === 0 || slicer.axis === 1 ? slicer.axis : 2;
+        const planeCoord = Math.max(-2.0, Math.min(2.0, slicer.offset));
+        const tPlane = Math.abs(r[ax]) > 1e-6 ? (planeCoord - C[ax]) / r[ax] : -1;
+        if (tPlane > 0 && (!hitSliced.hit || tPlane <= hitSliced.dist)) {
+          tStart = Math.max(0.05 * D, tPlane);
+        } else if (hitSliced.hit) {
+          tStart = hitSliced.dist + Math.min(0.02 * D, 0.015 * homeD);
+        } else {
+          tStart = 0.15 * D;
+        }
       }
       tEnd = tStart + Math.min(1.25 * homeD, Math.max(3.5 * D, 0.55 * homeD));
       minAdvanceDist = tStart;
@@ -1079,16 +1103,16 @@ export function computeZoomInTarget(
   // probe a tight 4-ray cross around screen center to lock onto surrounding corridor geometry.
   let bestCrossDist = Infinity;
   const crossOffset = 0.16;
-  const cosCross = INSPECT_FOCAL_LENGTH / Math.hypot(crossOffset, INSPECT_FOCAL_LENGTH);
+  const cosCross = focalLength / Math.hypot(crossOffset, focalLength);
   for (const [ox, oy] of [
     [crossOffset, 0],
     [-crossOffset, 0],
     [0, crossOffset],
     [0, -crossOffset],
   ] as const) {
-    const dirX = forward.x * INSPECT_FOCAL_LENGTH + right.x * ox + up.x * oy;
-    const dirY = forward.y * INSPECT_FOCAL_LENGTH + right.y * ox + up.y * oy;
-    const dirZ = forward.z * INSPECT_FOCAL_LENGTH + right.z * ox + up.z * oy;
+    const dirX = forward.x * focalLength + right.x * ox + up.x * oy;
+    const dirY = forward.y * focalLength + right.y * ox + up.y * oy;
+    const dirZ = forward.z * focalLength + right.z * ox + up.z * oy;
     const crossHit = probeRay64(type, C, [dirX, dirY, dirZ], D, params, baseIterations, slicer, {
       maxSteps: 160,
       focalLength,
@@ -1400,7 +1424,8 @@ export function computeFitEscapeTarget(
   // Infinite Apollonian with active world X/Y/Z slice: frame open side of the user's active cut plane
   if (slicer.enabled && slicer.axis !== 3) {
     const ax = slicer.axis === 0 || slicer.axis === 1 ? slicer.axis : 2;
-    const dotAxis = ax === 0 ? forward.x : ax === 1 ? forward.y : forward.z;
+    const slicerSign = slicer.invert ? -1 : 1;
+    const dotAxis = (ax === 0 ? forward.x : ax === 1 ? forward.y : forward.z) * slicerSign;
     const overview = computeOverviewTarget(type, cam, slicer);
     if (overview && dotAxis > 0.25) {
       const clear = evalClearance64(
@@ -1422,11 +1447,24 @@ export function computeFitEscapeTarget(
     let useRot = unitRot;
     if (dotAxis <= 0.25) {
       if (ax === 2) {
-        useRot = new THREE.Quaternion()
+        const defaultRotQuat = new THREE.Quaternion()
           .setFromEuler(new THREE.Euler(defaultRot[0], defaultRot[1], defaultRot[2]))
           .normalize();
+        if (slicer.invert) {
+          const defFwd = getCameraBasis(defaultRotQuat).forward;
+          const invTarget = new THREE.Vector3(defFwd.x, defFwd.y, -defFwd.z).normalize();
+          useRot = new THREE.Quaternion()
+            .setFromUnitVectors(new THREE.Vector3(0, 0, 1), invTarget)
+            .normalize();
+        } else {
+          useRot = defaultRotQuat;
+        }
       } else {
-        const targetDir = new THREE.Vector3(ax === 0 ? 1 : 0, ax === 1 ? 1 : 0, 0).normalize();
+        const targetDir = new THREE.Vector3(
+          ax === 0 ? slicerSign : 0,
+          ax === 1 ? slicerSign : 0,
+          0,
+        ).normalize();
         useRot = new THREE.Quaternion()
           .setFromUnitVectors(new THREE.Vector3(0, 0, 1), targetDir)
           .normalize();
