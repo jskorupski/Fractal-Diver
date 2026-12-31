@@ -18,6 +18,8 @@ interface FractalCanvasProps
     Omit<FractalRenderSessionCallbacks, 'onReadyChange' | 'onStatusChange' | 'onRetry'> {
   settleTimeRef: React.MutableRefObject<number>;
   devicePixelRatio?: number;
+  minInteractiveScale?: number;
+  df64Kernel?: Df64KernelMode | null;
   onTouchStart: (e: ReactTouchEvent) => void;
   onTouchMove: (e: ReactTouchEvent) => void;
   onTouchEnd: (e: ReactTouchEvent) => void;
@@ -130,6 +132,8 @@ const FractalCanvas = memo(function FractalCanvas(props: FractalCanvasProps) {
     props.interactiveResolutionScale,
     props.settledResolutionScale,
     props.devicePixelRatio,
+    props.minInteractiveScale,
+    props.df64Kernel,
   ]);
 
   // Schedule on-demand frame whenever render-affecting uniforms or visibility change

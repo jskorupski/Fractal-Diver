@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
 import { getFractalDefinition } from '../fractals/catalog';
-import { splitVec3To3Limbs, type Vec3Tuple } from '../utils/cpuFractalDE';
+import { computePrecisionMode, splitVec3To3Limbs, type Vec3Tuple } from '../utils/cpuFractalDE';
 import { isSplitDf64Kernel } from '../utils/dpr';
 import {
   buildAccumSignature,
@@ -46,6 +46,7 @@ import {
 } from './threeWebGpuInterop';
 
 export const MAX_INIT_RETRIES = 3;
+export const INTERACTIVE_GPU_PROBE_TIMEOUT_MS = 1500;
 
 export interface FractalRenderSessionProps {
   fractalType: number;
@@ -133,6 +134,7 @@ export class FractalRenderSession {
   private initFailureCount = 0;
   private deviceLostCount = 0;
   private healthyFramesSinceInit = 0;
+  private pendingHiddenRetry = false;
   private rendererSession = 0;
   private initChain: Promise<void> | null = null;
   private pendingDisposePromise: Promise<void> | null = null;
@@ -140,6 +142,7 @@ export class FractalRenderSession {
   private disposeEpoch = 0;
   private warmModeFn: ((fractalType: number, mode: 0 | 1) => void) | null = null;
   private interactiveGpuProbeInFlight = false;
+  private interactiveGpuProbeStartMs = 0;
   private lastInteractiveGpuDeltaSec = 0;
   private interactiveGpuProbeGen = 0;
   private settledRenderActive = false;
@@ -498,35 +501,51 @@ export class FractalRenderSession {
     this.callbacks.onSettledRenderActiveChange?.(active);
   }
 
+  private resetInteractiveGpuProbe(): void {
+    this.interactiveGpuProbeGen += 1;
+    this.interactiveGpuProbeInFlight = false;
+    this.interactiveGpuProbeStartMs = 0;
+    this.lastInteractiveGpuDeltaSec = 0;
+  }
+
   onFractalTypeChanged(): void {
     this.accumScheduler.invalidate();
     this.hasLastDirectRender = false;
     this.hasLastLockedRender = false;
-    this.interactiveGpuProbeGen += 1;
-    this.interactiveGpuProbeInFlight = false;
-    this.lastInteractiveGpuDeltaSec = 0;
+    this.resetInteractiveGpuProbe();
     this.screenDirty = true;
     if (this.isReady) {
-      this.warmModeFn?.(this.props.fractalType, this.cameraSmoother.precisionMode);
+      const targetCam = resolveTargetCamera(this.props);
+      const targetMode = computePrecisionMode(
+        targetCam.position,
+        5.0 / targetCam.focusDist,
+        0,
+      );
+      this.warmModeFn?.(this.props.fractalType, targetMode);
     }
   }
 
   onRenderPropsChanged(isVisible: boolean): void {
     if (isVisible) {
+      this.accumScheduler.noteVisible();
+      if (this.pendingHiddenRetry && !this.disposed && !this.isReady) {
+        this.pendingHiddenRetry = false;
+        this.callbacks.onRetry();
+        return;
+      }
       if (this.props.isInteracting || this.props.isSettledQualityLocked) {
         this.cancelOffscreenTileWake();
         this.setSettledRenderActive(false);
       }
       this.scheduleFrame();
     } else {
+      this.accumScheduler.noteHidden();
       this.setSettledRenderActive(false);
       this.lastFrameTime = null;
       this.lastRafYieldMs = -1;
       this.hasLastDirectRender = false;
       this.hasLastLockedRender = false;
-      this.interactiveGpuProbeGen += 1;
-      this.interactiveGpuProbeInFlight = false;
-      this.lastInteractiveGpuDeltaSec = 0;
+      this.resetInteractiveGpuProbe();
       this.cancelScheduledFrame();
     }
   }
@@ -713,9 +732,7 @@ export class FractalRenderSession {
     });
     if (!res.changed) return false;
     if (!settled) {
-      this.interactiveGpuProbeGen += 1;
-      this.interactiveGpuProbeInFlight = false;
-      this.lastInteractiveGpuDeltaSec = 0;
+      this.resetInteractiveGpuProbe();
     }
 
     this.pipelineManager.uniforms.uniformResolution.value.set(res.physW, res.physH);
@@ -994,6 +1011,16 @@ export class FractalRenderSession {
       this.callbacks.onPrecisionModeChange?.(camFrame.isDf64Now);
     }
 
+    // Transition settled -> interactive DPR before evaluating isSplitMobileEmergency
+    // so Frame 1 never reads stale settled lastConfigured.dpr above 10k×.
+    if ((p.isInteracting || isStillSmoothing) && this.viewportSizer.isDprSettled) {
+      this.viewportSizer.clearDprSettleTimer();
+      this.viewportSizer.isDprSettled = false;
+      const interactiveScale = p.interactiveResolutionScale ?? 1.0;
+      this.resolutionScale = interactiveScale;
+      this.configureViewportSize(false, interactiveScale, camFrame.rawMode === 1, true);
+    }
+
     const precIn = this.precisionInputScratch;
     precIn.fractalType = p.fractalType;
     precIn.rawMode = camFrame.rawMode;
@@ -1046,14 +1073,11 @@ export class FractalRenderSession {
 
     const precisionChanged = effectivePrecisionMode !== this.lastEffectivePrecisionMode;
     this.lastEffectivePrecisionMode = effectivePrecisionMode;
-    if ((p.isInteracting || isStillSmoothing) && this.viewportSizer.isDprSettled) {
-      this.viewportSizer.clearDprSettleTimer();
-      this.viewportSizer.isDprSettled = false;
-      const interactiveScale = p.interactiveResolutionScale ?? 1.0;
-      this.resolutionScale = interactiveScale;
-      this.configureViewportSize(false, interactiveScale, camFrame.rawMode === 1, true);
-    } else if (camFrame.rawPrecisionChanged || precisionChanged) {
+    if (camFrame.rawPrecisionChanged || precisionChanged) {
       const settledNow = this.viewportSizer.isDprSettled;
+      if (!settledNow) {
+        this.resetInteractiveGpuProbe();
+      }
       const targetScale = settledNow
         ? (p.settledResolutionScale ?? 1.0)
         : (p.interactiveResolutionScale ?? 1.0);
@@ -1244,6 +1268,14 @@ export class FractalRenderSession {
         ? this.pipelineManager.getF32InteractiveMat(p.fractalType)
         : activeInteractiveMat;
 
+      if (
+        this.interactiveGpuProbeInFlight &&
+        this.interactiveGpuProbeStartMs > 0 &&
+        performance.now() - this.interactiveGpuProbeStartMs >= INTERACTIVE_GPU_PROBE_TIMEOUT_MS
+      ) {
+        this.resetInteractiveGpuProbe();
+      }
+
       const measuredGpuDelta = this.lastInteractiveGpuDeltaSec;
       this.lastInteractiveGpuDeltaSec = 0;
       const queue =
@@ -1274,6 +1306,7 @@ export class FractalRenderSession {
 
       if (canProbeGpu && queue?.onSubmittedWorkDone) {
         this.interactiveGpuProbeInFlight = true;
+        this.interactiveGpuProbeStartMs = gpuSubmitMs;
         const probeSession = this.rendererSession;
         const probeGen = this.interactiveGpuProbeGen;
         queue.onSubmittedWorkDone().then(
@@ -1285,6 +1318,7 @@ export class FractalRenderSession {
               return;
             }
             this.interactiveGpuProbeInFlight = false;
+            this.interactiveGpuProbeStartMs = 0;
             if (this.props.isVisible) {
               this.lastInteractiveGpuDeltaSec = Math.min(
                 1.0,
@@ -1298,6 +1332,7 @@ export class FractalRenderSession {
               this.interactiveGpuProbeGen === probeGen
             ) {
               this.interactiveGpuProbeInFlight = false;
+              this.interactiveGpuProbeStartMs = 0;
             }
           },
         );
@@ -1437,6 +1472,7 @@ export class FractalRenderSession {
     this.hasLastDirectRender = false;
     this.hasLastLockedRender = false;
     this.healthyFramesSinceInit = 0;
+    this.pendingHiddenRetry = false;
     this.warmModeFn = null;
 
     const sessionToken = ++this.rendererSession;
@@ -1541,12 +1577,19 @@ export class FractalRenderSession {
               this.accumScheduler.settledSliceInFlight = false;
               this.accumScheduler.pendingSettledWake = false;
               this.setSettledRenderActive(false);
-              this.interactiveGpuProbeInFlight = false;
-              this.lastInteractiveGpuDeltaSec = 0;
+              this.resetInteractiveGpuProbe();
               this.props.settleTimeRef.current = 0;
               this.cancelScheduledFrame();
               this.callbacks.onReadyChange(false);
               this.callbacks.onAccumulationInvalidated?.();
+              if (!this.props.isVisible) {
+                this.pendingHiddenRetry = true;
+                this.callbacks.onStatusChange(
+                  'WEBGPU DEVICE LOST. WILL RESTART WHEN VISIBLE...',
+                  true,
+                );
+                return;
+              }
               this.deviceLostCount += 1;
               if (this.deviceLostCount > MAX_INIT_RETRIES) {
                 this.callbacks.onStatusChange(
@@ -1558,7 +1601,13 @@ export class FractalRenderSession {
               const retryDelayMs = 1000 * (1 << (this.deviceLostCount - 1));
               this.callbacks.onStatusChange('WEBGPU DEVICE LOST. RESTARTING...', true);
               retryTimer = setTimeout(() => {
-                if (active) this.callbacks.onRetry();
+                retryTimer = null;
+                if (!active) return;
+                if (!this.props.isVisible) {
+                  this.pendingHiddenRetry = true;
+                  return;
+                }
+                this.callbacks.onRetry();
               }, retryDelayMs);
             });
           }
@@ -1704,9 +1753,25 @@ export class FractalRenderSession {
               ? probeHardwareFmaKernel(device).then((kernelMode) => {
                   if (sessionActive()) {
                     this.df64KernelMode = kernelMode;
-                    this.pipelineManager.activateKernelMode(kernelMode);
+                    const kernelChanged = this.pipelineManager.activateKernelMode(kernelMode);
                     this.callbacks.onDf64KernelChange?.(kernelMode);
-                    this.scheduleFrame();
+                    const inDf64 =
+                      this.cameraSmoother.precisionMode === 1 ||
+                      this.lastEffectivePrecisionMode === 1;
+                    if (kernelChanged && inDf64) {
+                      this.accumScheduler.invalidate({ clearSignature: true });
+                      this.screenDirty = true;
+                      this.hasLastDirectRender = false;
+                      this.hasLastLockedRender = false;
+                      if (!this.props.isSettledQualityLocked) {
+                        this.props.settleTimeRef.current = 0;
+                      } else {
+                        this.callbacks.onAccumulationInvalidated?.();
+                      }
+                    }
+                    if (!this.props.isSettledQualityLocked || (kernelChanged && inDf64)) {
+                      this.scheduleFrame();
+                    }
                   }
                   return kernelMode;
                 })
@@ -1739,6 +1804,14 @@ export class FractalRenderSession {
             );
             return;
           }
+          if (!this.props.isVisible) {
+            this.pendingHiddenRetry = true;
+            this.callbacks.onStatusChange(
+              'WEBGPU INITIALIZATION PAUSED. WILL RETRY WHEN VISIBLE...',
+              true,
+            );
+            return;
+          }
           this.initFailureCount += 1;
           if (this.initFailureCount > MAX_INIT_RETRIES) {
             this.callbacks.onStatusChange(
@@ -1749,7 +1822,13 @@ export class FractalRenderSession {
           }
           this.callbacks.onStatusChange('WEBGPU INITIALIZATION FAILED. RETRYING...', true);
           retryTimer = setTimeout(() => {
-            if (active) this.callbacks.onRetry();
+            retryTimer = null;
+            if (!active) return;
+            if (!this.props.isVisible) {
+              this.pendingHiddenRetry = true;
+              return;
+            }
+            this.callbacks.onRetry();
           }, 3000);
         });
     };
@@ -1773,8 +1852,7 @@ export class FractalRenderSession {
       this.lastRafYieldMs = -1;
       this.hasLastDirectRender = false;
       this.hasLastLockedRender = false;
-      this.interactiveGpuProbeInFlight = false;
-      this.lastInteractiveGpuDeltaSec = 0;
+      this.resetInteractiveGpuProbe();
       this.warmModeFn = null;
       this.pipelineManager.resetSessionReadiness();
       if (retryTimer !== null) {
@@ -1822,10 +1900,9 @@ export class FractalRenderSession {
    */
   dispose(): void {
     this.disposed = true;
+    this.pendingHiddenRetry = false;
     const epoch = ++this.disposeEpoch;
-    this.interactiveGpuProbeGen += 1;
-    this.interactiveGpuProbeInFlight = false;
-    this.lastInteractiveGpuDeltaSec = 0;
+    this.resetInteractiveGpuProbe();
     this.setSettledRenderActive(false);
     this.viewportSizer.clearDprSettleTimer();
     this.cancelScheduledFrame();

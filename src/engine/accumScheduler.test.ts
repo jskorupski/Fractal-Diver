@@ -346,4 +346,56 @@ describe('AccumScheduler', () => {
     expect(onScheduleNextTile).toHaveBeenCalledTimes(1);
     expect(ctxTile1.onScheduleFrame).toHaveBeenCalledTimes(1);
   });
+
+  it('re-baselines sampleStartMs and accumStartMs across tab hide/restore so remaining AA samples are not aborted', () => {
+    const nowSpy = vi.spyOn(performance, 'now');
+    let clock = 1000;
+    nowSpy.mockImplementation(() => clock);
+    try {
+      const scheduler = new AccumScheduler();
+      const historyTexNode = { value: null } as any;
+      const blitTexNode = { value: null } as any;
+      const renderer = { initRenderTarget: vi.fn() } as any;
+      scheduler.initTargets(renderer, 1280, 720, {} as any, historyTexNode, blitTexNode);
+
+      const onFrameTime = vi.fn();
+      // Tile 0 of 2 at t = 1000ms
+      scheduler.renderSettledSlice(
+        makeCtx(scheduler, {
+          settledTileCountProp: 2,
+          targetSettledSamplesProp: 4,
+          historyTexNode,
+          blitTexNode,
+          onFrameTime,
+        }),
+      );
+      expect(scheduler.tileIndex).toBe(1);
+
+      // Hide tab at t = 1050ms, stay hidden 10s, restore at t = 11050ms
+      clock = 1050;
+      scheduler.noteHidden(clock);
+      // Repeated noteHidden preserves the original hide timestamp
+      clock = 5000;
+      scheduler.noteHidden(clock);
+      clock = 11050;
+      scheduler.noteVisible(clock);
+
+      // Tile 1 of 2 at t = 11060ms -> active elapsed is only 60ms (not 10,060ms)
+      clock = 11060;
+      scheduler.renderSettledSlice(
+        makeCtx(scheduler, {
+          settledTileCountProp: 2,
+          targetSettledSamplesProp: 4,
+          historyTexNode,
+          blitTexNode,
+          onFrameTime,
+        }),
+      );
+      const lastMeta = onFrameTime.mock.calls.at(-1)?.[1];
+      expect(lastMeta?.targetSamples).toBe(4);
+      expect(lastMeta?.completedAccumulation).toBe(false);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

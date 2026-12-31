@@ -86,6 +86,7 @@ export class AccumScheduler {
   pendingSettledWake = false;
   wasSettledPass = false;
   accumEpoch = 0;
+  private hiddenAtMs: number | null = null;
 
   private readonly sliceMetaScratch: FrameTimeSliceMeta = {
     mode: 'settled-slice',
@@ -102,6 +103,22 @@ export class AccumScheduler {
     this.pendingSettledWake = false;
     this.wasSettledPass = false;
     this.sampleStartMs = 0;
+    this.hiddenAtMs = null;
+  }
+
+  noteHidden(nowMs: number = performance.now()): void {
+    if (this.hiddenAtMs === null) {
+      this.hiddenAtMs = nowMs;
+    }
+  }
+
+  noteVisible(nowMs: number = performance.now()): void {
+    if (this.hiddenAtMs !== null) {
+      const hiddenDur = Math.max(0, nowMs - this.hiddenAtMs);
+      this.hiddenAtMs = null;
+      if (this.accumStartMs > 0) this.accumStartMs += hiddenDur;
+      if (this.sampleStartMs > 0) this.sampleStartMs += hiddenDur;
+    }
   }
 
   initTargets(
@@ -137,6 +154,7 @@ export class AccumScheduler {
     this.tileIndex = 0;
     this.activeTileCount = 1;
     this.accumValid = false;
+    this.hiddenAtMs = null;
     this.accumEpoch += 1;
     if (this.settledSliceInFlight) {
       this.pendingSettledWake = true;

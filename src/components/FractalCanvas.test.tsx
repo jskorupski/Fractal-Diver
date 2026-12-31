@@ -3844,4 +3844,233 @@ describe('FractalCanvas Component', () => {
       vi.useRealTimers();
     }
   });
+
+  it('defers device.lost retry while tab is hidden without burning MAX_INIT_RETRIES and restarts on visibility restore', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { WebGPURenderer } = await import('three/webgpu');
+    const origImpl = (WebGPURenderer as any).getMockImplementation();
+    let lostResolve!: (info: { reason: string; message: string }) => void;
+    let initCalls = 0;
+    (WebGPURenderer as any).mockImplementation(function () {
+      initCalls += 1;
+      const isFirst = initCalls === 1;
+      return createMockRenderer({
+        backend: {
+          device: {
+            lost: isFirst
+              ? new Promise((res) => {
+                  lostResolve = res;
+                })
+              : new Promise(() => {}),
+          },
+        },
+      });
+    });
+    try {
+      const { rerender, unmount } = render(<FractalCanvas {...defaultProps} isVisible={true} />);
+      await act(async () => {
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      });
+      expect(initCalls).toBe(1);
+
+      // Hide tab before device loss occurs
+      rerender(<FractalCanvas {...defaultProps} isVisible={false} />);
+      await act(async () => {
+        lostResolve({ reason: 'unknown', message: 'OS reclaimed GPU' });
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      });
+      // Advance far past 1s + 2s + 4s backoff: no background retries should fire
+      await act(async () => {
+        vi.advanceTimersByTime(15_000);
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+      expect(initCalls).toBe(1);
+
+      // Restoring visibility triggers a single clean restart
+      rerender(<FractalCanvas {...defaultProps} isVisible={true} />);
+      await act(async () => {
+        for (let i = 0; i < 12; i++) await Promise.resolve();
+      });
+      expect(initCalls).toBe(2);
+
+      unmount();
+    } finally {
+      if (origImpl) (WebGPURenderer as any).mockImplementation(origImpl);
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('transitions settled -> interactive DPR before evaluating sticky F32 above 10k× and clears stalled GPU probes after timeout', async () => {
+    const { FractalRenderSession, INTERACTIVE_GPU_PROBE_TIMEOUT_MS } = await import(
+      '../engine/fractalRenderSession'
+    );
+    const { WebGPURenderer } = await import('three/webgpu');
+    const origImpl = (WebGPURenderer as any).getMockImplementation();
+    let resolveProbe!: () => void;
+    const onSubmittedWorkDone = vi.fn(
+      () =>
+        new Promise<void>((res) => {
+          resolveProbe = res;
+        }),
+    );
+    const mockRenderer = createMockRenderer({
+      backend: {
+        isWebGLBackend: false,
+        device: {
+          queue: { onSubmittedWorkDone },
+          features: new Set<string>(),
+          limits: { maxTextureDimension2D: 8192 },
+          lost: new Promise(() => {}),
+        },
+      },
+    });
+    (WebGPURenderer as any).mockImplementation(function () {
+      return mockRenderer;
+    });
+
+    const rafCbs: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafCbs.push(cb);
+      return rafCbs.length;
+    }) as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = (() => {}) as typeof window.cancelAnimationFrame;
+    const nowSpy = vi.spyOn(performance, 'now');
+    let clock = 100;
+    nowSpy.mockImplementation(() => clock);
+    const origDpr = window.devicePixelRatio;
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 2 });
+
+    try {
+      const container = document.createElement('div');
+      Object.defineProperty(container, 'clientWidth', { configurable: true, value: 1440 });
+      Object.defineProperty(container, 'clientHeight', { configurable: true, value: 900 });
+      const canvas = document.createElement('canvas');
+
+      const seenMeta: Array<any> = [];
+      const props = {
+        ...defaultProps,
+        fractalType: 0,
+        cameraPosition: [0, 0, -0.0001] as [number, number, number],
+        focusDist: 5 / 30_000, // 30k× (> 10k×, <= 80k×)
+        forceInteractiveF32: true,
+        interactiveResolutionScale: 0.25,
+        settledResolutionScale: 1.0,
+        isInteracting: false,
+        isVisible: true,
+        settleTimeRef: { current: 1.0 },
+      };
+      const callbacks = {
+        onReadyChange: vi.fn(),
+        onStatusChange: vi.fn(),
+        onRetry: vi.fn(),
+        onDprChange: vi.fn(),
+        onFrameTime: vi.fn((_d: number, _m: boolean, meta?: any) => {
+          seenMeta.push(meta);
+        }),
+      };
+
+      const session = new FractalRenderSession(props as any, callbacks);
+      const cleanup = session.attachCanvas(canvas, container);
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      // Force settled lastConfigured.dpr > 0.375 with SPLIT kernel active
+      (session as any).df64KernelMode = 'split';
+      (session as any).viewportSizer.isDprSettled = true;
+      (session as any).viewportSizer.lastConfigured = {
+        width: 1440,
+        height: 900,
+        dpr: 1.0,
+        physW: 1440,
+        physH: 900,
+      };
+      // Pre-warm f32 so sticky F32 can take effect immediately on Frame 1
+      const entry = (session as any).pipelineManager.getOrCreateEntry(0);
+      entry.f32InteractiveReady = true;
+      entry.f32AccumReady = true;
+      entry.df64InteractiveReady = true;
+      entry.df64AccumReady = true;
+
+      // Trigger a smoothing glide (isStillSmoothing = true, isInteracting = false)
+      session.syncProps(
+        {
+          ...props,
+          cameraPosition: [0, 0, -0.00012] as [number, number, number],
+          isInteracting: false,
+        } as any,
+        callbacks,
+      );
+      clock = 116;
+      (session as any).renderFrame(clock, false);
+
+      // Frame 1 must have already dropped DPR <= 0.375 and used F32 (precisionMode === 0)
+      expect((session as any).viewportSizer.lastConfigured.dpr).toBeLessThanOrEqual(0.375 + 1e-6);
+      expect((session as any).pipelineManager.uniforms.uniformPrecisionMode.value).toBe(0);
+      expect((session as any).interactiveGpuProbeInFlight).toBe(true);
+      expect(onSubmittedWorkDone).toHaveBeenCalledTimes(1);
+
+      // Advance past INTERACTIVE_GPU_PROBE_TIMEOUT_MS without resolving probe -> next frame replaces it
+      clock += INTERACTIVE_GPU_PROBE_TIMEOUT_MS + 50;
+      (session as any).renderFrame(clock, false);
+      expect(onSubmittedWorkDone).toHaveBeenCalledTimes(2);
+      resolveProbe?.();
+
+      cleanup();
+      session.dispose();
+    } finally {
+      Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: origDpr });
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+      nowSpy.mockRestore();
+      if (origImpl) (WebGPURenderer as any).mockImplementation(origImpl);
+    }
+  });
+
+  it('onFractalTypeChanged warms the target fractal precisionMode rather than stale previous df64 mode', async () => {
+    const { FractalRenderSession } = await import('../engine/fractalRenderSession');
+    const warmSpy = vi.fn();
+    const session = new FractalRenderSession(
+      {
+        ...defaultProps,
+        fractalType: 0,
+        cameraPosition: [0, 0, -0.0001] as [number, number, number],
+        focusDist: 5 / 30_000, // boot in df64 (precisionMode === 1)
+        isVisible: true,
+        settleTimeRef: { current: 0 },
+      } as any,
+      {
+        onReadyChange: vi.fn(),
+        onStatusChange: vi.fn(),
+        onRetry: vi.fn(),
+      },
+    );
+    expect(session.initialDf64).toBe(true);
+    (session as any).isReady = true;
+    (session as any).warmModeFn = warmSpy;
+
+    // Switch to macro fractal 1 (focusDist = 5 -> target precisionMode === 0)
+    session.syncProps(
+      {
+        ...defaultProps,
+        fractalType: 1,
+        cameraPosition: [0, 0, -5] as [number, number, number],
+        focusDist: 5,
+        isVisible: true,
+        settleTimeRef: { current: 0 },
+      } as any,
+      {
+        onReadyChange: vi.fn(),
+        onStatusChange: vi.fn(),
+        onRetry: vi.fn(),
+      },
+    );
+    session.onFractalTypeChanged();
+
+    expect(warmSpy).toHaveBeenCalledTimes(1);
+    expect(warmSpy).toHaveBeenCalledWith(1, 0);
+    session.dispose();
+  });
 });

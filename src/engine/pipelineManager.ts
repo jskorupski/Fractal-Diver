@@ -159,7 +159,7 @@ export class PipelineManager {
     this.fmaProbePromise = promise;
   }
 
-  activateKernelMode(kernelMode: Df64KernelMode): void {
+  activateKernelMode(kernelMode: Df64KernelMode): boolean {
     const nextHasFma = kernelMode === 'fma';
     if (nextHasFma !== this.hasFma) {
       this.hasFma = nextHasFma;
@@ -169,7 +169,9 @@ export class PipelineManager {
         entry.df64AccumReady = readyDefault;
         entry.hasWarmedDf64 = readyDefault;
       }
+      return true;
     }
+    return false;
   }
 
   getActiveMaterials(fractalType: number, precisionMode: 0 | 1): FractalMaterialPair {

@@ -323,8 +323,9 @@ describe('PipelineManager', () => {
     for (let i = 0; i < 8; i++) await Promise.resolve();
     expect(pm.hasWarmedAltFor(0, 0)).toBe(true);
 
-    // Flipping kernel to fma must clear df64 readiness so fmaDf64 warms via compileAsync
-    pm.activateKernelMode('fma');
+    // Flipping kernel to fma must clear df64 readiness and return true; repeating fma returns false
+    expect(pm.activateKernelMode('fma')).toBe(true);
+    expect(pm.activateKernelMode('fma')).toBe(false);
     expect(pm.hasWarmedAltFor(0, 0)).toBe(false);
 
     // Inactive catch path in compileInitialPipelines must NOT invoke onFinishReady

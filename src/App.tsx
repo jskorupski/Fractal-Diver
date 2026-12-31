@@ -574,6 +574,8 @@ export default function App() {
         onFrameTime={timing.handleFrameTime}
         settleTimeRef={timing.settleTimeRef}
         devicePixelRatio={viewport.devicePixelRatio}
+        minInteractiveScale={viewport.minInteractiveScale}
+        df64Kernel={df64Kernel}
         isVisible={viewport.isVisible}
         slicerEnabled={slicer.enabled}
         slicerOffset={slicer.offset}
