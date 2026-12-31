@@ -24,7 +24,7 @@ export interface TierDprBudget {
 }
 
 export function isSplitDf64Kernel(df64Kernel?: string | null): boolean {
-  return df64Kernel !== null && df64Kernel !== undefined && df64Kernel !== 'fma';
+  return df64Kernel !== undefined && df64Kernel !== 'fma';
 }
 
 /**
@@ -107,7 +107,8 @@ export function getDprBounds(
     const pixelBudget = isSettled ? settledBudget : interactiveBudget;
     const cap = isSettled ? maxSettled : maxInteractive;
     const budgetDpr = Math.sqrt(pixelBudget / cssPixels);
-    maxDpr = Math.max(0.25, quantizeDprValue(Math.min(safeDpr, cap, budgetDpr), isSettled));
+    const minSubOneFloor = allowSubOne && !isSettled ? minLargeInteractive : 0.25;
+    maxDpr = Math.max(minSubOneFloor, quantizeDprValue(Math.min(safeDpr, cap, budgetDpr), isSettled));
   } else {
     const pixelBudget = isSettled ? settledBudget : interactiveBudget;
     const cap = isSettled ? maxSettled : maxInteractive;

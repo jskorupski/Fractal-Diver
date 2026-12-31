@@ -1011,4 +1011,165 @@ describe('PerformanceController (pure engine)', () => {
     bulb.syncContext(0, true, { ...bulbOpts, isDeepZoom: false, zoom: 1.2, precisionDemand: 1.2 });
     expect(bulb.getSnapshot().interactiveSteps).toBe(52);
   });
+
+  it('handles odd 1/8 maxInteractiveDpr caps (0.375x/0.625x), skips cold-seed at <=0.5x, and matches calculateTargetDpr on step-up', () => {
+    const splitMobileHigh = {
+      interactivePixelBudget: 320_000,
+      settledPixelBudget: 650_000,
+      maxInteractiveDpr: 1.5,
+      maxSettledDpr: 1.25,
+      largeViewportPixelThreshold: 1,
+      minLargeViewportInteractiveDpr: 0.1875,
+      allowSubOneMaxDpr: true,
+    };
+
+    // 768x1024 mobile-high SPLIT -> maxDpr = 0.625, minDpr = 0.1875
+    const b625 = getDprBounds(768, 1024, 2, false, splitMobileHigh);
+    expect(b625).toEqual({ minDpr: 0.1875, maxDpr: 0.625 });
+    const opts625 = {
+      minInteractiveScale: b625.minDpr / b625.maxDpr,
+      maxInteractiveDpr: b625.maxDpr,
+      tierId: 'mobile-high' as const,
+      interactiveTargetMs: 1000 / 30,
+      sliceBudgetMs: 24,
+      maxTileCount: 32,
+      isDeepZoom: true,
+      df64Kernel: 'split' as const,
+      zoom: 5000,
+      precisionDemand: 5000,
+    };
+    const ctrl625 = new PerformanceController(0, true, opts625);
+    ctrl625.syncContext(0, true, opts625);
+    // Start at full 0.625x (reset from cold-seed), shed moderately -> must hit 0.50x waypoint
+    ctrl625.overrideKnobs({ interactiveResolutionScale: 1.0 });
+    let now = 1000;
+    for (let i = 0; i < 3; i++) {
+      now += 100;
+      ctrl625.onFrameTime(0.055, now, { mode: 'interactive', isMoving: true });
+    }
+    expect(
+      calculateTargetDpr(768, 1024, 2, false, ctrl625.getSnapshot().interactiveResolutionScale, splitMobileHigh, 0.625),
+    ).toBe(0.5);
+
+    // Force down to 0.25x and recover 1 rung -> calculateTargetDpr must actually reach 0.375x (not stay stuck at 0.25x)
+    ctrl625.overrideKnobs({ interactiveResolutionScale: 0.25 / 0.625 });
+    now += 4000;
+    let firstStepUpDpr = 0.25;
+    for (let i = 0; i < 20; i++) {
+      now += 100;
+      ctrl625.onFrameTime(0.012, now, { mode: 'interactive', isMoving: true, gpuDeltaSec: 0.008 });
+      const scaleNow = ctrl625.getSnapshot().interactiveResolutionScale;
+      if (scaleNow > 0.25 / 0.625 + 1e-6) {
+        firstStepUpDpr = calculateTargetDpr(
+          768,
+          1024,
+          2,
+          false,
+          scaleNow,
+          splitMobileHigh,
+          0.25,
+        );
+        break;
+      }
+    }
+    expect(firstStepUpDpr).toBe(0.375);
+
+    // 1440x900 mobile-high SPLIT -> maxDpr = 0.375: cold-seed must NOT drop 0.375x straight to 0.1875x
+    const b375 = getDprBounds(1440, 900, 1, false, splitMobileHigh);
+    expect(b375).toEqual({ minDpr: 0.1875, maxDpr: 0.375 });
+    const opts375 = {
+      ...opts625,
+      minInteractiveScale: b375.minDpr / b375.maxDpr,
+      maxInteractiveDpr: b375.maxDpr,
+      allowInteractiveF32Fallback: true,
+      zoom: 50_000,
+      precisionDemand: 50_000,
+    };
+    const ctrl375 = new PerformanceController(0, true, opts375);
+    ctrl375.syncContext(0, true, opts375);
+    expect(ctrl375.getSnapshot().interactiveResolutionScale).toBe(1.0);
+  });
+
+  it('caps mobile SPLIT emergency F32 recovery at 0.375x in (10k, 80k] to prevent F32<->DF64 oscillation', () => {
+    const opts = {
+      minInteractiveScale: 0.1875 / 0.75,
+      maxInteractiveDpr: 0.75,
+      tierId: 'mobile-high' as const,
+      interactiveTargetMs: 1000 / 30,
+      sliceBudgetMs: 24,
+      maxTileCount: 32,
+      allowInteractiveF32Fallback: true,
+      isDeepZoom: true,
+      df64Kernel: 'split' as const,
+      zoom: 50_000,
+      precisionDemand: 50_000,
+    };
+    const ctrl = new PerformanceController(0, true, opts);
+    ctrl.syncContext(0, true, opts);
+
+    // Exhaust tiers to trip emergency F32 valve at <= 0.375x
+    let now = 1000;
+    for (let i = 0; i < 60; i++) {
+      now += 100;
+      ctrl.onFrameTime(0.12, now, { mode: 'interactive', isMoving: true });
+    }
+    expect(ctrl.getSnapshot().forceInteractiveF32).toBe(true);
+    expect(ctrl.getSnapshot().interactiveResolutionScale * 0.75).toBeLessThanOrEqual(0.375 + 1e-6);
+
+    // Fast F32 frames may recover up to 0.375x but MUST stop before 0.50x so F32 doesn't oscillate with DF64 SPLIT
+    for (let i = 0; i < 120; i++) {
+      now += 100;
+      ctrl.onFrameTime(0.01, now, { mode: 'interactive', isMoving: true, gpuDeltaSec: 0.004 });
+    }
+    const afterRecovery = ctrl.getSnapshot();
+    expect(afterRecovery.forceInteractiveF32).toBe(true);
+    expect(afterRecovery.interactiveResolutionScale * 0.75).toBeLessThanOrEqual(0.375 + 0.06);
+  });
+
+  it('resets EMA/GPU probes on live macro<->deep transition, ignores no-op overrideKnobs, and resets all fractals on resetKnobs', () => {
+    const opts = {
+      minInteractiveScale: 0.25,
+      maxInteractiveDpr: 1.0,
+      tierId: 'mobile-high' as const,
+      interactiveTargetMs: 1000 / 30,
+      sliceBudgetMs: 24,
+      maxTileCount: 32,
+      isDeepZoom: false,
+      zoom: 10,
+      precisionDemand: 10,
+    };
+    const ctrl = new PerformanceController(0, true, opts);
+    ctrl.syncContext(0, true, opts);
+
+    // Warm macro f32 EMA + GPU probe samples
+    let now = 1000;
+    for (let i = 0; i < 5; i++) {
+      now += 100;
+      ctrl.onFrameTime(0.016, now, { mode: 'interactive', isMoving: true, gpuDeltaSec: 0.008 });
+    }
+    // Live macro -> deep transition cold-seeds Mandelbulb to 0.5x and drains the stale transition frame
+    ctrl.syncContext(0, true, { ...opts, isDeepZoom: true, zoom: 3000, precisionDemand: 3000 });
+    expect(ctrl.getSnapshot().interactiveResolutionScale).toBeCloseTo(0.5, 6);
+    expect(
+      ctrl.onFrameTime(0.016, now + 50, { mode: 'interactive', isMoving: true, gpuDeltaSec: 0.008 }),
+    ).toBe('waiting');
+
+    // No-op overrideKnobs must return false and avoid setting manualSettledOverride
+    const cur = ctrl.getSnapshot();
+    expect(
+      ctrl.overrideKnobs({
+        settledIterations: cur.settledIterations,
+        settledEpsilon: cur.settledEpsilon,
+        settledSteps: cur.settledSteps,
+      }),
+    ).toBe(false);
+
+    // Manual override on fractal 0 must be wiped when resetKnobs() runs while viewing fractal 1
+    expect(ctrl.overrideKnobs({ interactiveEpsilon: 0.002, interactiveIterations: 10 })).toBe(true);
+    ctrl.syncContext(1, false, opts);
+    expect(ctrl.resetKnobs()).toBe(true);
+    const bulbDefault = getFractalDefinition(0).perfProfile.quality;
+    expect(ctrl.getSnapshot(0).interactiveEpsilon).toBe(bulbDefault.defaultInteractiveEpsilon);
+    expect(ctrl.getSnapshot(0).interactiveIterations).toBe(bulbDefault.defaultInteractiveIterations);
+  });
 });

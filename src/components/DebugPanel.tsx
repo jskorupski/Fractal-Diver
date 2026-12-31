@@ -4,8 +4,9 @@
  */
 
 import { memo, useState, useEffect, useRef } from 'react';
+import { getTierSettledDefaults } from '../engine/performanceController';
 import { getFractalDefinition, isValidFractalId } from '../fractals/catalog';
-import type { Df64KernelMode } from '../utils/gpuTier';
+import type { Df64KernelMode, GpuTierId } from '../utils/gpuTier';
 import { STOP_HUD_PROPS } from '../utils/theme';
 import { Icon } from './Icons';
 
@@ -233,6 +234,19 @@ const DebugPanel = memo(function DebugPanel({
         settledEpsilon: q.defaultSettledEpsilon,
       }
     : null;
+  const tierSettled =
+    validWorld && gpuTierId ? getTierSettledDefaults(q, gpuTierId as GpuTierId) : null;
+  const modifiedBaseline: Record<ValueKey, number> | null = defaultMap
+    ? {
+        ...defaultMap,
+        ...(tierSettled
+          ? {
+              settled: tierSettled.settledIterations,
+              settledEpsilon: tierSettled.settledEpsilon,
+            }
+          : {}),
+      }
+    : null;
 
   const handleResetOverrides = () => {
     if (isReadOnly) return;
@@ -268,8 +282,8 @@ const DebugPanel = memo(function DebugPanel({
         : 'bg-rose-400';
   const frameMs = values.fps > 0 ? (1000 / values.fps).toFixed(1) : '—';
   const settlePct = Math.round(Math.max(0, Math.min(1, values.settleProgress)) * 100);
-  const physW = viewportSize ? Math.round(viewportSize.width * values.dpr) : null;
-  const physH = viewportSize ? Math.round(viewportSize.height * values.dpr) : null;
+  const physW = viewportSize ? Math.max(1, Math.floor(viewportSize.width * values.dpr)) : null;
+  const physH = viewportSize ? Math.max(1, Math.floor(viewportSize.height * values.dpr)) : null;
   const dprLabel =
     Math.abs(values.dpr * 100 - Math.round(values.dpr * 100)) > 1e-4
       ? values.dpr.toFixed(3)
@@ -280,7 +294,7 @@ const DebugPanel = memo(function DebugPanel({
     const [id, label, , valueKey, min, max, step, decimals] = f;
     const formatted = formatField(f);
     const val = !isReadOnly && focusedField === id ? (drafts[id] ?? formatted) : formatted;
-    const defVal = defaultMap?.[valueKey];
+    const defVal = modifiedBaseline?.[valueKey];
     const modified = defVal !== undefined && Math.abs(values[valueKey] - defVal) > (decimals ? 1e-7 : 0.5);
 
     return (

@@ -89,11 +89,13 @@ export function usePerformanceAdaptation(
   );
 
   const overrideKnobs = useCallback(
-    (knobs: Partial<AdaptationState>) => {
+    (knobs: Partial<AdaptationState>): boolean => {
       if (controller.overrideKnobs(knobs)) {
         controller.consumeDirty();
         bumpVersion();
+        return true;
       }
+      return false;
     },
     [controller, bumpVersion],
   );

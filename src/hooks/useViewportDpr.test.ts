@@ -106,4 +106,39 @@ describe('useViewportDpr', () => {
 
     unmount();
   });
+
+  it('rebinds the dppx media query listener when resize detects a DPR change without mql firing', () => {
+    const queries: string[] = [];
+    window.matchMedia = vi.fn((query: string) => {
+      queries.push(query);
+      return {
+        matches: true,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+    }) as any;
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
+
+    const { result, unmount } = renderHook(() =>
+      useViewportDpr({
+        fractalType: 0,
+        currentView: { position: [0, 0, -4], zoom: 1 },
+        activeDf64: false,
+        tierInfo: null,
+        settleTimeRef: { current: 1 },
+        setIsSettledQualityLocked: vi.fn(),
+      }),
+    );
+
+    expect(queries.some((q) => q.includes('1dppx'))).toBe(true);
+    act(() => {
+      Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    });
+
+    expect(result.current.devicePixelRatio).toBe(2);
+    expect(queries.some((q) => q.includes('2dppx'))).toBe(true);
+    unmount();
+  });
 });

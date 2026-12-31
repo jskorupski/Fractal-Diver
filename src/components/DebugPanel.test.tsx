@@ -234,4 +234,22 @@ describe('DebugPanel', () => {
     expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 500);
     setIntervalSpy.mockRestore();
   });
+
+  it('uses tier-deterministic Auto settled defaults for data-modified and Math.floor for Buffer dims', () => {
+    render(
+      <DebugPanel
+        {...baseProps}
+        gpuTierId="mobile-high"
+        fractalType={0}
+        currentSettledIterations={18}
+        performanceKnobs={{ ...baseProps.performanceKnobs, settledEpsilon: 0.00005, settledSteps: 800 }}
+        viewportSize={{ width: 430, height: 932 }}
+        dprRef={{ current: 0.1875 }}
+      />,
+    );
+    expect(document.getElementById('dbg-set-iter')).not.toHaveAttribute('data-modified');
+    expect(document.getElementById('dbg-set-eps')).not.toHaveAttribute('data-modified');
+    // 430 * 0.1875 = 80.625 -> ViewportSizer Math.floor => 80 (not Math.round 81)
+    expect(screen.getByText('80 × 174 px')).toBeInTheDocument();
+  });
 });

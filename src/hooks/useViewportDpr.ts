@@ -74,6 +74,7 @@ export function useViewportDpr({
         }
         if (dprChanged) {
           setDevicePixelRatio(newDpr);
+          attachDprListener();
         }
         lastWidth = newWidth;
         lastHeight = newHeight;
@@ -83,7 +84,7 @@ export function useViewportDpr({
     window.addEventListener('resize', handleResize);
 
     let cleanupMql: (() => void) | null = null;
-    const attachDprListener = () => {
+    function attachDprListener() {
       cleanupMql?.();
       cleanupMql = null;
       if (typeof window.matchMedia !== 'function') return;
@@ -100,7 +101,7 @@ export function useViewportDpr({
         cleanupMql = () =>
           (mql as { removeListener?: (fn: () => void) => void }).removeListener?.(onDprChange);
       }
-    };
+    }
     attachDprListener();
 
     return () => {

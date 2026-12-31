@@ -212,11 +212,46 @@ export function inferInteractiveDprSteps(
   return 4;
 }
 
-function quantizeInteractiveScale(scale: number, dprSteps: number, minScale: number): number {
+export function resolveEffectiveMaxInteractiveDpr(
+  minInteractiveScale: number,
+  maxInteractiveDpr?: number,
+): number {
+  if (
+    typeof maxInteractiveDpr === 'number' &&
+    Number.isFinite(maxInteractiveDpr) &&
+    maxInteractiveDpr > 0
+  ) {
+    return maxInteractiveDpr;
+  }
+  return inferInteractiveDprSteps(minInteractiveScale, maxInteractiveDpr) / 4;
+}
+
+function quantizeInteractiveScale(scale: number, effMaxDpr: number, minScale: number): number {
   if (scale >= 1.0 - 1e-6) return 1.0;
-  const effMaxDpr = dprSteps / 4;
   const steppedDpr = quantizeDprValue(scale * effMaxDpr, false);
   return Math.max(minScale, Math.min(1.0, steppedDpr / effMaxDpr));
+}
+
+export function getTierSettledDefaults(
+  q: FractalQualityProfile,
+  tierId?: GpuTierId,
+): { settledEpsilon: number; settledIterations: number } {
+  if (!tierId || tierId === 'mobile-low') {
+    return {
+      settledEpsilon: q.defaultSettledEpsilon,
+      settledIterations: q.defaultSettledIterations,
+    };
+  }
+  return {
+    settledEpsilon: q.minSettledEpsilon,
+    settledIterations:
+      tierId === 'desktop-high'
+        ? q.maxSettledIterations
+        : Math.min(
+            q.maxSettledIterations,
+            Math.round((q.defaultSettledIterations + q.maxSettledIterations) * 0.5),
+          ),
+  };
 }
 
 export function createDefaultAdaptationState(quality: FractalQualityProfile): AdaptationState {
@@ -263,22 +298,11 @@ export function selectSettledTargetOnce(
   tierId: GpuTierId,
 ): boolean {
   const q = perfProfile.quality;
+  const tierDefaults = getTierSettledDefaults(q, tierId);
   state.settledResolutionScale = 1.0;
   state.settledSteps = q.settledSteps;
-
-  if (tierId === 'mobile-low') {
-    state.settledEpsilon = q.defaultSettledEpsilon;
-    state.settledIterations = q.defaultSettledIterations;
-  } else {
-    state.settledEpsilon = q.minSettledEpsilon;
-    state.settledIterations =
-      tierId === 'desktop-high'
-        ? q.maxSettledIterations
-        : Math.min(
-            q.maxSettledIterations,
-            Math.round((q.defaultSettledIterations + q.maxSettledIterations) * 0.5),
-          );
-  }
+  state.settledEpsilon = tierDefaults.settledEpsilon;
+  state.settledIterations = tierDefaults.settledIterations;
 
   const hadInteractivePressure =
     state.interactiveIterations < q.defaultInteractiveIterations ||
@@ -349,8 +373,15 @@ export function applyInteractiveDegradation(
   minInteractiveScale: number,
   dprSteps: number,
   minInteractiveStepsOverride?: number,
+  maxInteractiveDprOverride?: number,
 ): boolean {
   const minInteractiveSteps = minInteractiveStepsOverride ?? quality.minInteractiveSteps;
+  const effMaxDpr =
+    typeof maxInteractiveDprOverride === 'number' &&
+    Number.isFinite(maxInteractiveDprOverride) &&
+    maxInteractiveDprOverride > 0
+      ? maxInteractiveDprOverride
+      : dprSteps / 4;
   let updated = false;
   let remaining = multiplier;
 
@@ -374,11 +405,10 @@ export function applyInteractiveDegradation(
   // Tier 1: Resolution scale snapped across quantized DPR step boundaries
   if (remaining > 1.001 && state.interactiveResolutionScale > minInteractiveScale + 1e-6) {
     const prevScale = state.interactiveResolutionScale;
-    const prevEff = quantizeInteractiveScale(prevScale, dprSteps, minInteractiveScale);
-    const effMaxDpr = dprSteps / 4;
+    const prevEff = quantizeInteractiveScale(prevScale, effMaxDpr, minInteractiveScale);
     const prevDpr = prevEff * effMaxDpr;
     const desired = Math.max(minInteractiveScale, prevEff / Math.sqrt(remaining));
-    let nextScale = quantizeInteractiveScale(desired, dprSteps, minInteractiveScale);
+    let nextScale = quantizeInteractiveScale(desired, effMaxDpr, minInteractiveScale);
     if (nextScale >= prevEff - 1e-6 && prevEff > minInteractiveScale + 1e-6) {
       const oneStepDown = stepDownDprValue(prevDpr) / effMaxDpr;
       nextScale = Math.max(minInteractiveScale, oneStepDown);
@@ -447,7 +477,14 @@ export function applyInteractiveRecovery(
   canRecoverResolutionScale: boolean = true,
   minInteractiveScale: number = 1.0 / 1.5,
   dprSteps: number = 4,
+  maxInteractiveDprOverride?: number,
 ): boolean {
+  const effMaxDpr =
+    typeof maxInteractiveDprOverride === 'number' &&
+    Number.isFinite(maxInteractiveDprOverride) &&
+    maxInteractiveDprOverride > 0
+      ? maxInteractiveDprOverride
+      : dprSteps / 4;
   let updated = false;
   let budget = 1 / multiplier;
 
@@ -486,8 +523,7 @@ export function applyInteractiveRecovery(
 
   if (canRecoverResolutionScale && budget > 1.001 && state.interactiveResolutionScale < 1.0) {
     const prevScale = state.interactiveResolutionScale;
-    const prevEff = quantizeInteractiveScale(prevScale, dprSteps, minInteractiveScale);
-    const effMaxDpr = dprSteps / 4;
+    const prevEff = quantizeInteractiveScale(prevScale, effMaxDpr, minInteractiveScale);
     const curDpr = prevEff * effMaxDpr;
     const desired = Math.min(1.0, prevEff * Math.sqrt(budget));
     const nextRungDpr = Math.min(effMaxDpr, stepUpDprValue(curDpr));
@@ -711,6 +747,7 @@ export class PerformanceController {
     this.options = options;
     this.lastInteractionState = isInteracting;
     this.lastFractalType = fractalType;
+    this.lastIsDeepZoom = Boolean(options?.isDeepZoom);
     this.ensureFractal(fractalType);
   }
 
@@ -807,7 +844,15 @@ export class PerformanceController {
       changed = true;
     }
 
+    const effMaxDprCtx = resolveEffectiveMaxInteractiveDpr(
+      minInteractiveScale,
+      options?.maxInteractiveDpr,
+    );
     const enteredDeepZoom = nextIsDeepZoom && !this.lastIsDeepZoom;
+    const hadPriorFrame = this.lastNow > 0 || this.sampleCount > 0 || this.gpuSampleCount > 0;
+    const deepZoomRegimeChanged =
+      !fractalChanged && hadPriorFrame && this.lastIsDeepZoom !== nextIsDeepZoom;
+    let coldSeededDprChanged = false;
     if (tierId !== undefined && (tierChanged || fractalChanged || enteredDeepZoom)) {
       if (
         (tierId === 'mobile-high' || tierId === 'mobile-low') &&
@@ -816,10 +861,11 @@ export class PerformanceController {
         !extra.manualSettledOverride
       ) {
         extra.coldInteractiveSeeded = true;
-        if (state.interactiveResolutionScale >= 1.0 - 1e-6) {
+        if (state.interactiveResolutionScale >= 1.0 - 1e-6 && effMaxDprCtx > 0.5 + 1e-6) {
           const seeded = Math.max(minInteractiveScale, 0.5);
           if (seeded < state.interactiveResolutionScale - 1e-6) {
             state.interactiveResolutionScale = seeded;
+            coldSeededDprChanged = true;
             changed = true;
           }
         }
@@ -845,6 +891,12 @@ export class PerformanceController {
       this.lastPrecisionDemand = effectiveDemand && effectiveDemand > 0 ? effectiveDemand : 0;
       this.lastIsDeepZoom = nextIsDeepZoom;
     } else {
+      if (deepZoomRegimeChanged) {
+        this.resetEmaCounters(false);
+        if (coldSeededDprChanged) {
+          this.dprDrainFrames = 1;
+        }
+      }
       if (this.lastIsDeepZoom && !nextIsDeepZoom) {
         clearDprStepUpBackoff(extra);
       }
@@ -867,10 +919,9 @@ export class PerformanceController {
         this.lastPrecisionDemand = effectiveDemand;
       }
     }
-    const dprStepsCtx = inferInteractiveDprSteps(minInteractiveScale, options?.maxInteractiveDpr);
     const interactiveDprCtx =
-      quantizeInteractiveScale(state.interactiveResolutionScale, dprStepsCtx, minInteractiveScale) *
-      (dprStepsCtx / 4);
+      quantizeInteractiveScale(state.interactiveResolutionScale, effMaxDprCtx, minInteractiveScale) *
+      effMaxDprCtx;
     const valveAllowed = canUseInteractiveF32Valve(
       perfProfile,
       options,
@@ -965,10 +1016,16 @@ export class PerformanceController {
           this.dirty = true;
         }
         const effDemand = opts?.precisionDemand ?? opts?.zoom;
-        const dprStepsPre = inferInteractiveDprSteps(minInteractiveScale, opts?.maxInteractiveDpr);
+        const effMaxDprPre = resolveEffectiveMaxInteractiveDpr(
+          minInteractiveScale,
+          opts?.maxInteractiveDpr,
+        );
         const curDprPre =
-          quantizeInteractiveScale(state.interactiveResolutionScale, dprStepsPre, minInteractiveScale) *
-          (dprStepsPre / 4);
+          quantizeInteractiveScale(
+            state.interactiveResolutionScale,
+            effMaxDprPre,
+            minInteractiveScale,
+          ) * effMaxDprPre;
         const canPreEngageF32 = Boolean(
           !extra.forceInteractiveF32 &&
             extra.f32StickyUntil > 0 &&
@@ -1095,17 +1152,16 @@ export class PerformanceController {
       let alpha = 1.0 / Math.min(this.sampleCount, effectiveWindowSize);
       let fastRecoveryFloor = Math.max(currentTargetSec * 0.65, 0.0185);
       if (effectiveInteracting) {
-        const dprStepsForEma = inferInteractiveDprSteps(
+        const effMaxDprForEma = resolveEffectiveMaxInteractiveDpr(
           minInteractiveScale,
           opts?.maxInteractiveDpr,
         );
         const curDprForEma =
           quantizeInteractiveScale(
             state.interactiveResolutionScale,
-            dprStepsForEma,
+            effMaxDprForEma,
             minInteractiveScale,
-          ) *
-          (dprStepsForEma / 4);
+          ) * effMaxDprForEma;
         fastRecoveryFloor =
           curDprForEma < 0.5 - 1e-6
             ? Math.max(currentTargetSec * 0.65, 0.0185)
@@ -1260,13 +1316,15 @@ export class PerformanceController {
       Boolean(opts?.isDeepZoom),
       isSplitKernel,
     );
-    const dprStepsForValve = inferInteractiveDprSteps(minInteractiveScale, opts?.maxInteractiveDpr);
-    const effMaxDprForValve = dprStepsForValve / 4;
+    const effMaxDprForValve = resolveEffectiveMaxInteractiveDpr(
+      minInteractiveScale,
+      opts?.maxInteractiveDpr,
+    );
     const getCanUseF32Valve = (): boolean => {
       const curDpr =
         quantizeInteractiveScale(
           state.interactiveResolutionScale,
-          dprStepsForValve,
+          effMaxDprForValve,
           minInteractiveScale,
         ) * effMaxDprForValve;
       return canUseInteractiveF32Valve(perfProfile, opts, effectiveDemand, curDpr);
@@ -1322,7 +1380,10 @@ export class PerformanceController {
     if (effectiveInteracting) {
       const prevScale = state.interactiveResolutionScale;
       const dprSteps = inferInteractiveDprSteps(minInteractiveScale, opts?.maxInteractiveDpr);
-      const effMaxDpr = dprSteps / 4;
+      const effMaxDpr = resolveEffectiveMaxInteractiveDpr(
+        minInteractiveScale,
+        opts?.maxInteractiveDpr,
+      );
       if (multiplier > 1) {
         if (delta > targetFrameTime) {
           updated = applyInteractiveDegradation(
@@ -1332,6 +1393,7 @@ export class PerformanceController {
             minInteractiveScale,
             dprSteps,
             effectiveMinSteps,
+            effMaxDpr,
           );
           if (state.interactiveResolutionScale < prevScale - 1e-6) {
             const hadRecentStepUp = extra.lastDprStepUpAt > 0;
@@ -1342,10 +1404,10 @@ export class PerformanceController {
               extra.dprStepUpStreak = 0;
             }
             extra.lastDprStepUpAt = 0;
-            const prevEff = quantizeInteractiveScale(prevScale, dprSteps, minInteractiveScale);
+            const prevEff = quantizeInteractiveScale(prevScale, effMaxDpr, minInteractiveScale);
             const nextEff = quantizeInteractiveScale(
               state.interactiveResolutionScale,
-              dprSteps,
+              effMaxDpr,
               minInteractiveScale,
             );
             const nextDpr = nextEff * effMaxDpr;
@@ -1363,7 +1425,7 @@ export class PerformanceController {
       } else {
         maybeDecayDprBackoffStreak();
         const curDpr =
-          quantizeInteractiveScale(state.interactiveResolutionScale, dprSteps, minInteractiveScale) *
+          quantizeInteractiveScale(state.interactiveResolutionScale, effMaxDpr, minInteractiveScale) *
           effMaxDpr;
         const nextRungDpr = Math.min(effMaxDpr, stepUpDprValue(curDpr));
         const rungCostRatio =
@@ -1386,8 +1448,18 @@ export class PerformanceController {
           );
           canStepUpByLoad = this.smoothedDelta < dprRecoveryCeiling;
         }
+        // Hold SPLIT mobile emergency F32 at <= 0.375x while active in (10k, 80k]
+        // so fast F32 frames cannot step up to 0.50x, trip DF64 SPLIT, and oscillate.
+        const isSplitF32EmergencyActive =
+          extra.forceInteractiveF32 &&
+          isSplitKernel &&
+          (tierId === 'mobile-high' || tierId === 'mobile-low') &&
+          effectiveDemand !== undefined &&
+          effectiveDemand >= MAX_F32_FALLBACK_ZOOM;
         const canRecoverResolutionScale =
-          now >= extra.dprStepUpHoldUntil && canStepUpByLoad;
+          now >= extra.dprStepUpHoldUntil &&
+          canStepUpByLoad &&
+          (!isSplitF32EmergencyActive || nextRungDpr <= MAX_SPLIT_F32_FALLBACK_DPR + 1e-6);
         updated = applyInteractiveRecovery(
           state,
           quality,
@@ -1395,13 +1467,14 @@ export class PerformanceController {
           canRecoverResolutionScale,
           minInteractiveScale,
           dprSteps,
+          effMaxDpr,
         );
         if (state.interactiveResolutionScale > prevScale + 1e-6) {
           extra.lastDprStepUpAt = now;
-          const prevEff = quantizeInteractiveScale(prevScale, dprSteps, minInteractiveScale);
+          const prevEff = quantizeInteractiveScale(prevScale, effMaxDpr, minInteractiveScale);
           const nextEff = quantizeInteractiveScale(
             state.interactiveResolutionScale,
-            dprSteps,
+            effMaxDpr,
             minInteractiveScale,
           );
           const expansion =
@@ -1470,80 +1543,95 @@ export class PerformanceController {
       typeof knobs.interactiveResolutionScale === 'number' &&
       Number.isFinite(knobs.interactiveResolutionScale)
     ) {
-      state.interactiveResolutionScale = clampFiniteNum(
+      const next = clampFiniteNum(
         knobs.interactiveResolutionScale,
         minInteractiveScale,
         1.0,
         state.interactiveResolutionScale,
       );
-      updated = true;
+      if (Math.abs(next - state.interactiveResolutionScale) > 1e-9) {
+        state.interactiveResolutionScale = next;
+        updated = true;
+      }
     }
     if (
       typeof knobs.settledResolutionScale === 'number' &&
       Number.isFinite(knobs.settledResolutionScale)
     ) {
-      state.settledResolutionScale = clampFiniteNum(
+      const next = clampFiniteNum(
         knobs.settledResolutionScale,
         minSettledScale,
         1.0,
         state.settledResolutionScale,
       );
-      updated = true;
-      touchedSettled = true;
+      if (Math.abs(next - state.settledResolutionScale) > 1e-9) {
+        state.settledResolutionScale = next;
+        updated = true;
+        touchedSettled = true;
+      }
     }
     if (typeof knobs.interactiveSteps === 'number' && Number.isFinite(knobs.interactiveSteps)) {
-      state.interactiveSteps = Math.round(
-        clampFiniteNum(knobs.interactiveSteps, 1, 800, state.interactiveSteps),
-      );
-      updated = true;
+      const next = Math.round(clampFiniteNum(knobs.interactiveSteps, 1, 800, state.interactiveSteps));
+      if (next !== state.interactiveSteps) {
+        state.interactiveSteps = next;
+        updated = true;
+      }
     }
     if (typeof knobs.settledSteps === 'number' && Number.isFinite(knobs.settledSteps)) {
-      state.settledSteps = Math.round(
-        clampFiniteNum(knobs.settledSteps, 1, 800, state.settledSteps),
-      );
-      updated = true;
-      touchedSettled = true;
+      const next = Math.round(clampFiniteNum(knobs.settledSteps, 1, 800, state.settledSteps));
+      if (next !== state.settledSteps) {
+        state.settledSteps = next;
+        updated = true;
+        touchedSettled = true;
+      }
     }
     if (
       typeof knobs.interactiveIterations === 'number' &&
       Number.isFinite(knobs.interactiveIterations)
     ) {
-      state.interactiveIterations = Math.round(
+      const next = Math.round(
         clampFiniteNum(knobs.interactiveIterations, 1, 250, state.interactiveIterations),
       );
-      updated = true;
+      if (next !== state.interactiveIterations) {
+        state.interactiveIterations = next;
+        updated = true;
+      }
     }
     if (
       typeof knobs.settledIterations === 'number' &&
       Number.isFinite(knobs.settledIterations)
     ) {
-      state.settledIterations = Math.round(
+      const next = Math.round(
         clampFiniteNum(knobs.settledIterations, 1, 250, state.settledIterations),
       );
-      updated = true;
-      touchedSettled = true;
+      if (next !== state.settledIterations) {
+        state.settledIterations = next;
+        updated = true;
+        touchedSettled = true;
+      }
     }
     if (
       typeof knobs.interactiveEpsilon === 'number' &&
       Number.isFinite(knobs.interactiveEpsilon)
     ) {
-      state.interactiveEpsilon = clampFiniteNum(
+      const next = clampFiniteNum(
         knobs.interactiveEpsilon,
         1e-6,
         0.1,
         state.interactiveEpsilon,
       );
-      updated = true;
+      if (Math.abs(next - state.interactiveEpsilon) > 1e-9) {
+        state.interactiveEpsilon = next;
+        updated = true;
+      }
     }
     if (typeof knobs.settledEpsilon === 'number' && Number.isFinite(knobs.settledEpsilon)) {
-      state.settledEpsilon = clampFiniteNum(
-        knobs.settledEpsilon,
-        1e-6,
-        0.1,
-        state.settledEpsilon,
-      );
-      updated = true;
-      touchedSettled = true;
+      const next = clampFiniteNum(knobs.settledEpsilon, 1e-6, 0.1, state.settledEpsilon);
+      if (Math.abs(next - state.settledEpsilon) > 1e-9) {
+        state.settledEpsilon = next;
+        updated = true;
+        touchedSettled = true;
+      }
     }
 
     if (touchedSettled) {
@@ -1565,6 +1653,12 @@ export class PerformanceController {
     if (!this.isInteracting && tierId !== undefined) {
       const maxTileCount = Math.round(clampFiniteNum(this.options?.maxTileCount, 1, 32, 16));
       applySettledSliceEntry(nextState, nextExtra, perfProfile, tierId, maxTileCount);
+    }
+    for (const k of Object.keys(this.states)) {
+      delete this.states[Number(k)];
+    }
+    for (const k of Object.keys(this.extras)) {
+      delete this.extras[Number(k)];
     }
     this.states[this.fractalType] = nextState;
     this.extras[this.fractalType] = nextExtra;

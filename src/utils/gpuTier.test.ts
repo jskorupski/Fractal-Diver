@@ -605,5 +605,88 @@ describe('gpuTier detection', () => {
         vi.useRealTimers();
       }
     });
+
+    it('keeps Safari/Firefox omitting navigator.deviceMemory off desktop-high when adapter.limits are absent, and barriers ts() in FMA bench WGSL', async () => {
+      const adapterless256 = {
+        backend: {
+          device: {
+            features: new Set(['core-features-and-limits', 'float32-filterable']),
+            limits: { maxBufferSize: 256 * 1024 * 1024, maxTextureDimension2D: 8192 },
+          },
+        },
+      };
+      const origMem = Object.getOwnPropertyDescriptor(navigator, 'deviceMemory');
+      Object.defineProperty(navigator, 'deviceMemory', { value: undefined, configurable: true });
+      try {
+        expect(
+          detectGpuTier(adapterless256, {
+            hasTouch: false,
+            hardwareConcurrency: 8,
+          }).id,
+        ).toBe('mobile-high');
+      } finally {
+        if (origMem) {
+          Object.defineProperty(navigator, 'deviceMemory', origMem);
+        } else {
+          delete (navigator as any).deviceMemory;
+        }
+      }
+
+      const shaderCodes: string[] = [];
+      const dev = {
+        pushErrorScope: vi.fn(),
+        popErrorScope: vi.fn().mockResolvedValue(null),
+        createShaderModule: vi.fn(({ code }: { code: string }) => {
+          shaderCodes.push(code);
+          return {};
+        }),
+        createComputePipeline: vi.fn(() => ({ getBindGroupLayout: vi.fn(() => ({})) })),
+        createBuffer: vi.fn(() => ({
+          destroy: vi.fn(),
+          unmap: vi.fn(),
+          mapAsync: vi.fn().mockResolvedValue(undefined),
+          getMappedRange: vi.fn(() => {
+            const out = new Float32Array(12);
+            const a0 = 1 + 2 ** -12;
+            const pairs: Array<[number, number]> = [
+              [a0, a0],
+              [1 + 2 ** -11 + 2 ** -13, 1 + 2 ** -12 + 2 ** -14],
+              [-a0, a0],
+              [Math.fround(1.104089513673785), Math.fround(0.7071067811865476)],
+            ];
+            for (let i = 0; i < 4; i++) {
+              const ex = pairs[i][0] * pairs[i][1];
+              const p = Math.fround(ex);
+              out[i] = p;
+              out[4 + i] = ex - p;
+              out[8 + i] = ex - p;
+            }
+            return out.buffer;
+          }),
+        })),
+        createBindGroup: vi.fn(() => ({})),
+        createCommandEncoder: vi.fn(() => ({
+          beginComputePass: () => ({
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            dispatchWorkgroups: vi.fn(),
+            end: vi.fn(),
+          }),
+          copyBufferToBuffer: vi.fn(),
+          finish: vi.fn(() => ({})),
+        })),
+        queue: {
+          writeBuffer: vi.fn(),
+          submit: vi.fn(),
+          onSubmittedWorkDone: vi.fn().mockResolvedValue(undefined),
+        },
+      };
+      await probeHardwareFmaKernel(dev);
+      const benchCodes = shaderCodes.filter((c) => c.includes('fn ts('));
+      expect(benchCodes.length).toBe(2);
+      for (const code of benchCodes) {
+        expect(code).toContain('let s=br(a+b,g);let v=br(s-a,g);return vec2<f32>(s,br(b-v,g));');
+      }
+    });
   });
 });

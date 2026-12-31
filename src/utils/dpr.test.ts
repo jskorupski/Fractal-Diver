@@ -12,6 +12,7 @@ import {
   stepUpDprValue,
   calculateTargetDpr,
   getDeepZoomDprBudget,
+  isSplitDf64Kernel,
 } from './dpr';
 import { getGpuTierConfig } from './gpuTier';
 
@@ -332,6 +333,15 @@ describe('dpr helpers', () => {
       expect(calculateTargetDpr(412, 915, 3.5, false, 0.25, splitMobileHigh, 0.25)).toBe(0.1875);
       expect(calculateTargetDpr(412, 915, 3.5, false, 0.39, splitMobileHigh, 0.1875)).toBe(0.1875); // 0.2925 < 0.30
       expect(calculateTargetDpr(412, 915, 3.5, false, 0.41, splitMobileHigh, 0.1875)).toBe(0.25); // 0.3075 >= 0.30
+
+      // Pending kernel (null) defaults to SPLIT safely while omitted undefined stays false
+      expect(isSplitDf64Kernel(null)).toBe(true);
+      expect(isSplitDf64Kernel('split')).toBe(true);
+      expect(isSplitDf64Kernel('fma')).toBe(false);
+      expect(isSplitDf64Kernel(undefined)).toBe(false);
+
+      // Browser zoom-out (safeDpr < 1) preserves 0.1875x floor on SPLIT mobile when budget demands it
+      expect(getDprBounds(3840, 2160, 0.5, false, splitMobileHigh).maxDpr).toBe(0.1875);
     });
   });
 });

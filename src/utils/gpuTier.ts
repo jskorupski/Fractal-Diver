@@ -141,10 +141,10 @@ export function detectGpuTier(renderer?: unknown, envHints?: GpuTierEnvHints): G
     envHints?.hardwareConcurrency !== undefined
       ? resolvePositiveFinite(envHints.hardwareConcurrency, 8)
       : resolvePositiveFinite(nav?.hardwareConcurrency, 8);
-  const memory =
-    envHints?.deviceMemory !== undefined
-      ? resolvePositiveFinite(envHints.deviceMemory, 8)
-      : resolvePositiveFinite(nav?.deviceMemory, 8);
+  const rawMemory = envHints?.deviceMemory !== undefined ? envHints.deviceMemory : nav?.deviceMemory;
+  const hasKnownDesktopMemory =
+    typeof rawMemory === 'number' && Number.isFinite(rawMemory) && rawMemory >= 8;
+  const memory = resolvePositiveFinite(rawMemory, 8);
 
   const hasFeaturesApi = typeof adapterFeatures?.has === 'function';
   const isCompatRaw = hasFeaturesApi ? !adapterFeatures.has('core-features-and-limits') : false;
@@ -176,12 +176,14 @@ export function detectGpuTier(renderer?: unknown, envHints?: GpuTierEnvHints): G
   }
 
   // Three.js WebGPUBackend omits backend.adapter and leaves device.limits.maxBufferSize at the 256 MiB
-  // default; require 1 GiB when full adapter.limits are present, or >= 256 MiB + >= 8 GB RAM otherwise.
+  // default; accept >= 1 GiB directly, or >= 256 MiB + known >= 8 GB RAM when adapter.limits are absent
+  // (never promote browsers omitting navigator.deviceMemory, such as Safari/Firefox, on the 256 MiB default).
   const hasDesktopBuffer =
     adapterMaxBufferSize !== undefined &&
-    (hasAdapterLimits
-      ? adapterMaxBufferSize >= MIN_DESKTOP_BUFFER_BYTES
-      : adapterMaxBufferSize >= CONSTRAINED_BUFFER_BYTES && memory >= 8);
+    (adapterMaxBufferSize >= MIN_DESKTOP_BUFFER_BYTES ||
+      (!hasAdapterLimits &&
+        adapterMaxBufferSize >= CONSTRAINED_BUFFER_BYTES &&
+        hasKnownDesktopMemory));
 
   if (
     !hasTouch &&
@@ -246,7 +248,7 @@ fn tq(a:f32,g:u32)->vec2<f32>{let p=br(a*a,g);let h=bitcast<f32>(bitcast<u32>(a)
 @group(0) @binding(0) var<uniform> u:I;
 @group(0) @binding(1) var<storage,read_write> o:array<vec2<f32>>;
 fn br(x:f32,g:u32)->f32{return bitcast<f32>(bitcast<u32>(x)^g);}
-fn ts(a:f32,b:f32,g:u32)->vec2<f32>{let s=a+b;return vec2<f32>(s,br(b-(s-a),g));}
+fn ts(a:f32,b:f32,g:u32)->vec2<f32>{let s=br(a+b,g);let v=br(s-a,g);return vec2<f32>(s,br(b-v,g));}
 ${twoProd}
 @compute @workgroup_size(${FMA_BENCH_WORKGROUP_SIZE}) fn main(@builtin(global_invocation_id) gid:vec3<u32>){let g=bitcast<u32>(abs(u.g.x));var x=u.a.x+f32(gid.x)*1e-4;let y=u.b.x+f32(gid.x)*5e-5;var r=0.0;for(var i:i32=0;i<512;i=i+1){let p=tp(x,y,g);let q=tq(x,g);let s=ts(p.x+q.x,p.y+q.y,g);x=select(s.x*0.5,1.0002441,abs(s.x)>4.0||abs(s.x)<0.25);r=r+s.y;}o[gid.x]=vec2<f32>(x,r);}`;
 }

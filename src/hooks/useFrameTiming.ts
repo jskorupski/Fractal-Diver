@@ -140,6 +140,9 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
         isSettledQualityLockedRef.current = false;
         setIsSettledQualityLocked(false);
         tileCountRef.current = 1;
+        fpsRef.current = 0;
+        lastFpsTimeRef.current = 0;
+        framesSinceLastFpsRef.current = 0;
         clearRefiningIndicator();
       }
       prevFractalTypeRef.current = deps.fractalType;
@@ -182,11 +185,12 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
 
   const handleUpdateDebugKnobs = useCallback(
     (knobs: PerformanceKnobs) => {
-      runtimeDepsRef.current?.overrideKnobs(knobs);
+      const changed = runtimeDepsRef.current?.overrideKnobs(knobs);
       if (
-        knobs.settledIterations !== undefined ||
-        knobs.settledEpsilon !== undefined ||
-        knobs.settledSteps !== undefined
+        changed !== false &&
+        (knobs.settledIterations !== undefined ||
+          knobs.settledEpsilon !== undefined ||
+          knobs.settledSteps !== undefined)
       ) {
         settleTimeRef.current = 0;
         isSettledQualityLockedRef.current = false;
@@ -198,8 +202,12 @@ export function useFrameTiming({ isDragging }: UseFrameTimingOptions) {
   );
 
   const handleResetDebugKnobs = useCallback(() => {
-    runtimeDepsRef.current?.resetKnobs?.();
-    resetTilesAndRef();
+    if (runtimeDepsRef.current?.resetKnobs) {
+      runtimeDepsRef.current.resetKnobs();
+      tileCountRef.current = 1;
+    } else {
+      resetTilesAndRef();
+    }
     settleTimeRef.current = 0;
     isSettledQualityLockedRef.current = false;
     setIsSettledQualityLocked(false);
