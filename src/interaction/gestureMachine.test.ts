@@ -12,6 +12,7 @@ import {
   TWO_FINGER_TAP_WINDOW_MS,
   WHEEL_SETTLE_MS,
   createInitialGestureState,
+  resetGestureOnContextChange,
   transitionDoubleClick,
   transitionMouseDown,
   transitionMouseMove,
@@ -63,16 +64,27 @@ describe('interaction/gestureMachine', () => {
     const zoomEff = pinchEffs.find((e) => e.type === 'pinchZoom') as { type: 'pinchZoom'; rawDelta: number };
     expect(zoomEff.rawDelta).toBeCloseTo(Math.log(150 / (100 + 2 * PINCH_THRESHOLD)), 6);
 
-    // Midpoint shift > PAN_THRESHOLD locks gestureMode = 2 (pan)
+    // Midpoint shift > PAN_THRESHOLD locks gestureMode = 2 (pan) without deadzone lurch
     const s3 = createInitialGestureState();
     transitionTouchSessionStart(s3, [{ x: 100, y: 100 }, { x: 200, y: 100 }], 3000, false);
-    const panEffs = transitionTouchMove(
+    const panLockEffs = transitionTouchMove(
       s3,
       [{ x: 100 + PAN_THRESHOLD + 4, y: 100 }, { x: 200 + PAN_THRESHOLD + 4, y: 100 }],
       3020,
     );
     expect(s3.gestureMode).toBe(2);
-    expect(panEffs.some((e) => e.type === 'pan')).toBe(true);
+    expect(panLockEffs.some((e) => e.type === 'pan')).toBe(false);
+    expect(s3.lastTouch).toEqual({ x: 150 + PAN_THRESHOLD + 4, y: 100 });
+    // Subsequent move > 16ms emits smooth incremental pan delta
+    const panEffs = transitionTouchMove(
+      s3,
+      [{ x: 100 + PAN_THRESHOLD + 18, y: 104 }, { x: 200 + PAN_THRESHOLD + 18, y: 104 }],
+      3020 + GESTURE_THROTTLE_MS + 2,
+    );
+    const panEff = panEffs.find((e) => e.type === 'pan') as { type: 'pan'; dx: number; dy: number };
+    expect(panEff).toBeDefined();
+    expect(panEff.dx).toBe(14);
+    expect(panEff.dy).toBe(4);
   });
 
   it('suppresses staggered 1-finger orbit jitter during 2-finger tap window and detects double-tap dives vs touchcancel', () => {
@@ -185,5 +197,70 @@ describe('interaction/gestureMachine', () => {
     expect(settleEffs.some((e) => e.type === 'wheelZoom')).toBe(true);
     expect(settleEffs.some((e) => e.type === 'refreshInterior')).toBe(true);
     expect(settleEffs.some((e) => e.type === 'endInteraction')).toBe(true);
+  });
+
+  it('isolates mouse vs touch drags, prevents secondary button hijacking, clears full context state, and keeps Firefox ctrl+line wheel gentle', () => {
+    // 1. Mouse drag blocks concurrent touch transitions and secondary mouse button press/release
+    const sm = createInitialGestureState();
+    transitionMouseDown(sm, { button: 0, clientX: 500, clientY: 500, shiftKey: false, altKey: false });
+    expect(transitionTouchSessionStart(sm, [{ x: 100, y: 100 }], 10, false)).toEqual([]);
+    expect(transitionTouchMove(sm, [{ x: 120, y: 120 }], 30)).toEqual([]);
+    expect(transitionTouchEnd(sm, [], { x: 120, y: 120 }, 50)).toEqual([]);
+    expect(transitionTouchCancel(sm)).toEqual([]);
+    expect(transitionMouseDown(sm, { button: 2, clientX: 505, clientY: 505, shiftKey: false, altKey: false })).toEqual([]);
+    expect(sm.isRightClickPan).toBe(false);
+    expect(transitionMouseUp(sm, 2)).toEqual([]);
+    expect(sm.isMouseDragging).toBe(true);
+    const mMove = transitionMouseMove(
+      sm,
+      { isInteracting: true, isTrusted: true, buttons: 1, clientX: 520, clientY: 500, shiftKey: false, altKey: false },
+      70,
+    );
+    const orbitEff = mMove.find((e) => e.type === 'orbit') as { type: 'orbit'; dx: number };
+    expect(orbitEff.dx).toBe(20);
+    expect(transitionMouseUp(sm, 0).some((e) => e.type === 'endInteraction')).toBe(true);
+    expect(sm.activeMouseButton).toBeNull();
+
+    // 2. Active touch blocks concurrent mouse down/move/up
+    const st = createInitialGestureState();
+    transitionTouchSessionStart(st, [{ x: 200, y: 200 }], 100, false);
+    expect(transitionMouseDown(st, { button: 0, clientX: 500, clientY: 500, shiftKey: false, altKey: false })).toEqual([]);
+    expect(
+      transitionMouseMove(
+        st,
+        { isInteracting: true, isTrusted: true, buttons: 1, clientX: 520, clientY: 500, shiftKey: false, altKey: false },
+        130,
+      ),
+    ).toEqual([]);
+    expect(transitionMouseUp(st, 0)).toEqual([]);
+    expect(st.lastTouch).toEqual({ x: 200, y: 200 });
+
+    // 3. resetGestureOnContextChange clears wheel timers, isWheelActive, tapStart, wasPanning, wasAltOrbit
+    const sc = createInitialGestureState();
+    transitionWheelEvent(
+      sc,
+      { deltaY: -100, deltaMode: 0, viewportHeight: 720, clientX: 400, clientY: 300, isTrusted: true },
+      200,
+    );
+    sc.tapStart = { x: 200, y: 200, time: 200 };
+    sc.wasPanning = true;
+    sc.wasAltOrbit = true;
+    const ctxEffs: ReturnType<typeof transitionTouchCancel> = [];
+    resetGestureOnContextChange(sc, ctxEffs);
+    expect(ctxEffs).toContainEqual({ type: 'clearWheelTimers' });
+    expect(sc.isWheelActive).toBe(false);
+    expect(sc.tapStart).toBeNull();
+    expect(sc.wasPanning).toBe(false);
+    expect(sc.wasAltOrbit).toBe(false);
+
+    // 4. Firefox ctrlKey + deltaMode=1 uses 0.001 gain (not 0.004)
+    const sf = createInitialGestureState();
+    const ffEff = transitionWheelEvent(
+      sf,
+      { deltaY: -3, deltaMode: 1, ctrlKey: true, viewportHeight: 900, clientX: 500, clientY: 400, isTrusted: true },
+      300,
+    );
+    const wz = ffEff.find((e) => e.type === 'wheelZoom') as { type: 'wheelZoom'; rawDelta: number };
+    expect(wz.rawDelta).toBeCloseTo(3 * 32 * 0.001, 6);
   });
 });

@@ -622,8 +622,22 @@ export function createStickyOrbitRecord(
   ) {
     return null;
   }
+  const maxRecoverDist = Math.min(0.65 * session.pivotDist, 0.85 * cam.focusDist);
+  const ideal = session.idealPosition;
+  const keepIdeal =
+    ideal !== undefined &&
+    Number.isFinite(ideal[0]) &&
+    Number.isFinite(ideal[1]) &&
+    Number.isFinite(ideal[2]) &&
+    Math.hypot(
+      ideal[0] - cam.position[0],
+      ideal[1] - cam.position[1],
+      ideal[2] - cam.position[2],
+    ) <= maxRecoverDist;
+  const cleanSession =
+    ideal !== undefined && !keepIdeal ? { ...session, idealPosition: undefined } : session;
   return {
-    session,
+    session: cleanSession,
     lastPosition: [cam.position[0], cam.position[1], cam.position[2]],
     lastFocusDist: cam.focusDist,
     param1: params?.param1 ?? NaN,
@@ -853,6 +867,8 @@ export function stepContextAwareOrbit({
   const eps = 1e-12 * Math.max(MIN_FOCUS_DIST, cam.focusDist);
 
   let nextPos: Vec3Tuple;
+  let usedLocalReversal = false;
+  let reversalProgress = 0;
   if (!useWallSlide) {
     nextPos = nextIdealPos;
   } else if (errDist > eps && stepLen > 1e-30) {
@@ -903,7 +919,13 @@ export function stepContextAwareOrbit({
           (slidLocal[1] - cam.position[1]) * stepY +
           (slidLocal[2] - cam.position[2]) * stepZ) /
         stepLen;
-      nextPos = progLocal > progRec ? slidLocal : slidRecovered;
+      if (progLocal > progRec) {
+        nextPos = slidLocal;
+        usedLocalReversal = true;
+        reversalProgress = Math.max(0, progLocal);
+      } else {
+        nextPos = slidRecovered;
+      }
     } else {
       nextPos = slidRecovered;
     }
@@ -921,10 +943,36 @@ export function stepContextAwareOrbit({
     );
   }
 
+  let effectiveIdealPos = nextIdealPos;
+  if (
+    useWallSlide &&
+    session.mode === 'cavity' &&
+    usedLocalReversal &&
+    errDist > eps &&
+    stepLen > 1e-30
+  ) {
+    const stepDotErr = stepX * errX + stepY * errY + stepZ * errZ;
+    if (stepDotErr < 0) {
+      const rawErrX = nextIdealPos[0] - nextPos[0];
+      const rawErrY = nextIdealPos[1] - nextPos[1];
+      const rawErrZ = nextIdealPos[2] - nextPos[2];
+      const rawErrLen = Math.hypot(rawErrX, rawErrY, rawErrZ);
+      const shrink = Math.min(rawErrLen, Math.min(reversalProgress, -stepDotErr / stepLen));
+      if (rawErrLen > eps && shrink > 0) {
+        const scale = (rawErrLen - shrink) / rawErrLen;
+        effectiveIdealPos = [
+          nextPos[0] + rawErrX * scale,
+          nextPos[1] + rawErrY * scale,
+          nextPos[2] + rawErrZ * scale,
+        ];
+      }
+    }
+  }
+
   const postErr = Math.hypot(
-    nextIdealPos[0] - nextPos[0],
-    nextIdealPos[1] - nextPos[1],
-    nextIdealPos[2] - nextPos[2],
+    effectiveIdealPos[0] - nextPos[0],
+    effectiveIdealPos[1] - nextPos[1],
+    effectiveIdealPos[2] - nextPos[2],
   );
   const slideTol = 1e-9 * Math.max(MIN_FOCUS_DIST, cam.focusDist);
   const didWallSlide = useWallSlide && (postErr > slideTol || errDist > slideTol);
@@ -946,7 +994,7 @@ export function stepContextAwareOrbit({
     } else {
       nextSession = {
         ...session,
-        idealPosition: nextIdealPos,
+        idealPosition: effectiveIdealPos,
       };
     }
   }

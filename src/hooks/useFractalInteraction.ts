@@ -68,6 +68,7 @@ export interface InteractionProps {
   adaptiveIterations?: number;
   currentView?: any;
   cameraJumpId?: number;
+  keyboardDragResetNonce?: number;
   onGestureWaypoint?: (snapshotView: any) => void;
   onBeforeDive?: (snapshotView: any) => void;
   onStartTransition?: () => void;
@@ -87,21 +88,33 @@ const DE_DEPS: InteractionDeDeps = {
 
 function attachWindowGuards(
   cleanupRef: React.MutableRefObject<(() => void) | null>,
-  onEnd: () => void,
-  includeMouseUp: boolean,
+  onEnd: (ev?: Event) => void,
+  includeMouseGuards: boolean,
 ): void {
-  if (cleanupRef.current && !includeMouseUp) return;
+  if (cleanupRef.current && !includeMouseGuards) return;
   cleanupRef.current?.();
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const onBlur = () => onEnd();
   const onVisibility = () => {
     if (document.hidden) onEnd();
   };
-  if (includeMouseUp) window.addEventListener('mouseup', onEnd);
+  const onPointerCancel = () => onEnd();
+  const onContextMenu = (ev: Event) => {
+    if (!ev.defaultPrevented) onEnd();
+  };
+  if (includeMouseGuards) {
+    window.addEventListener('mouseup', onEnd);
+    window.addEventListener('contextmenu', onContextMenu);
+  }
+  window.addEventListener('pointercancel', onPointerCancel);
   window.addEventListener('blur', onBlur);
   document.addEventListener('visibilitychange', onVisibility);
   cleanupRef.current = () => {
-    if (includeMouseUp) window.removeEventListener('mouseup', onEnd);
+    if (includeMouseGuards) {
+      window.removeEventListener('mouseup', onEnd);
+      window.removeEventListener('contextmenu', onContextMenu);
+    }
+    window.removeEventListener('pointercancel', onPointerCancel);
     window.removeEventListener('blur', onBlur);
     document.removeEventListener('visibilitychange', onVisibility);
   };
@@ -127,6 +140,7 @@ export function useFractalInteraction({
   adaptiveIterations,
   currentView,
   cameraJumpId,
+  keyboardDragResetNonce,
   onGestureWaypoint,
   onBeforeDive,
   onStartTransition,
@@ -163,6 +177,7 @@ export function useFractalInteraction({
   adaptiveIterationsRef.current = adaptiveIterations;
   const navModeRef = useRef<'inspect' | 'fly'>(navMode);
   navModeRef.current = navMode;
+  const isMountedRef = useRef<boolean>(true);
 
   const ownViewsRef = useRef<WeakSet<object>>(new WeakSet());
   const hasCurrentViewPropRef = useRef<boolean>(currentView !== undefined);
@@ -219,7 +234,17 @@ export function useFractalInteraction({
         machineRef.current!.gestureChangedPosOrFocus = true;
       }
       currentViewRef.current = next;
-      setFractalViews((prev: any) => (prev[fractalType] === next ? prev : { ...prev, [fractalType]: next }));
+      setFractalViews((prev: any) => {
+        const existing = prev[fractalType];
+        if (existing === next) return prev;
+        if (existing && existing !== current) {
+          return {
+            ...prev,
+            [fractalType]: writeSyncedCamera(existing, readCameraState(next)),
+          };
+        }
+        return { ...prev, [fractalType]: next };
+      });
       return true;
     },
     [fractalType, setFractalViews],
@@ -444,6 +469,10 @@ export function useFractalInteraction({
         return { ...prev, [fractalType]: next };
       });
       const flushFx = () => {
+        if (!isMountedRef.current) {
+          pendingDiveFxRef.current = null;
+          return true;
+        }
         const fx = pendingDiveFxRef.current;
         if (!fx) return false;
         pendingDiveFxRef.current = null;
@@ -457,7 +486,7 @@ export function useFractalInteraction({
 
   const runEffectsRef = useRef<(effects: GestureEffect[], targetEl?: EventTarget | null) => void>(() => {});
   const handleTouchCancelRef = useRef<() => void>(() => {});
-  const handleMouseUpRef = useRef<() => void>(() => {});
+  const handleMouseUpRef = useRef<(e?: ReactMouseEvent | MouseEvent) => void>(() => {});
 
   const runEffects = useCallback(
     (effects: GestureEffect[], targetEl?: EventTarget | null) => {
@@ -472,7 +501,11 @@ export function useFractalInteraction({
             cleanupTouchGuardsRef.current = null;
             break;
           case 'attachMouseGuards':
-            attachWindowGuards(cleanupMouseGuardsRef, () => handleMouseUpRef.current(), true);
+            attachWindowGuards(
+              cleanupMouseGuardsRef,
+              (ev) => handleMouseUpRef.current(ev && ev.type === 'mouseup' ? (ev as MouseEvent) : undefined),
+              true,
+            );
             break;
           case 'cleanupMouseGuards':
             cleanupMouseGuardsRef.current?.();
@@ -547,6 +580,7 @@ export function useFractalInteraction({
               () => {
                 if (!lastOrbitRes) return;
                 orbitSessionRef.current = lastOrbitRes.session;
+                const def = getFractalDefinition(isValidFractalId(fractalType) ? fractalType : 0);
                 stickyOrbitRef.current =
                   isStationary || !lastOrbitRes.session
                     ? null
@@ -558,7 +592,10 @@ export function useFractalInteraction({
                           ? lastOrbitRes.view
                           : readCameraState(lastOrbitRes.view),
                         lastOrbitRes.view?.parameters,
-                        withSlicerInvert(lastOrbitRes.view?.slicer, lastOrbitRes.view?.renderConfig),
+                        withSlicerInvert(
+                          lastOrbitRes.view?.slicer ?? def.defaults.slicer,
+                          lastOrbitRes.view?.renderConfig,
+                        ),
                       );
               },
             );
@@ -613,7 +650,9 @@ export function useFractalInteraction({
             break;
         }
       }
-      lastActualMoveTimeRef.current = state.lastActualMoveTime;
+      if (state.lastActualMoveTime > lastActualMoveTimeRef.current) {
+        lastActualMoveTimeRef.current = state.lastActualMoveTime;
+      }
     },
     [
       applyFractalViewUpdate, executeDiveAt, fractalType, getFocalAndViewport, getViewportBounds,
@@ -632,6 +671,12 @@ export function useFractalInteraction({
   }, [fractalType, cameraJumpId, navMode]);
 
   useEffect(() => {
+    if (!keyboardDragResetNonce) return;
+    stickyOrbitRef.current = null;
+    runEffectsRef.current([{ type: 'clearSessionAnchors' }, { type: 'initSessionUpSign' }]);
+  }, [keyboardDragResetNonce]);
+
+  useEffect(() => {
     const invalidate = () => { cachedViewportBoundsRef.current = null; };
     if (typeof window !== 'undefined') window.addEventListener('resize', invalidate);
     const el = containerRef?.current;
@@ -645,11 +690,15 @@ export function useFractalInteraction({
     };
   }, [containerRef]);
 
-  useEffect(() => () => {
-    if (wheelTimeoutRef.current) clearTimeout(wheelTimeoutRef.current);
-    if (wheelFlushTimerRef.current) clearTimeout(wheelFlushTimerRef.current);
-    cleanupMouseGuardsRef.current?.();
-    cleanupTouchGuardsRef.current?.();
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (wheelTimeoutRef.current) clearTimeout(wheelTimeoutRef.current);
+      if (wheelFlushTimerRef.current) clearTimeout(wheelFlushTimerRef.current);
+      cleanupMouseGuardsRef.current?.();
+      cleanupTouchGuardsRef.current?.();
+    };
   }, []);
 
   const touchOneScratchRef = useRef<[Point2D]>([{ x: 0, y: 0 }]);
@@ -742,7 +791,10 @@ export function useFractalInteraction({
   const handleTouchCancel = useCallback(() => runEffects(transitionTouchCancel(machineRef.current!)), [runEffects]);
   handleTouchCancelRef.current = handleTouchCancel;
 
-  const handleMouseUp = useCallback(() => runEffects(transitionMouseUp(machineRef.current!)), [runEffects]);
+  const handleMouseUp = useCallback((e?: ReactMouseEvent | MouseEvent) => {
+    const button = e && typeof e.button === 'number' ? e.button : undefined;
+    runEffects(transitionMouseUp(machineRef.current!, button));
+  }, [runEffects]);
   handleMouseUpRef.current = handleMouseUp;
 
   const handleMouseDown = useCallback((e: ReactMouseEvent) => {

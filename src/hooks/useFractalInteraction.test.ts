@@ -880,13 +880,26 @@ describe('useFractalInteraction', () => {
         ],
       } as unknown as ReactTouchEvent);
     });
+    // Lock frame re-baselines midpoint with zero deadzone lurch
+    expect(panCtx.getState().view.zoom).toBe(2.0);
+    expect(panCtx.getState().view.position![0]).toBe(panStartPos[0]);
+
+    currentTime += 30;
+    act(() => {
+      panCtx.hook.result.current.handleTouchMove({
+        touches: [
+          { clientX: 660, clientY: 395 },
+          { clientX: 760, clientY: 395 },
+        ],
+      } as unknown as ReactTouchEvent);
+    });
     expect(panCtx.getState().view.zoom).toBe(2.0);
     expect(panCtx.getState().view.position![0]).not.toBe(panStartPos[0]);
 
     // Transition 2 -> 1 finger switches to 1-finger orbit
     act(() => {
       panCtx.hook.result.current.handleTouchEnd({
-        touches: [{ clientX: 630, clientY: 380 }],
+        touches: [{ clientX: 660, clientY: 395 }],
       } as unknown as ReactTouchEvent);
     });
     expect(panCtx.getState().isInteracting).toBe(true);
@@ -896,7 +909,7 @@ describe('useFractalInteraction', () => {
     const rotBeforeTouchOrbit = panCtx.getState().view.rotation.clone();
     act(() => {
       panCtx.hook.result.current.handleTouchMove({
-        touches: [{ clientX: 680, clientY: 410 }],
+        touches: [{ clientX: 710, clientY: 425 }],
       } as unknown as ReactTouchEvent);
     });
     expect(panCtx.getState().view.rotation.equals(rotBeforeTouchOrbit)).toBe(false);
@@ -2951,5 +2964,104 @@ describe('useFractalInteraction', () => {
     act(() => {
       result.current.handleMouseUp();
     });
+  });
+
+  it('merges concurrent slicer/param updates in commitComputedView, recovers on window pointercancel/contextmenu, and preserves drag across secondary mouseup', () => {
+    const cfg = FRACTAL_CONFIGS['0'];
+    let views: Record<number, TestViewState> = {
+      0: {
+        ...cameraToLegacy({
+          position: [0, 0, -5.0 / cfg.zoom],
+          rotation: new THREE.Quaternion().setFromEuler(cfg.rotation),
+          focusDist: 5.0 / cfg.zoom,
+        }),
+        position: [0, 0, -5.0 / cfg.zoom],
+        focusDist: 5.0 / cfg.zoom,
+        parameters: { qualityOffset: 0, ...cfg.parameters },
+        slicer: { ...cfg.slicer },
+      },
+    };
+    const setIsInteracting = vi.fn();
+    const setInteractionType = vi.fn();
+    const setIsSettledQualityLocked = vi.fn();
+    const setFractalViews = vi.fn((updater: any) => {
+      if (typeof updater === 'function') {
+        const concurrent = {
+          ...views,
+          0: { ...views[0], slicer: { ...views[0].slicer!, enabled: true, offset: 0.42 } },
+        };
+        views = updater(concurrent);
+      } else {
+        views = updater;
+      }
+    });
+    const settleTimeRef = { current: 1.0 };
+
+    const { result, rerender } = renderHook(
+      ({ interacting, view, kbNonce }: { interacting: boolean; view: TestViewState; kbNonce: number }) =>
+        useFractalInteraction({
+          fractalType: 0,
+          isInteracting: interacting,
+          setIsInteracting,
+          setInteractionType,
+          updateCurrentView: vi.fn(),
+          setFractalViews,
+          settleTimeRef,
+          setIsSettledQualityLocked,
+          adaptiveIterations: cfg.defaultInteractiveIterations,
+          currentView: view,
+          keyboardDragResetNonce: kbNonce,
+        }),
+      { initialProps: { interacting: false, view: views[0], kbNonce: 0 } },
+    );
+
+    act(() => {
+      result.current.handleWheel({
+        deltaY: -120,
+        deltaMode: 0,
+        clientX: 640,
+        clientY: 360,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent);
+    });
+    expect(views[0].slicer?.enabled).toBe(true);
+    expect(views[0].slicer?.offset).toBe(0.42);
+    expect(views[0].focusDist!).toBeLessThan(5.0 / cfg.zoom);
+
+    rerender({ interacting: false, view: views[0], kbNonce: 0 });
+    act(() => {
+      result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    rerender({ interacting: true, view: views[0], kbNonce: 0 });
+    setIsInteracting.mockClear();
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mouseup', { button: 2 }));
+    });
+    expect(setIsInteracting).not.toHaveBeenCalledWith(false);
+
+    const preventedCtx = new Event('contextmenu', { cancelable: true });
+    preventedCtx.preventDefault();
+    act(() => {
+      window.dispatchEvent(preventedCtx);
+    });
+    expect(setIsInteracting).not.toHaveBeenCalledWith(false);
+
+    act(() => {
+      window.dispatchEvent(new Event('contextmenu', { cancelable: true }));
+    });
+    expect(setIsInteracting).toHaveBeenCalledWith(false);
+
+    act(() => {
+      result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    setIsInteracting.mockClear();
+    act(() => {
+      window.dispatchEvent(new Event('pointercancel'));
+    });
+    expect(setIsInteracting).toHaveBeenCalledWith(false);
+
+    result.current.lastActualMoveTimeRef.current = 99999;
+    rerender({ interacting: true, view: views[0], kbNonce: 1 });
+    expect(result.current.lastActualMoveTimeRef.current).toBe(99999);
   });
 });

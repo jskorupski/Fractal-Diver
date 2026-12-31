@@ -28,7 +28,23 @@ export function useGlobalDragCleanup({ onDragEndRef }: UseGlobalDragCleanupOptio
 
   useEffect(() => {
     if (draggingParam === null && !isDragging) return;
-    const clearDragState = () => {
+    const clearDragState = (ev?: Event) => {
+      if (
+        ev &&
+        (ev.type === 'touchend' || ev.type === 'touchcancel') &&
+        'touches' in ev &&
+        ((ev as TouchEvent).touches?.length ?? 0) > 0
+      ) {
+        return;
+      }
+      if (
+        ev &&
+        (ev.type === 'pointerup' || ev.type === 'pointercancel') &&
+        'isPrimary' in ev &&
+        (ev as PointerEvent).isPrimary === false
+      ) {
+        return;
+      }
       setIsDragging(false);
       setDraggingParam(null);
     };

@@ -482,4 +482,92 @@ describe('interaction/kinematics', () => {
     expect(res!.isInside).toBe(true);
     expect(resolveSpy).not.toHaveBeenCalled();
   });
+
+  it('shrinks lagging idealPosition error when reversing away from a wall and strips out-of-bounds idealPosition in StickyOrbitRecord', () => {
+    const view = makeBulbView([0, 0, -2], 2.0);
+    const cavSession: OrbitSessionResult = {
+      mode: 'cavity',
+      anchor: [0, 0, 0],
+      isInside: true,
+      pivotDist: 2.0,
+      refDepth: 2.0,
+      nearDepth: 2.0,
+      eyeClearance: 0.5,
+      macroWeight: 0,
+      idealPosition: [0.4, 0, -2],
+    };
+    const r1 = stepContextAwareOrbit({
+      current: view,
+      fractalType: 0,
+      dx: 20,
+      dy: 0,
+      inputKind: 'mouse',
+      viewport: VIEWPORT,
+      focalLength: INSPECT_FOCAL_LENGTH,
+      orbitSession: cavSession,
+      navMode: 'inspect',
+      wasInside: true,
+      sessionUpSign: 1,
+      deps: { resolveOrbitSession: () => cavSession },
+    });
+    const err1 = Math.hypot(
+      r1.session!.idealPosition![0] - r1.view.position[0],
+      r1.session!.idealPosition![1] - r1.view.position[1],
+      r1.session!.idealPosition![2] - r1.view.position[2],
+    );
+    expect(err1).toBeLessThan(0.32);
+
+    const r2 = stepContextAwareOrbit({
+      current: r1.view,
+      fractalType: 0,
+      dx: 20,
+      dy: 0,
+      inputKind: 'mouse',
+      viewport: VIEWPORT,
+      focalLength: INSPECT_FOCAL_LENGTH,
+      orbitSession: r1.session!,
+      navMode: 'inspect',
+      wasInside: true,
+      sessionUpSign: 1,
+      deps: { resolveOrbitSession: () => cavSession },
+    });
+    const err2 = Math.hypot(
+      r2.session!.idealPosition![0] - r2.view.position[0],
+      r2.session!.idealPosition![1] - r2.view.position[1],
+      r2.session!.idealPosition![2] - r2.view.position[2],
+    );
+    expect(err2).toBeLessThan(err1 - 0.08);
+
+    // StickyOrbitRecord keeps bounded valid idealPosition, strips non-finite / out-of-bounds idealPosition
+    const boundedSurface: OrbitSessionResult = {
+      mode: 'surface',
+      anchor: [0, 0, 0],
+      isInside: false,
+      pivotDist: 2.0,
+      refDepth: 2.0,
+      nearDepth: 2.0,
+      eyeClearance: 0.5,
+      macroWeight: 0,
+      idealPosition: [0, 0, -1.6],
+    };
+    expect(
+      createStickyOrbitRecord(boundedSurface, view, view.parameters, view.slicer)?.session.idealPosition,
+    ).toEqual([0, 0, -1.6]);
+    expect(
+      createStickyOrbitRecord(
+        { ...boundedSurface, idealPosition: [0, 0, 5.0] },
+        view,
+        view.parameters,
+        view.slicer,
+      )?.session.idealPosition,
+    ).toBeUndefined();
+    expect(
+      createStickyOrbitRecord(
+        { ...boundedSurface, idealPosition: [NaN, 0, -1.6] },
+        view,
+        view.parameters,
+        view.slicer,
+      )?.session.idealPosition,
+    ).toBeUndefined();
+  });
 });

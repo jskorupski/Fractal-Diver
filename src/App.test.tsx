@@ -313,7 +313,7 @@ describe('App Component', () => {
     
     currentTime += 20; // Advance time
     
-    // Move both fingers right by 15px (above 10px threshold)
+    // Move both fingers right by 15px (above 10px threshold) — lock frame re-baselines midpoint with zero lurch
     // Distance stays at 100px
     fireEvent.touchMove(canvas, {
       touches: [
@@ -321,7 +321,18 @@ describe('App Component', () => {
         { clientX: 215, clientY: 100 }
       ]
     });
-    
+    const panLockProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
+    expect(panLockProps.offset.x).toBe(0);
+    expect(panLockProps.zoom).toBe(zoomBeforePan);
+
+    currentTime += 20;
+    fireEvent.touchMove(canvas, {
+      touches: [
+        { clientX: 135, clientY: 100 },
+        { clientX: 235, clientY: 100 }
+      ]
+    });
+
     // Check if offset prop changed (it should have moved)
     const panCallProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
     expect(panCallProps.offset.x).not.toBe(0); // Default offset is (0,0,0)

@@ -42,6 +42,7 @@ export interface GestureMachineState {
   lastViewUpdate: number;
   lastActualMoveTime: number;
   isMouseDragging: boolean;
+  activeMouseButton: number | null;
   mouseDownPos: Point2D | null;
   mouseDragTravel: number;
   lastPointerPos: Point2D | null;
@@ -100,6 +101,7 @@ export function createInitialGestureState(): GestureMachineState {
     lastViewUpdate: -Infinity,
     lastActualMoveTime: -Infinity,
     isMouseDragging: false,
+    activeMouseButton: null,
     mouseDownPos: null,
     mouseDragTravel: 0,
     lastPointerPos: null,
@@ -148,13 +150,17 @@ function resetGestureEndFields(state: GestureMachineState, effects: GestureEffec
 
 export function resetGestureOnContextChange(state: GestureMachineState, effects: GestureEffect[]): void {
   effects.push({ type: 'clearSessionAnchors' });
+  effects.push({ type: 'clearWheelTimers' });
   state.wasOrbiting = false;
+  state.wasPanning = false;
+  state.wasAltOrbit = false;
   state.gestureChangedPosOrFocus = false;
   state.gestureWaypointCommitted = false;
   state.gestureHadMotion = false;
+  state.tapStart = null;
   state.twoFingerTap = null;
   state.lastTap = null;
-  effects.push({ type: 'clearWheelFlushTimer' });
+  state.isWheelActive = false;
   state.pendingWheelDelta = 0;
   state.pendingWheelMeta = null;
   state.hasWheelFlushTimer = false;
@@ -166,6 +172,7 @@ export function transitionTouchSessionStart(
   now: number,
   isFromTouchEnd: boolean,
 ): GestureEffect[] {
+  if (state.isMouseDragging) return [];
   const effects: GestureEffect[] = [];
   const prevGestureMode = state.gestureMode;
   const isFreshGesture =
@@ -258,6 +265,7 @@ export function transitionTouchMove(
   touches: readonly Point2D[],
   now: number,
 ): GestureEffect[] {
+  if (state.isMouseDragging) return [];
   const effects: GestureEffect[] = [];
   state.lastTouchEventTime = now;
 
@@ -349,6 +357,10 @@ export function transitionTouchMove(
         state.gestureHadMotion = true;
         state.twoFingerTap = null;
         effects.push({ type: 'clearPanDepth' });
+        // Re-baseline midpoint & pinch distance on threshold lock so the deadzone does not lurch pan
+        state.lastPinchDist = Math.max(1e-3, dist);
+        state.lastTouch = { x: avgX, y: avgY };
+        return effects;
       }
     }
 
@@ -380,6 +392,7 @@ export function transitionTouchEnd(
   changedTouch: Point2D | undefined,
   now: number,
 ): GestureEffect[] {
+  if (state.isMouseDragging) return [];
   const effects: GestureEffect[] = [];
   state.lastTouchEventTime = now;
 
@@ -444,6 +457,7 @@ export function transitionTouchEnd(
 }
 
 export function transitionTouchCancel(state: GestureMachineState): GestureEffect[] {
+  if (state.isMouseDragging) return [];
   const effects: GestureEffect[] = [{ type: 'cleanupTouchGuards' }];
   resetGestureEndFields(state, effects);
   state.gestureMode = 0;
@@ -468,10 +482,14 @@ export function transitionMouseDown(
   if (input.button !== undefined && input.button !== 0 && input.button !== 2) {
     return [];
   }
+  if (state.maxTouchesInGesture > 0 || state.isMouseDragging) {
+    return [];
+  }
   const effects: GestureEffect[] = [];
   const isRightPan = input.button === 2;
   state.isRightClickPan = isRightPan;
   state.isMouseDragging = true;
+  state.activeMouseButton = input.button ?? 0;
   effects.push({ type: 'clearSessionAnchors' });
   state.gestureWaypointCommitted = false;
   state.wasPanning = isRightPan || Boolean(input.shiftKey);
@@ -494,12 +512,23 @@ export function transitionMouseDown(
   return effects;
 }
 
-export function transitionMouseUp(state: GestureMachineState): GestureEffect[] {
+export function transitionMouseUp(state: GestureMachineState, button?: number): GestureEffect[] {
+  if (state.maxTouchesInGesture > 0) {
+    return [];
+  }
+  if (
+    button !== undefined &&
+    state.activeMouseButton !== null &&
+    button !== state.activeMouseButton
+  ) {
+    return [];
+  }
   const effects: GestureEffect[] = [{ type: 'cleanupMouseGuards' }];
   const shouldRefreshInterior =
     state.gestureChangedPosOrFocus &&
     (state.wasPanning || state.wasAltOrbit || state.wasOrbiting);
   state.isMouseDragging = false;
+  state.activeMouseButton = null;
   state.mouseDownPos = null;
   state.isRightClickPan = false;
   resetGestureEndFields(state, effects);
@@ -522,6 +551,9 @@ export function transitionMouseMove(
   },
   now: number,
 ): GestureEffect[] {
+  if (state.maxTouchesInGesture > 0) {
+    return [];
+  }
   if (!(input.isInteracting || state.isMouseDragging) || !state.lastTouch) {
     return [];
   }
@@ -635,8 +667,9 @@ export function transitionWheelEvent(
   effects.push({ type: 'primeViewportCache' });
   effects.push({ type: 'startInteraction', interactionType: 2, resetThrottle: false });
 
-  // Trackpad pinch gestures dispatch small deltaY values with ctrlKey=true
-  const wheelGain = input.ctrlKey ? 0.004 : 0.001;
+  // Trackpad pinch gestures dispatch small deltaY values with ctrlKey=true;
+  // Firefox line-mode (deltaMode=1) already scales deltaY by 32px so keep 0.001 gain.
+  const wheelGain = input.ctrlKey && input.deltaMode !== 1 ? 0.004 : 0.001;
   const rawIncrement = -deltaPx * wheelGain;
   if (Number.isFinite(rawIncrement)) {
     state.pendingWheelDelta += rawIncrement;

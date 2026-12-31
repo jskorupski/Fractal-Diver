@@ -24,7 +24,7 @@ interface FractalCanvasProps
   onTouchCancel?: (e: ReactTouchEvent) => void;
   onMouseDown: (e: React.MouseEvent) => void;
   onMouseMove: (e: React.MouseEvent) => void;
-  onMouseUp: () => void;
+  onMouseUp: (e?: React.MouseEvent) => void;
   onMouseLeave?: () => void;
   onDoubleClick?: (e: React.MouseEvent) => void;
 }

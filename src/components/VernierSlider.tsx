@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 
 interface VernierSliderProps {
   paramKey: string;
@@ -51,6 +51,18 @@ export const VernierSlider: React.FC<VernierSliderProps> = ({
   onReset,
   headerAction,
 }) => {
+  const draggingParamRef = useRef<string | null>(draggingParam);
+  draggingParamRef.current = draggingParam;
+
+  useEffect(() => {
+    return () => {
+      if (draggingParamRef.current === paramKey) {
+        setIsDragging(false);
+        setDraggingParam(null);
+      }
+    };
+  }, [paramKey, setIsDragging, setDraggingParam]);
+
   const stopSliderDrag = () => {
     setIsDragging(false);
     setDraggingParam(null);

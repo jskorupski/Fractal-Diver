@@ -289,6 +289,9 @@ export function useGlobalShortcuts({
           'dialog, [data-testid="ui-controls-overlay"], [data-testid="camera-rail"], [data-testid="debug-panel"], [data-testid="top-right-controls"], [data-testid="scale-readout"], [role="listbox"]',
         )
       ) {
+        if (e.ctrlKey && !target.closest('dialog')) {
+          e.preventDefault();
+        }
         return;
       }
       handleWheel(e);

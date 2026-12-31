@@ -174,7 +174,8 @@ export default function App() {
     onReticleCue: nav.handleReticleCue,
     onSurfaceOneLevel: nav.handleSurfaceOneLevel,
     onInteriorChange: views.setIsInsideFractal,
-    cameraJumpId: views.cameraJumpId + views.keyboardDragResetNonce,
+    cameraJumpId: views.cameraJumpId,
+    keyboardDragResetNonce: views.keyboardDragResetNonce,
   });
 
   timing.syncRuntimeDeps({
