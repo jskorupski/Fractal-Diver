@@ -98,7 +98,7 @@ export const SlicerPanel: React.FC<SlicerPanelProps> = React.memo(({
           data-testid="slicer-power-switch"
           onClick={onToggleEnabled}
           className={`fd-focus min-h-11 sm:min-h-8 px-3 rounded-xs border text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
-            enabled ? 'fd-accent-pill' : 'bg-white/5 fd-subtle hover:text-white'
+            enabled ? 'fd-accent-pill' : 'fd-switch-off fd-subtle hover:text-white'
           }`}
         >
           {enabled ? 'On' : 'Off'}
@@ -117,7 +117,7 @@ export const SlicerPanel: React.FC<SlicerPanelProps> = React.memo(({
                 title={id === 3 ? 'Camera-aligned front depth peel' : `World ${label}-axis plane`}
                 onClick={() => onUpdate({ axis: id })}
                 className={`fd-focus min-h-9 sm:min-h-7 text-[11px] font-medium transition-colors cursor-pointer ${
-                  axis === id ? 'fd-accent-pill font-semibold' : 'fd-muted hover:text-white hover:bg-white/5'
+                  axis === id ? 'fd-accent-pill font-semibold' : 'fd-muted hover:text-white fd-hover-wash'
                 }`}
               >
                 {label}
@@ -175,7 +175,7 @@ export const SlicerPanel: React.FC<SlicerPanelProps> = React.memo(({
               data-testid="slicer-invert-switch"
               onClick={onToggleInvert}
               className={`fd-focus min-h-9 sm:min-h-7 px-3 rounded-xs border text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
-                slicerInvert ? 'fd-accent-pill' : 'bg-white/5 fd-subtle hover:text-white'
+                slicerInvert ? 'fd-accent-pill' : 'fd-switch-off fd-subtle hover:text-white'
               }`}
             >
               {slicerInvert ? 'Inverted' : 'Normal'}

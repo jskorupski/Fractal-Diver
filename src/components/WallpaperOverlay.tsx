@@ -38,7 +38,7 @@ export const WallpaperOverlay: React.FC<WallpaperOverlayProps> = ({
         aria-modal="true"
         aria-busy="true"
         aria-labelledby="capture-overlay-title"
-        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 outline-none p-4"
+        className="fixed inset-0 z-[60] flex items-center justify-center fd-backdrop outline-none p-4"
       >
         <div className="fd-surface-dialog px-8 py-7 flex flex-col items-center text-center max-w-sm w-full">
           <Icon name="spinner" size={44} className="fd-accent-text animate-spin motion-reduce:animate-none mb-5" />
@@ -61,7 +61,7 @@ export const WallpaperOverlay: React.FC<WallpaperOverlayProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="capture-ready-title"
-        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 outline-none p-4"
+        className="fixed inset-0 z-[60] flex items-center justify-center fd-backdrop outline-none p-4"
       >
         <div className="fd-surface-dialog px-8 py-7 flex flex-col items-center text-center max-w-sm w-full">
           <h2 id="capture-ready-title" className="font-serif text-2xl font-normal fd-ink mb-1.5">
@@ -98,7 +98,7 @@ export const WallpaperOverlay: React.FC<WallpaperOverlayProps> = ({
         role="alert"
         data-testid="capture-error-alert"
         data-nosnippet=""
-        className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-2rem)] flex items-center gap-2.5 px-4 py-2.5 fd-surface-panel border-rose-400/50 text-rose-200 text-xs"
+        className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-2rem)] flex items-center gap-2.5 px-4 py-2.5 fd-surface-panel fd-panel-error text-rose-200 text-xs"
       >
         <span>{captureError}</span>
         <button

@@ -437,7 +437,7 @@ const DebugPanel = memo(function DebugPanel({
           <span className="fd-muted uppercase tracking-wider">Settle</span>
           <span className="fd-accent-text tabular-nums">{settlePct}%</span>
         </div>
-        <div className="h-1 bg-white/12 overflow-hidden">
+        <div className="fd-settle-track">
           <div className="h-full fd-accent-bg transition-all" style={{ width: `${settlePct}%` }} />
         </div>
       </div>
@@ -448,7 +448,7 @@ const DebugPanel = memo(function DebugPanel({
             Quality Overrides
           </span>
           {isReadOnly && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-amber-400/15 border border-amber-400/35 text-[10px] font-medium text-amber-300">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs fd-lock-badge border text-[10px] font-medium text-amber-300">
               <Icon name="lock" size={10} /> Locked
             </span>
           )}

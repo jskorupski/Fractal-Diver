@@ -297,7 +297,7 @@ export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
             <kbd className="fd-kbd hidden sm:inline-flex">H</kbd>
           </button>
 
-          <div aria-hidden="true" className="h-px bg-white/10 my-1 mx-2" />
+          <div aria-hidden="true" className="fd-menu-sep" />
 
           <a
             href="https://github.com/jskorupski/Fractal-Diver"

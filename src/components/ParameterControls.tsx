@@ -287,7 +287,7 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = React.memo(({
               className={`fd-focus min-h-9 sm:min-h-7 text-[11px] font-medium transition-colors cursor-pointer ${
                 isSelected
                   ? 'fd-accent-pill font-semibold'
-                  : 'fd-muted hover:text-white hover:bg-white/5'
+                  : 'fd-muted hover:text-white fd-hover-wash'
               }`}
             >
               {tab.label}
@@ -542,7 +542,7 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = React.memo(({
               className={`fd-focus min-h-9 sm:min-h-7 px-3 rounded-xs border text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
                 renderConfig.flags.aoEnabled
                   ? 'fd-accent-pill'
-                  : 'bg-white/5 fd-subtle hover:text-white'
+                  : 'fd-switch-off fd-subtle hover:text-white'
               }`}
             >
               {renderConfig.flags.aoEnabled ? 'On' : 'Off'}
@@ -575,7 +575,7 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = React.memo(({
               className={`fd-focus min-h-9 sm:min-h-7 px-3 rounded-xs border text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
                 renderConfig.flags.fogEnabled
                   ? 'fd-accent-pill'
-                  : 'bg-white/5 fd-subtle hover:text-white'
+                  : 'fd-switch-off fd-subtle hover:text-white'
               }`}
             >
               {renderConfig.flags.fogEnabled ? 'On' : 'Off'}

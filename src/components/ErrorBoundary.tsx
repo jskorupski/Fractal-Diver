@@ -97,7 +97,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         aria-modal="true"
         data-testid="error-boundary-canvas"
         data-nosnippet=""
-        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 p-4"
+        className="fixed inset-0 z-[60] flex items-center justify-center fd-backdrop p-4"
       >
         <div className="fd-surface-dialog px-8 py-7 flex flex-col items-center text-center max-w-sm w-full gap-3">
           <h2 className="font-serif text-2xl font-normal fd-ink">{heading}</h2>

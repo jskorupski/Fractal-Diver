@@ -50,7 +50,7 @@ export const ShareStatusPopover: React.FC<ShareStatusPopoverProps> = ({
           aria-label="Shareable view URL"
           value={fallbackShareUrl}
           onFocus={(e) => e.currentTarget.select()}
-          className="fd-focus flex-1 min-w-0 bg-black/50 border rounded-xs px-2 py-1.5 text-[11px] font-mono fd-accent-text"
+          className="fd-focus flex-1 min-w-0 fd-share-input border rounded-xs px-2 py-1.5 text-[11px] font-mono fd-accent-text"
         />
         <button
           type="button"

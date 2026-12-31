@@ -451,7 +451,7 @@ export default function App() {
 
   return (
     <main
-      className="fd-app-stage w-full h-dvh bg-black relative overflow-hidden"
+      className="fd-app-stage w-full bg-black relative overflow-hidden"
       ref={containerRef}
       data-testid="app-container"
       data-panel-open={hasOpenDockPanel || overlays.debugExpanded ? 'true' : undefined}

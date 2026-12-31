@@ -219,7 +219,7 @@ const FractalCanvas = memo(function FractalCanvas(props: FractalCanvasProps) {
           role={isErrorStatus ? 'alert' : 'status'}
           aria-live={isErrorStatus ? 'assertive' : 'polite'}
           data-nosnippet=""
-          className="absolute inset-0 flex items-center justify-center text-white/55 text-sm font-sans tracking-widest animate-pulse motion-reduce:animate-none text-center px-4"
+          className="absolute inset-0 flex items-center justify-center fd-canvas-status text-sm font-sans tracking-widest animate-pulse motion-reduce:animate-none text-center px-4"
         >
           {statusMessage}
         </div>

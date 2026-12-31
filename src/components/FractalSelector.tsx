@@ -57,7 +57,7 @@ export const FractalSelectorTrigger: React.FC<{
         }
       }}
       className={`fd-focus flex items-center gap-1.5 sm:gap-2 flex-1 sm:flex-none min-w-0 min-h-11 sm:min-h-9 pl-1.5 pr-2 sm:pl-2 sm:pr-3 py-1 transition-colors cursor-pointer ${
-        open ? 'fd-accent-soft' : 'hover:bg-white/5'
+        open ? 'fd-accent-soft' : 'fd-hover-wash'
       }`}
     >
       <FractalSpecimen
@@ -250,13 +250,13 @@ export const FractalWorldGallery: React.FC<{
                     <Icon name="check" size={11} />
                   </span>
                 ) : isSliced ? (
-                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-xs bg-black/80 border text-[9px] font-medium uppercase tracking-wider fd-accent-text">
+                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-xs fd-card-chip border text-[9px] font-medium uppercase tracking-wider fd-accent-text">
                     Sliced
                   </span>
                 ) : null}
                 <span
                   aria-hidden="true"
-                  className="hidden sm:inline-flex absolute bottom-1.5 right-1.5 w-5 h-5 items-center justify-center rounded-xs bg-black/75 border font-mono text-[10px] fd-ink"
+                  className="hidden sm:inline-flex absolute bottom-1.5 right-1.5 w-5 h-5 items-center justify-center rounded-xs fd-card-chip border font-mono text-[10px] fd-ink"
                 >
                   {idx + 1}
                 </span>

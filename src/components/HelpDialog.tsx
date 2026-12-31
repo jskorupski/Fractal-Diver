@@ -201,7 +201,7 @@ export const HelpDialog = memo(function HelpDialog({ open, onClose }: HelpDialog
                 key={section.title}
                 className={`flex flex-col gap-2.5 ${section.wide ? 'sm:col-span-2' : ''}`}
               >
-                <h3 className="text-[11px] font-semibold uppercase tracking-widest fd-accent-text border-b border-white/10 pb-1.5">
+                <h3 className="text-[11px] font-semibold uppercase tracking-widest fd-accent-text border-b fd-border-soft pb-1.5">
                   {section.title}
                 </h3>
                 <dl className="flex flex-col gap-2">
@@ -229,7 +229,7 @@ export const HelpDialog = memo(function HelpDialog({ open, onClose }: HelpDialog
             ))}
           </div>
 
-          <div className="px-5 py-3 border-t border-white/10 bg-white/[0.02] flex flex-wrap items-center justify-between gap-2 text-[11px] fd-subtle">
+          <div className="px-5 py-3 border-t fd-border-soft fd-help-foot flex flex-wrap items-center justify-between gap-2 text-[11px] fd-subtle">
             <span>
               {mode === 'desktop'
                 ? 'Touchscreens: 1-finger orbit · 2-finger pan/pinch · 2-finger tap to surface'
