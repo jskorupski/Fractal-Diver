@@ -37,7 +37,7 @@ import { createFractalUniforms, createPlaceholderTex } from '../utils/fractalPip
 import { getGpuTierConfig } from '../utils/gpuTier';
 
 function makeCtx(
-  scheduler: AccumScheduler,
+  _scheduler: AccumScheduler,
   overrides: Partial<SettledSliceRenderContext> = {},
 ): SettledSliceRenderContext {
   const uniforms = createFractalUniforms({

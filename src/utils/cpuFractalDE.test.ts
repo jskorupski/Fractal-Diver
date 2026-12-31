@@ -1180,7 +1180,7 @@ describe('cpuFractalDE', () => {
           offset: new THREE.Vector3(...cfg.offset),
           rotation: new THREE.Quaternion().setFromEuler(cfg.rotation),
         });
-        const { up, forward } = getCameraBasis(cam.rotation);
+        const { forward } = getCameraBasis(cam.rotation);
         const step1 = computeStepInsideTarget(
           type,
           cam,

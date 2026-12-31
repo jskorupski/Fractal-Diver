@@ -3687,7 +3687,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       expect(f32Code).toMatch(/kCone\s*<\s*3\.0/);
       expect(FRACTAL_CONFIGS['3'].parameters.accentColor).toBe('#14665c');
 
-      const { vec2, vec3, vec4, mat3x3, df3, getSierpinskiF32, getSierpinskiDf64 } = shaderF32;
+      const { vec3, df3, getSierpinskiF32, getSierpinskiDf64 } = shaderF32;
       // 1. CPU float64, f32 WGSL, and df64 WGSL agree on tetrahedral leaf DE across Sculpt params and deep 1e7x
       for (const [pt, scale, twist, apex, it] of [
         [[0.35, -0.25, 0.45], 1.25, 0.0, 1.0, 18.0],

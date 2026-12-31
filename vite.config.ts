@@ -55,14 +55,26 @@ export function pwaAutoVersionPlugin(distDirOverride?: string): Plugin {
 
       const cacheVersion = `fractal-diver-v${pkgVersion}-${shortHash}`;
       let swContent = readFileSync(swPath, 'utf8');
+      const cacheVersionRe = /const CACHE_VERSION = ['"][^'"]+['"];/;
+      if (!cacheVersionRe.test(swContent)) {
+        throw new Error(
+          `pwaAutoVersionPlugin: missing CACHE_VERSION marker in ${swPath}`,
+        );
+      }
       swContent = swContent.replace(
-        /const CACHE_VERSION = ['"][^'"]+['"];/,
+        cacheVersionRe,
         `const CACHE_VERSION = '${cacheVersion}';`,
       );
       if (assetUrls.length > 0) {
+        const appShellUrlsRe = /const APP_SHELL_URLS = \[\r?\n/;
+        if (!appShellUrlsRe.test(swContent)) {
+          throw new Error(
+            `pwaAutoVersionPlugin: missing APP_SHELL_URLS marker in ${swPath}`,
+          );
+        }
         const entries = assetUrls.map((u) => `  '${u}',`).join('\n');
         swContent = swContent.replace(
-          /const APP_SHELL_URLS = \[\r?\n/,
+          appShellUrlsRe,
           `const APP_SHELL_URLS = [\n${entries}\n`,
         );
       }

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { getWallpaperDimensions } from './wallpaperDimensions';
 
 describe('getWallpaperDimensions', () => {
