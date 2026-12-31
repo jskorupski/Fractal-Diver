@@ -2679,8 +2679,11 @@ describe('FractalCanvas Component', () => {
 
   it('probes hardware FMA on compute-capable WebGPU devices, activates FMA df64 materials, and disposes cleanly', async () => {
     const { WebGPURenderer, NodeMaterial } = await import('three/webgpu');
+    // Keep bench clock deterministic so parallel CPU load cannot skew FMA-vs-SPLIT timings.
+    const nowSpy = vi.spyOn(performance, 'now').mockReturnValue(1000);
 
-    const makeFmaDevice = (passFma: boolean) => {
+    try {
+      const makeFmaDevice = (passFma: boolean) => {
       let written: Float32Array | null = null;
       return {
         lost: new Promise(() => {}),
@@ -2802,10 +2805,13 @@ describe('FractalCanvas Component', () => {
       for (let i = 0; i < 12; i++) await Promise.resolve();
     });
     expect(onSplitKernel).toHaveBeenCalledWith('split');
-    expect(
-      (NodeMaterial as any).mock.results.slice(splitMatCountBefore).length,
-    ).toBe(5);
-    splitView.unmount();
+      expect(
+        (NodeMaterial as any).mock.results.slice(splitMatCountBefore).length,
+      ).toBe(5);
+      splitView.unmount();
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('packs RenderConfig into TSL uniforms and invalidates settled accumulation when renderConfig changes', async () => {
@@ -3541,6 +3547,7 @@ describe('FractalCanvas Component', () => {
     const { WebGPURenderer } = await import('three/webgpu');
     const rafCallbacks: Array<(ts: number) => void> = [];
     let nowMs = 1000;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
     const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: any) => {
       rafCallbacks.push(cb);
@@ -3601,8 +3608,10 @@ describe('FractalCanvas Component', () => {
         rafCallbacks.shift()!(nowMs);
       });
 
-      // Force settle via real timer? Wait for 160ms DPR settle using manual settled state on next rAF
-      await new Promise((r) => setTimeout(r, 170));
+      // Advance past the 160ms DPR settle timer deterministically without real sleep jitter
+      act(() => {
+        vi.advanceTimersByTime(170);
+      });
       nowMs = 1180;
       expect(rafCallbacks.length).toBe(1);
 
@@ -3674,6 +3683,7 @@ describe('FractalCanvas Component', () => {
       cancelSpy.mockRestore();
       rafSpy.mockRestore();
       nowSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 

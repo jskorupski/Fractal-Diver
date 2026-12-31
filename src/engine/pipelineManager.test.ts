@@ -444,4 +444,109 @@ describe('PipelineManager', () => {
     pm.dispose();
     geometry.dispose();
   });
+
+  it('handles renderers without compileAsync, compileAsync rejection fallback, and queued warm abort on switch', async () => {
+    const pm = new PipelineManager(makeUniformInit(0));
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -5, 5);
+    const geometry = new THREE.PlaneGeometry(2, 2);
+
+    // 1. Renderer without compileAsync marks all entries ready immediately
+    const noCompileRenderer = {} as any;
+    const onFinishNoCompile = vi.fn();
+    pm.compileInitialPipelines({
+      fractalType: 0,
+      initPrecision: 0,
+      renderer: noCompileRenderer,
+      scene: new THREE.Scene(),
+      camera,
+      mesh: new THREE.Mesh(geometry, pm.getF32InteractiveMat(0)),
+      initInteractiveMat: pm.getF32InteractiveMat(0),
+      initAccumMat: pm.getActiveMaterials(0, 0).accumMat,
+      rt0: { width: 32, height: 32 } as any,
+      sessionActive: () => true,
+      onFinishReady: onFinishNoCompile,
+    });
+    expect(onFinishNoCompile).toHaveBeenCalledTimes(1);
+    expect(pm.isF32InteractiveReady(0)).toBe(true);
+    expect(pm.hasWarmedAltFor(0, 0)).toBe(true);
+
+    // 2. compileAsync rejection still completes readiness safely (non-fatal fallback)
+    pm.resetSessionReadiness();
+    const failRenderer = {
+      compileAsync: vi.fn().mockRejectedValue(new Error('WGSL compile hiccup')),
+      setRenderTarget: vi.fn(),
+    } as any;
+    let resolveFail!: () => void;
+    const failDone = new Promise<void>((res) => {
+      resolveFail = res;
+    });
+    pm.compileInitialPipelines({
+      fractalType: 1,
+      initPrecision: 1,
+      renderer: failRenderer,
+      scene: new THREE.Scene(),
+      camera,
+      mesh: new THREE.Mesh(geometry, pm.getActiveMaterials(1, 1).interactiveMat),
+      initInteractiveMat: pm.getActiveMaterials(1, 1).interactiveMat,
+      initAccumMat: pm.getActiveMaterials(1, 1).accumMat,
+      rt0: { width: 32, height: 32 } as any,
+      sessionActive: () => true,
+      onFinishReady: resolveFail,
+    });
+    await failDone;
+    expect(pm.hasWarmedAltFor(1, 0)).toBe(true);
+
+    // 3. Queued warm aborted after fractal switch restores hasWarmedF32=false
+    let releaseFirst!: () => void;
+    const blockingRenderer = {
+      compileAsync: vi.fn(
+        () =>
+          new Promise<void>((res) => {
+            releaseFirst = res;
+          }),
+      ),
+      setRenderTarget: vi.fn(),
+    } as any;
+    let activeFractal = 3;
+    pm.warmFractalMode({
+      fractalType: 3,
+      mode: 0,
+      renderer: blockingRenderer,
+      camera,
+      geometry,
+      rtOptions: {} as any,
+      sessionActive: () => true,
+      isReady: () => true,
+      getCurrentFractalType: () => activeFractal,
+      getCurrentPrecisionMode: () => 0,
+      getForceInteractiveF32: () => false,
+      isVisible: () => true,
+      onAltAccumInvalidated: vi.fn(),
+      onScheduleFrame: vi.fn(),
+    });
+    pm.warmFractalMode({
+      fractalType: 4,
+      mode: 0,
+      renderer: blockingRenderer,
+      camera,
+      geometry,
+      rtOptions: {} as any,
+      sessionActive: () => true,
+      isReady: () => true,
+      getCurrentFractalType: () => activeFractal,
+      getCurrentPrecisionMode: () => 0,
+      getForceInteractiveF32: () => false,
+      isVisible: () => true,
+      onAltAccumInvalidated: vi.fn(),
+      onScheduleFrame: vi.fn(),
+    });
+    // Switch away from 4 before queued warm starts
+    activeFractal = 5;
+    releaseFirst();
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(pm.hasWarmedAltFor(4, 1)).toBe(false);
+
+    pm.dispose();
+    geometry.dispose();
+  });
 });

@@ -141,4 +141,93 @@ describe('useViewportDpr', () => {
     expect(queries.some((q) => q.includes('2dppx'))).toBe(true);
     unmount();
   });
+
+  it('tracks pointer:coarse change, >5px resize threshold, visibilitychange, handleDprChange, and missing matchMedia', () => {
+    let coarseHandler: ((e: MediaQueryListEvent) => void) | null = null;
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: (ev: string, fn: (e: MediaQueryListEvent) => void) => {
+        if (query.includes('pointer: coarse') && ev === 'change') coarseHandler = fn;
+      },
+      removeEventListener: vi.fn(),
+    })) as any;
+    const origInnerW = window.innerWidth;
+    const origInnerH = window.innerHeight;
+    Object.defineProperty(window, 'innerWidth', { value: 1000, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 700, configurable: true });
+
+    const settleTimeRef = { current: 1 };
+    const setIsSettledQualityLocked = vi.fn();
+    const { result, unmount } = renderHook(() =>
+      useViewportDpr({
+        fractalType: 0,
+        currentView: { position: [0, 0, -4], zoom: 1 },
+        activeDf64: false,
+        df64Kernel: 'split',
+        tierInfo: null,
+        settleTimeRef,
+        setIsSettledQualityLocked,
+      }),
+    );
+
+    // <= 5px resize is ignored
+    act(() => {
+      Object.defineProperty(window, 'innerWidth', { value: 1004, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(result.current.viewportSize.width).toBe(1000);
+    expect(setIsSettledQualityLocked).not.toHaveBeenCalled();
+
+    // > 5px resize updates viewportSize and unlocks settled state
+    act(() => {
+      Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(result.current.viewportSize.width).toBe(1200);
+    expect(setIsSettledQualityLocked).toHaveBeenCalledWith(false);
+    expect(settleTimeRef.current).toBe(0);
+
+    // pointer: coarse toggle
+    act(() => {
+      coarseHandler?.({ matches: true } as MediaQueryListEvent);
+    });
+    expect(result.current.isTouchDevice).toBe(true);
+
+    // handleDprChange updates ref synchronously
+    act(() => {
+      result.current.handleDprChange(1.25);
+    });
+    expect(result.current.dprRef.current).toBe(1.25);
+
+    // visibilitychange updates isVisible
+    const origVis = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(result.current.isVisible).toBe(false);
+    if (origVis) Object.defineProperty(document, 'visibilityState', origVis);
+    else delete (document as { visibilityState?: unknown }).visibilityState;
+
+    unmount();
+
+    // Missing window.matchMedia still mounts cleanly
+    (window as { matchMedia?: unknown }).matchMedia = undefined;
+    const { result: noMqlResult, unmount: unmountNoMql } = renderHook(() =>
+      useViewportDpr({
+        fractalType: 0,
+        currentView: { position: [0, 0, -4], zoom: 1 },
+        activeDf64: false,
+        tierInfo: null,
+        settleTimeRef: { current: 0 },
+        setIsSettledQualityLocked: vi.fn(),
+      }),
+    );
+    expect(noMqlResult.current.isVisible).toBe(true);
+    unmountNoMql();
+
+    Object.defineProperty(window, 'innerWidth', { value: origInnerW, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: origInnerH, configurable: true });
+  });
 });

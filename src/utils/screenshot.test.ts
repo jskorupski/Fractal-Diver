@@ -279,6 +279,10 @@ describe('takeWallpaperScreenshot', () => {
 
   it('waits for async Three.js 0.187 Renderer.dispose() before resolving and before disposing materials', async () => {
     let resolveDispose!: () => void;
+    let signalDisposeStarted!: () => void;
+    const disposeStarted = new Promise<void>((res) => {
+      signalDisposeStarted = res;
+    });
     (WebGPURenderer as any).mockImplementationOnce(function () {
       const r = {
         outputColorSpace: '',
@@ -292,6 +296,7 @@ describe('takeWallpaperScreenshot', () => {
         init: vi.fn().mockResolvedValue(undefined),
         dispose: vi.fn(() => {
           mockState.callOrder.push('renderer.dispose:start');
+          signalDisposeStarted();
           return new Promise<void>((resolve) => {
             resolveDispose = () => {
               mockState.callOrder.push('renderer.dispose:end');
@@ -328,10 +333,7 @@ describe('takeWallpaperScreenshot', () => {
       settled = true;
     });
 
-    for (let i = 0; i < 40; i++) {
-      await new Promise((r) => setTimeout(r, 5));
-      if (mockState.callOrder.includes('renderer.dispose:start')) break;
-    }
+    await disposeStarted;
 
     expect(mockState.callOrder).toContain('renderer.dispose:start');
     expect(mockState.callOrder).not.toContain('material.dispose');
@@ -1084,6 +1086,67 @@ describe('takeWallpaperScreenshot', () => {
     } finally {
       nowSpy.mockRestore();
       if (origUa) Object.defineProperty(navigator, 'userAgent', origUa);
+    }
+  });
+
+  it('revokes object URL after 10s timer and resolves even if pending async dispose rejects after download', async () => {
+    vi.useFakeTimers();
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const origCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          toBlob: vi.fn((cb) => cb(new Blob(['jpg'], { type: 'image/jpeg' }))),
+          getContext: vi.fn().mockReturnValue({ drawImage: vi.fn() }),
+        } as any;
+      }
+      if (tag === 'a') {
+        return { href: '', download: '', style: { display: '' }, click: vi.fn() } as any;
+      }
+      return origCreate(tag);
+    });
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      const r = {
+        outputColorSpace: '',
+        toneMapping: 0,
+        autoClear: true,
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        setRenderTarget: vi.fn(),
+        initRenderTarget: vi.fn(),
+        render: vi.fn(),
+        init: vi.fn().mockResolvedValue(undefined),
+        dispose: vi.fn().mockRejectedValue(new Error('dispose rejected')),
+        backend: { device: { queue: { onSubmittedWorkDone: vi.fn().mockResolvedValue(undefined) } } },
+      };
+      mockState.rendererInstance = r;
+      return r;
+    });
+    try {
+      await takeWallpaperScreenshot({
+        fractalType: 0,
+        zoom: 1.2,
+        offset: new THREE.Vector3(),
+        rotation: new THREE.Quaternion(),
+        parameters: { qualityOffset: 2.0, param1: 8, param2: 0, param3: 0 },
+        slicerEnabled: false,
+        slicerOffset: 0,
+        slicerAxis: 2,
+        adaptiveSettledIterations: 10,
+        settledSteps: 200,
+        interactiveSteps: 120,
+        interactiveEpsilon: 0.0005,
+        settledEpsilon: 0.0001,
+        useFma: false,
+      });
+      expect(revokeSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(10_000);
+      expect(revokeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      revokeSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 });

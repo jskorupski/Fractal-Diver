@@ -1172,4 +1172,51 @@ describe('PerformanceController (pure engine)', () => {
     expect(ctrl.getSnapshot(0).interactiveEpsilon).toBe(bulbDefault.defaultInteractiveEpsilon);
     expect(ctrl.getSnapshot(0).interactiveIterations).toBe(bulbDefault.defaultInteractiveIterations);
   });
+
+  it('handles smoothing-tail effectiveInteracting re-entry, missing-extra resetSettledTiles, and mid-drag F32 disallow', () => {
+    const fresh = new PerformanceController(0, false);
+    expect(fresh.resetSettledTiles()).toBe(false);
+
+    const opts = {
+      minInteractiveScale: 0.25,
+      maxInteractiveDpr: 0.375,
+      tierId: 'mobile-high' as const,
+      interactiveTargetMs: 1000 / 30,
+      sliceBudgetMs: 24,
+      maxTileCount: 32,
+      allowInteractiveF32Fallback: true,
+      isDeepZoom: true,
+      df64Kernel: 'split' as const,
+      zoom: 5000,
+      precisionDemand: 5000,
+    };
+    const ctrl = new PerformanceController(0, true, opts);
+    ctrl.syncContext(0, true, opts);
+    let now = 1000;
+    // Trip forceInteractiveF32 and set f32StickyUntil (+15s)
+    for (let i = 0; i < 45; i++) {
+      now += 150;
+      ctrl.onFrameTime(0.4, now, { mode: 'interactive', isMoving: true });
+    }
+    expect(ctrl.getSnapshot().forceInteractiveF32).toBe(true);
+
+    // Release to settled, finish smoothing tail, then apply a manual settled override
+    ctrl.syncContext(0, false, opts);
+    now += 100;
+    ctrl.onFrameTime(0.016, now, { mode: 'interactive', isMoving: false });
+    expect(ctrl.overrideKnobs({ settledSteps: 222 })).toBe(true);
+    expect(ctrl.getSnapshot().forceInteractiveF32).toBe(false);
+
+    // Smoothing-tail re-entry while isInteracting stays false clears manualSettledOverride
+    // and pre-engages sticky forceInteractiveF32 using exact maxInteractiveDpr (0.375x).
+    now += 1000;
+    ctrl.onFrameTime(0.016, now, { mode: 'interactive', isMoving: true });
+    expect(ctrl.getSnapshot().forceInteractiveF32).toBe(true);
+    expect((ctrl as any).extras[0].manualSettledOverride).toBe(false);
+
+    // Crossing >= 100k disallows F32 valve mid-drag and clears trip/cooldown state
+    now += 100;
+    ctrl.syncContext(0, true, { ...opts, zoom: 120_000, precisionDemand: 120_000 });
+    expect(ctrl.getSnapshot().forceInteractiveF32).toBe(false);
+  });
 });

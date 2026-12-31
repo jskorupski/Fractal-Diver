@@ -398,4 +398,108 @@ describe('AccumScheduler', () => {
       nowSpy.mockRestore();
     }
   });
+
+  it('tracks pendingSettledWake across invalidate, handles viewport resize, and recovers from rejected/stale slice work-done', async () => {
+    const scheduler = new AccumScheduler();
+    const historyTexNode = { value: null } as any;
+    const blitTexNode = { value: null } as any;
+    const renderer = { initRenderTarget: vi.fn() } as any;
+    scheduler.initTargets(renderer, 640, 360, {} as any, historyTexNode, blitTexNode);
+
+    let rejectWork!: (err: unknown) => void;
+    const onScheduleFrame = vi.fn();
+    const onSettledIdle = vi.fn();
+    const onResetFrameClock = vi.fn();
+    const ctx = makeCtx(scheduler, {
+      physW: 640,
+      physH: 360,
+      settledTileCountProp: 2,
+      historyTexNode,
+      blitTexNode,
+      renderer: {
+        ...renderer,
+        render: vi.fn(),
+        setRenderTarget: vi.fn(),
+        backend: {
+          device: {
+            queue: {
+              onSubmittedWorkDone: vi.fn(
+                () =>
+                  new Promise<void>((_res, rej) => {
+                    rejectWork = rej;
+                  }),
+              ),
+            },
+          },
+        },
+      } as any,
+      onScheduleFrame,
+      onSettledIdle,
+      onResetFrameClock,
+    });
+
+    scheduler.renderSettledSlice(ctx);
+    expect(scheduler.settledSliceInFlight).toBe(true);
+
+    // Invalidating while slice is in flight marks pendingSettledWake
+    scheduler.invalidate();
+    expect(scheduler.pendingSettledWake).toBe(true);
+
+    // Rejected onSubmittedWorkDone with pendingSettledWake re-schedules cleanly
+    rejectWork(new Error('queue error'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(scheduler.settledSliceInFlight).toBe(false);
+    expect(scheduler.pendingSettledWake).toBe(false);
+    expect(onScheduleFrame).toHaveBeenCalledTimes(1);
+
+    // Viewport resize while settled resizes RTs and invalidates accumulation
+    const onInvalidateSettle = vi.fn();
+    scheduler.handleViewportResize(renderer, true, true, 800, 600, onInvalidateSettle);
+    expect(onInvalidateSettle).toHaveBeenCalledTimes(1);
+    expect(scheduler.accumRtSize).toEqual({ physW: 800, physH: 600 });
+
+    // No-op resize when neither physChanged nor rtNeedsResize is true
+    onInvalidateSettle.mockClear();
+    scheduler.handleViewportResize(renderer, true, false, 800, 600, onInvalidateSettle);
+    expect(onInvalidateSettle).not.toHaveBeenCalled();
+
+    // Hidden tab completion idles cleanly and resets frame clock
+    let resolveHidden!: () => void;
+    let visible = true;
+    const ctxHidden = makeCtx(scheduler, {
+      physW: 800,
+      physH: 600,
+      settledTileCountProp: 2,
+      historyTexNode,
+      blitTexNode,
+      isVisible: () => visible,
+      renderer: {
+        ...renderer,
+        render: vi.fn(),
+        setRenderTarget: vi.fn(),
+        backend: {
+          device: {
+            queue: {
+              onSubmittedWorkDone: vi.fn(
+                () =>
+                  new Promise<void>((res) => {
+                    resolveHidden = res;
+                  }),
+              ),
+            },
+          },
+        },
+      } as any,
+      onSettledIdle,
+      onResetFrameClock,
+    });
+    scheduler.renderSettledSlice(ctxHidden);
+    visible = false;
+    resolveHidden();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onSettledIdle).toHaveBeenCalled();
+    expect(onResetFrameClock).toHaveBeenCalled();
+  });
 });

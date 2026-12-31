@@ -484,7 +484,6 @@ describe('gpuTier detection', () => {
         let fakeClock = 0;
         const durations = opts.durationsMs ?? [];
         let workIdx = 0;
-        const origNow = performance.now.bind(performance);
         const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeClock);
         (base.device.queue as any).onSubmittedWorkDone = vi.fn(() => {
           if (opts.hangWorkDone) return new Promise<void>(() => {});
@@ -499,7 +498,6 @@ describe('gpuTier detection', () => {
           getPipeCalls: () => pipeCalls,
           restore: () => {
             nowSpy.mockRestore();
-            void origNow;
           },
         };
       };
@@ -686,6 +684,94 @@ describe('gpuTier detection', () => {
       expect(benchCodes.length).toBe(2);
       for (const code of benchCodes) {
         expect(code).toContain('let s=br(a+b,g);let v=br(s-a,g);return vec2<f32>(s,br(b-v,g));');
+      }
+    });
+
+    it('returns split·chk on short mapped buffer and falls back to fma if bench budget is exhausted', async () => {
+      const shortBufDevice = {
+        pushErrorScope: vi.fn(),
+        popErrorScope: vi.fn().mockResolvedValue(null),
+        createShaderModule: vi.fn(() => ({})),
+        createComputePipeline: vi.fn(() => ({ getBindGroupLayout: vi.fn(() => ({})) })),
+        createBuffer: vi.fn(() => ({
+          destroy: vi.fn(),
+          unmap: vi.fn(),
+          mapAsync: vi.fn().mockResolvedValue(undefined),
+          getMappedRange: vi.fn(() => new Float32Array(4).buffer),
+        })),
+        createBindGroup: vi.fn(() => ({})),
+        createCommandEncoder: vi.fn(() => ({
+          beginComputePass: vi.fn(() => ({
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            dispatchWorkgroups: vi.fn(),
+            end: vi.fn(),
+          })),
+          copyBufferToBuffer: vi.fn(),
+          finish: vi.fn(() => ({})),
+        })),
+        queue: {
+          writeBuffer: vi.fn(),
+          submit: vi.fn(),
+          onSubmittedWorkDone: vi.fn().mockResolvedValue(undefined),
+        },
+      };
+      expect(await probeHardwareFmaKernel(shortBufDevice)).toBe('split·chk');
+      expect(shortBufDevice.createComputePipeline).toHaveBeenCalledTimes(1);
+
+      let nowCalls = 0;
+      const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => {
+        nowCalls += 1;
+        return nowCalls === 1 ? 0 : 3000;
+      });
+      let written: Float32Array | null = null;
+      const exhaustedDevice = {
+        pushErrorScope: vi.fn(),
+        popErrorScope: vi.fn().mockResolvedValue(null),
+        createShaderModule: vi.fn(() => ({})),
+        createComputePipeline: vi.fn(() => ({ getBindGroupLayout: vi.fn(() => ({})) })),
+        createBuffer: vi.fn(() => ({
+          destroy: vi.fn(),
+          unmap: vi.fn(),
+          mapAsync: vi.fn().mockResolvedValue(undefined),
+          getMappedRange: vi.fn(() => {
+            const out = new Float32Array(12);
+            if (written) {
+              for (let i = 0; i < 4; i++) {
+                const exact = written[i] * written[4 + i];
+                const p = Math.fround(exact);
+                const r = Math.fround(exact - p);
+                out[i] = p;
+                out[4 + i] = r;
+                out[8 + i] = r;
+              }
+            }
+            return out.buffer;
+          }),
+        })),
+        createBindGroup: vi.fn(() => ({})),
+        createCommandEncoder: vi.fn(() => ({
+          beginComputePass: vi.fn(() => ({
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            dispatchWorkgroups: vi.fn(),
+            end: vi.fn(),
+          })),
+          copyBufferToBuffer: vi.fn(),
+          finish: vi.fn(() => ({})),
+        })),
+        queue: {
+          writeBuffer: vi.fn((_b: unknown, _o: number, d: Float32Array) => {
+            written = new Float32Array(d);
+          }),
+          submit: vi.fn(),
+          onSubmittedWorkDone: vi.fn().mockResolvedValue(undefined),
+        },
+      };
+      try {
+        expect(await probeHardwareFmaKernel(exhaustedDevice)).toBe('fma');
+      } finally {
+        nowSpy.mockRestore();
       }
     });
   });

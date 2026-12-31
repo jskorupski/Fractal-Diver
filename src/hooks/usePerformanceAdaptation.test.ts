@@ -4,7 +4,7 @@
  */
 
 import { renderHook, act } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MAX_F32_FALLBACK_ZOOM, usePerformanceAdaptation } from './usePerformanceAdaptation';
 import { FRACTAL_CONFIGS } from '../constants/fractals';
 
@@ -13,6 +13,10 @@ describe('usePerformanceAdaptation Hook', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('initializes all 8 adaptation parameters with default values from config', () => {
