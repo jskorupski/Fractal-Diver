@@ -88,6 +88,7 @@ export const WGSL_SLICER_HIT_PLANE_CHECK = `if (uniformSlicerEnabled > 0.5) {
               isViewPeel
             );
             if (abs(hitPlaneWorld) <= max(hitThreshold * 4.0, normalEpsWorld * 0.75)) {
+              hitOnSlicePlane = true;
               phase = 6;
             }
           }`;

@@ -4600,7 +4600,9 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       // 1. Structural assertions on live generated shaders
       for (const code of [wgslDf64Code, wgslF32Code]) {
         expect(code).toContain('if (isInteractiveDf64) {');
-        expect(code).toContain('distAO = mix(0.74, 0.96, clamp(hitOrbitTrap, 0.0, 1.0));');
+        expect(code).toContain('let isCutFace = phase == 6 || (hitOnSlicePlane && abs(dot(hitNormal, sliceNormalVec)) > 0.995);');
+        expect(code).toContain('let trapClamped = clamp(hitOrbitTrap, 0.0, 1.0);');
+        expect(code).toContain('distAO = select(mix(0.74, 0.96, trapClamped), mix(0.92, 1.0, trapClamped), isCutFace);');
         expect(code).toContain('let normalConeMult = select(0.25, 1.0, isInteractiveDf64);');
         expect(code).toContain('hitNormalConeWorld = max(hitConeWorld * normalConeMult, df64MinConeWorld);');
       }
@@ -4653,7 +4655,7 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       const stripCommit2 = (src: string) =>
         src
           .replaceAll(
-            'if (isInteractiveDf64) {\n            distAO = mix(0.74, 0.96, clamp(hitOrbitTrap, 0.0, 1.0));\n            break;\n          }\n          ',
+            'if (isInteractiveDf64) {\n            let isCutFace = phase == 6 || (hitOnSlicePlane && abs(dot(hitNormal, sliceNormalVec)) > 0.995);\n            let trapClamped = clamp(hitOrbitTrap, 0.0, 1.0);\n            distAO = select(mix(0.74, 0.96, trapClamped), mix(0.92, 1.0, trapClamped), isCutFace);\n            break;\n          }\n          ',
             '',
           )
           .replace(
@@ -4982,6 +4984,119 @@ describe('Fractal Engine WGSL Shader Unit Tests', () => {
       expect(hits).toBe(6);
       expect(t4Iters).toBeLessThan(newDefIters);
       expect(t4Iters).toBeLessThan(oldDefIters * 0.85);
+    }, 30000);
+
+    it('uses cut-face-aware interactive DF64 AO proxy on phase==6 and phase==4 cut-plane fallbacks without darkening pops and aligns Apollonian f32/df64 iter clamp to 56.0', () => {
+      // 1. Structural assertions: Apollonian f32 & df64 share identical 56.0 clamp and < 57 loop bound
+      expect(wgslF32Code).toContain('let clampedIter = clamp(iterFloat, 1.0, 56.0);');
+      expect(wgslDf64Code).toContain('let clampedIter = clamp(iterFloat, 1.0, 56.0);');
+      expect(wgslDf64Code).not.toContain('clamp(iterFloat, 1.0, 64.0)');
+      expect(wgslF32Code).toContain('for (var i: i32 = 0; i < 57; i = i + 1)');
+      expect(wgslDf64Code).toContain('for (var i: i32 = 0; i < 57; i = i + 1)');
+      expect(wgslDf64Code).not.toContain('for (var i: i32 = 0; i < 65; i = i + 1)');
+
+      // 2. Compare interactive DF64 cut-face AO proxy ([0.92, 1.0]) against settled 1-tap AO across
+      //    analytic phase==6 cut-faces (Mandelbulb 0, connected Julia 2), phase==4 cut-plane fallbacks
+      //    (Mandelbox 4, Apollonian 5), and verify non-cut-face open surfaces (default Julia 2, Sierpinski 3) keep [0.74, 0.96].
+      const rawDual = assembleFractalShader({ regime: 'dual' });
+      const oldProxyDual = rawDual.replaceAll(
+        'let isCutFace = phase == 6 || (hitOnSlicePlane && abs(dot(hitNormal, sliceNormalVec)) > 0.995);\n            let trapClamped = clamp(hitOrbitTrap, 0.0, 1.0);\n            distAO = select(mix(0.74, 0.96, trapClamped), mix(0.92, 1.0, trapClamped), isCutFace);',
+        'distAO = mix(0.74, 0.96, clamp(hitOrbitTrap, 0.0, 1.0));',
+      );
+      expect(oldProxyDual).not.toBe(rawDual);
+      const oldShader = compileWGSLModule(oldProxyDual, { f32Mode: true });
+      const idMat = (m: typeof shaderF32) => m.mat3x3([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+      const luma = (c: number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+
+      const runCut = (
+        mod: typeof shaderF32,
+        id: number,
+        prec: 0 | 1,
+        interacting: number,
+        settleTime: number,
+        flags: number,
+        paramsOverride?: [number, number, number],
+      ): number[] => {
+        const cfg = FRACTAL_CONFIGS[id];
+        const params = paramsOverride ?? [cfg.parameters.param1, cfg.parameters.param2, cfg.parameters.param3];
+        const o = splitOrigin3([0, 0, -2.5], mod.vec3);
+        const zoom = prec === 1 ? 4000 : 1.5;
+        return Array.from(
+          mod.renderFractal(
+            mod.vec2(0.5, 0.5),
+            mod.vec2(200, 200),
+            id,
+            o.hi,
+            o.lo,
+            o.sub,
+            Math.fround(1 / zoom),
+            Math.fround(Math.log2(zoom)),
+            idMat(mod),
+            0.0,
+            prec,
+            mod.vec2(0, 0),
+            0,
+            interacting,
+            0,
+            cfg.defaultInteractiveIterations,
+            cfg.defaultSettledIterations,
+            settleTime,
+            cfg.interactiveSteps,
+            cfg.settledSteps,
+            cfg.defaultInteractiveEpsilon,
+            cfg.defaultSettledEpsilon,
+            1.0,
+            0.0,
+            2,
+            mod.vec4(1.5, params[0], params[1], params[2]),
+            mod.vec3(0.8, 0.6, 0.5),
+            mod.vec3(0.3, 0.5, 0.8),
+            mod.vec4(0.48507125, 0.72760688, -0.48507125, 0.65),
+            mod.vec4(0.22, 0.13, 32.0, 0.12),
+            mod.vec4(1.35, 0.15, 0.06, 0.0),
+            mod.vec4(0.25, 5.5, 0.88, 1.0),
+            mod.vec3(0, 0, 0),
+            mod.vec3(0, 0, 0),
+            flags,
+          ),
+        );
+      };
+
+      const cutFaceCases: Array<[number, [number, number, number] | undefined]> = [
+        [0, undefined],         // Mandelbulb phase==6 analytic cut-face
+        [2, [0.0, -0.4, 0.0]],  // Connected Julia phase==6 analytic cut-face
+        [4, undefined],         // Mandelbox phase==4 cut-plane fallback
+        [5, undefined],         // Apollonian phase==4 cut-plane fallback
+      ];
+      for (const [id, paramsOverride] of cutFaceCases) {
+        const oldInter = luma(runCut(oldShader, id, 1, 1.0, 0.0, 3, paramsOverride));
+        const newInter = luma(runCut(shaderF32, id, 1, 1.0, 0.0, 3, paramsOverride));
+        const settled = luma(runCut(shaderF32, id, 1, 0.0, 1.0, 3, paramsOverride));
+        const settledOld = luma(runCut(oldShader, id, 1, 0.0, 1.0, 3, paramsOverride));
+        expect(settled).toBeGreaterThan(0.05);
+        // Settled DF64 remains bit-exact invariant
+        expect(settled).toBe(settledOld);
+        // Cut-face proxy eliminates the ~26% darkening pop (err drops well below 10%)
+        const oldErr = Math.abs(oldInter - settled) / settled;
+        const newErr = Math.abs(newInter - settled) / settled;
+        expect(oldErr).toBeGreaterThan(0.20);
+        expect(newErr).toBeLessThan(oldErr);
+        expect(newErr).toBeLessThan(0.10);
+        // f32 interactive and settled remain bit-exact invariant
+        expect(runCut(shaderF32, id, 0, 1.0, 0.0, 3, paramsOverride)).toEqual(
+          runCut(oldShader, id, 0, 1.0, 0.0, 3, paramsOverride),
+        );
+        expect(runCut(shaderF32, id, 0, 0.0, 1.0, 3, paramsOverride)).toEqual(
+          runCut(oldShader, id, 0, 0.0, 1.0, 3, paramsOverride),
+        );
+      }
+
+      // Open fractal surfaces away from the cut plane (default Julia 2, Sierpinski 3 — even when Sierpinski normal is parallel to Z)
+      // retain the exact [0.74, 0.96] cavity proxy unchanged!
+      for (const id of [2, 3]) {
+        expect(runCut(shaderF32, id, 1, 1.0, 0.0, 3)).toEqual(runCut(oldShader, id, 1, 1.0, 0.0, 3));
+        expect(runCut(shaderF32, id, 1, 0.0, 1.0, 3)).toEqual(runCut(oldShader, id, 1, 0.0, 1.0, 3));
+      }
     }, 30000);
   });
 });

@@ -18,7 +18,9 @@ export const WGSL_IGN_AO_HELPER = `
 
 const WGSL_AO_TRANSITION = `if ((uniformRenderFlags & 1) != 0) {
           if (isInteractiveDf64) {
-            distAO = mix(0.74, 0.96, clamp(hitOrbitTrap, 0.0, 1.0));
+            let isCutFace = phase == 6 || (hitOnSlicePlane && abs(dot(hitNormal, sliceNormalVec)) > 0.995);
+            let trapClamped = clamp(hitOrbitTrap, 0.0, 1.0);
+            distAO = select(mix(0.74, 0.96, trapClamped), mix(0.92, 1.0, trapClamped), isCutFace);
             break;
           }
           aoDistScale = max(0.05, totalDist / 5.0);

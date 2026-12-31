@@ -153,7 +153,7 @@ export const APOLLONIAN_SHADER: FractalShaderModule = {
     var scaleLog2: f32 = 0.0;
     var orbitTrap: f32 = 1e10;
 
-    let clampedIter = clamp(iterFloat, 1.0, 64.0);
+    let clampedIter = clamp(iterFloat, 1.0, 56.0);
     let n = i32(floor(clampedIter));
     let sf = smoothstep(0.0, 1.0, fract(clampedIter));
 
@@ -164,7 +164,7 @@ export const APOLLONIAN_SHADER: FractalShaderModule = {
     var prevScaleLog2 = scaleLog2;
     var prevTrap = orbitTrap;
 
-    for (var i: i32 = 0; i < 65; i = i + 1) {
+    for (var i: i32 = 0; i < 57; i = i + 1) {
       if (i == n && sf < 1e-5) { break; }
 
       prevZy = vec2<f32>(z.hi.y, z.lo.y);

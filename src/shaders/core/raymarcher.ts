@@ -253,6 +253,7 @@ export function buildRenderFractalEntry(
 
     var phase: i32 = 0;
     var hitGeomInit = false;
+    var hitOnSlicePlane = false;
     var hitDeltaFrac = vec3<f32>(0.0, 0.0, 0.0);
     var normalEpsWorld: f32 = 0.0;
     var normalEpsFrac: f32 = 0.0;
