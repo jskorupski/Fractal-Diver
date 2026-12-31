@@ -938,4 +938,152 @@ describe('takeWallpaperScreenshot', () => {
       takeWallpaperScreenshot({ ...baseProps, cameraPosition: [0, 0, -2.5], focusDist: 2.5 }),
     ).rejects.toThrow('Failed to create blob from HD canvas');
   });
+
+  it('mounts and removes <a> around click(), times out stalled queue sync and toBlob, and defers slow iOS WebKit saves', async () => {
+    const {
+      EXPORT_QUEUE_SYNC_TIMEOUT_MS,
+      EXPORT_TO_BLOB_TIMEOUT_MS,
+      IOS_ACTIVATION_WINDOW_MS,
+    } = await import('./screenshot');
+
+    const baseProps = {
+      fractalType: 0,
+      cameraPosition: [0, 0, -2.5] as [number, number, number],
+      focusDist: 2.5,
+      rotation: new THREE.Quaternion(),
+      parameters: { qualityOffset: 0, param1: 8, param2: 0, param3: 0 },
+      slicerEnabled: false,
+      slicerOffset: 0,
+      slicerAxis: 2,
+      adaptiveSettledIterations: 10,
+      settledSteps: 100,
+      interactiveSteps: 50,
+      interactiveEpsilon: 0.001,
+      settledEpsilon: 0.0001,
+      useFma: false,
+    };
+
+    // 1. Anchor is appended to document.body before click() and removed afterward
+    const events: string[] = [];
+    vi.spyOn(document.body, 'appendChild').mockImplementation((el: any) => {
+      events.push('append');
+      return el;
+    });
+    vi.spyOn(document.body, 'removeChild').mockImplementation((el: any) => {
+      events.push('remove');
+      return el;
+    });
+    const origCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          toBlob: vi.fn((cb) => cb(new Blob(['ok'], { type: 'image/jpeg' }))),
+          getContext: vi.fn().mockReturnValue({ drawImage: vi.fn() }),
+        } as any;
+      }
+      if (tag === 'a') {
+        return {
+          href: '',
+          download: '',
+          style: { display: '' },
+          click: vi.fn(() => events.push('click')),
+        } as any;
+      }
+      return origCreate(tag);
+    });
+    await takeWallpaperScreenshot(baseProps);
+    expect(events).toEqual(['append', 'click', 'remove']);
+
+    // 2. Stalled queue.onSubmittedWorkDone rejects cleanly on timeout
+    vi.useFakeTimers();
+    try {
+      (WebGPURenderer as any).mockImplementationOnce(function () {
+        return {
+          outputColorSpace: '',
+          toneMapping: 0,
+          autoClear: true,
+          setPixelRatio: vi.fn(),
+          setSize: vi.fn(),
+          setRenderTarget: vi.fn(),
+          initRenderTarget: vi.fn(),
+          render: vi.fn(),
+          dispose: vi.fn(),
+          init: vi.fn().mockResolvedValue(undefined),
+          backend: {
+            device: {
+              queue: { onSubmittedWorkDone: vi.fn(() => new Promise(() => {})) },
+            },
+          },
+        };
+      });
+      const stalledQueuePromise = takeWallpaperScreenshot(baseProps);
+      const assertion1 = expect(stalledQueuePromise).rejects.toThrow(
+        'WebGPU queue sync timed out during wallpaper capture',
+      );
+      await vi.advanceTimersByTimeAsync(EXPORT_QUEUE_SYNC_TIMEOUT_MS + 50);
+      await assertion1;
+
+      // 3. Hanging canvas.toBlob rejects cleanly on timeout
+      vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+        if (tag === 'canvas') {
+          return {
+            width: 0,
+            height: 0,
+            toBlob: vi.fn(() => {}), // never invokes callback
+            getContext: vi.fn().mockReturnValue({ drawImage: vi.fn() }),
+          } as any;
+        }
+        return origCreate(tag);
+      });
+      const stalledBlobPromise = takeWallpaperScreenshot(baseProps);
+      const assertion2 = expect(stalledBlobPromise).rejects.toThrow(
+        'Timed out encoding wallpaper image',
+      );
+      await vi.advanceTimersByTimeAsync(EXPORT_TO_BLOB_TIMEOUT_MS + 50);
+      await assertion2;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 4. Slow iOS WebKit export invokes onDeferredSave instead of silent expired a.click()
+    const origUa = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+    });
+    const nowSpy = vi.spyOn(performance, 'now');
+    let clock = 100;
+    nowSpy.mockImplementation(() => {
+      const val = clock;
+      clock += IOS_ACTIVATION_WINDOW_MS + 250;
+      return val;
+    });
+    try {
+      const clickSpy = vi.fn();
+      vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+        if (tag === 'canvas') {
+          return {
+            width: 0,
+            height: 0,
+            toBlob: vi.fn((cb) => cb(new Blob(['ios'], { type: 'image/jpeg' }))),
+            getContext: vi.fn().mockReturnValue({ drawImage: vi.fn() }),
+          } as any;
+        }
+        if (tag === 'a') {
+          return { href: '', download: '', style: { display: '' }, click: clickSpy } as any;
+        }
+        return origCreate(tag);
+      });
+      const onDeferredSave = vi.fn();
+      await takeWallpaperScreenshot({ ...baseProps, onDeferredSave });
+      expect(onDeferredSave).toHaveBeenCalledTimes(1);
+      expect(onDeferredSave.mock.calls[0][0].blob).toBeInstanceOf(Blob);
+      expect(clickSpy).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+      if (origUa) Object.defineProperty(navigator, 'userAgent', origUa);
+    }
+  });
 });

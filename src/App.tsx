@@ -216,7 +216,8 @@ export default function App() {
     settledEpsilon: adaptation.settledEpsilon,
     targetFocalLength,
     navMode: nav.navMode,
-    useFma: df64Kernel === null ? undefined : df64Kernel === 'fma',
+    // Avoid a competing export-device FMA probe while the live probe is still pending (`null`).
+    useFma: df64Kernel === 'fma',
   });
 
   useViewPersistence({
@@ -487,6 +488,11 @@ export default function App() {
         captureOverlayRef={wallpaper.captureOverlayRef}
         captureError={wallpaper.captureError}
         onDismissCaptureError={wallpaper.dismissCaptureError}
+        pendingSave={wallpaper.pendingSave}
+        onSavePendingWallpaper={() => {
+          void wallpaper.savePendingWallpaper();
+        }}
+        onDismissPendingSave={wallpaper.dismissPendingSave}
       />
       <UtilityBar
         topRightRef={overlays.topRightRef}

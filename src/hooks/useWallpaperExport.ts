@@ -23,9 +23,15 @@ interface UseWallpaperExportOptions {
   useFma?: boolean;
 }
 
+export interface PendingWallpaperSave {
+  blob: Blob;
+  filename: string;
+  url: string;
+}
+
 /**
  * Coordinates native-resolution wallpaper capture overlay focus trapping, error reporting,
- * and WebGPU availability detection.
+ * iOS deferred save (fresh user gesture), and WebGPU availability detection.
  */
 export function useWallpaperExport({
   fractalType,
@@ -44,6 +50,9 @@ export function useWallpaperExport({
     null,
   );
   const [captureError, setCaptureError] = useState<string | null>(null);
+  const [pendingSave, setPendingSave] = useState<PendingWallpaperSave | null>(null);
+  const pendingSaveRef = useRef<PendingWallpaperSave | null>(null);
+  pendingSaveRef.current = pendingSave;
 
   const isCapturingRef = useRef<boolean>(isCapturing);
   isCapturingRef.current = isCapturing;
@@ -64,6 +73,10 @@ export function useWallpaperExport({
       if (captureErrorTimerRef.current !== null) {
         clearTimeout(captureErrorTimerRef.current);
         captureErrorTimerRef.current = null;
+      }
+      if (pendingSaveRef.current) {
+        URL.revokeObjectURL(pendingSaveRef.current.url);
+        pendingSaveRef.current = null;
       }
     };
   }, []);
@@ -95,9 +108,61 @@ export function useWallpaperExport({
 
   const dismissCaptureError = useCallback(() => setCaptureError(null), []);
 
+  const dismissPendingSave = useCallback(() => {
+    const cur = pendingSaveRef.current;
+    if (cur) {
+      URL.revokeObjectURL(cur.url);
+      pendingSaveRef.current = null;
+    }
+    setPendingSave(null);
+  }, []);
+
+  const savePendingWallpaper = useCallback(async () => {
+    const cur = pendingSaveRef.current;
+    if (!cur) return;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        const file = new File([cur.blob], cur.filename, { type: 'image/jpeg' });
+        if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+          try {
+            await navigator.share({ files: [file], title: cur.filename });
+            dismissPendingSave();
+            return;
+          } catch (err) {
+            if (err instanceof Error && err.name === 'AbortError') {
+              return;
+            }
+          }
+        }
+      }
+      // Keep fallback anchor download synchronous (no dynamic import) inside the fresh click gesture.
+      const a = document.createElement('a');
+      a.href = cur.url;
+      a.download = cur.filename;
+      if (a.style) a.style.display = 'none';
+      let appended = false;
+      if (document.body?.appendChild) {
+        document.body.appendChild(a);
+        appended = true;
+      }
+      try {
+        a.click();
+      } finally {
+        if (appended) document.body?.removeChild?.(a);
+      }
+      setTimeout(() => URL.revokeObjectURL(cur.url), 10_000);
+      pendingSaveRef.current = null;
+      setPendingSave(null);
+    } catch (e) {
+      console.error('Deferred wallpaper save failed', e);
+      showCaptureError('Failed to save wallpaper — please try again.');
+    }
+  }, [dismissPendingSave, showCaptureError]);
+
   const handleScreenshot = useCallback(async () => {
     if (isCapturingRef.current || isWebGpuUnavailable) return;
     setCaptureError(null);
+    dismissPendingSave();
     const { finalWidth, finalHeight, renderWidth, renderHeight } = getWallpaperDimensions();
     setCaptureDims({ finalWidth, finalHeight });
     isCapturingRef.current = true;
@@ -127,6 +192,17 @@ export function useWallpaperExport({
         focalLength: exportFocalLength,
         renderConfig: currentView.renderConfig,
         useFma,
+        onDeferredSave: (save) => {
+          if (!isMountedRef.current) {
+            URL.revokeObjectURL(save.url);
+            return;
+          }
+          if (pendingSaveRef.current) {
+            URL.revokeObjectURL(pendingSaveRef.current.url);
+          }
+          pendingSaveRef.current = save;
+          setPendingSave(save);
+        },
       });
     } catch (e) {
       console.error('Screenshot failed', e);
@@ -148,6 +224,7 @@ export function useWallpaperExport({
     }
   }, [
     currentView,
+    dismissPendingSave,
     fractalType,
     interactiveEpsilon,
     interactiveSteps,
@@ -167,18 +244,24 @@ export function useWallpaperExport({
       isCapturingRef,
       captureDims,
       captureError,
+      pendingSave,
       captureOverlayRef,
       isWebGpuUnavailable,
       handleScreenshot,
       dismissCaptureError,
+      savePendingWallpaper,
+      dismissPendingSave,
     }),
     [
       isCapturing,
       captureDims,
       captureError,
+      pendingSave,
       isWebGpuUnavailable,
       handleScreenshot,
       dismissCaptureError,
+      savePendingWallpaper,
+      dismissPendingSave,
     ],
   );
 }

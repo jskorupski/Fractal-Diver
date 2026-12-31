@@ -52,6 +52,12 @@ import {
   updateRendererNodeFrame,
 } from '../engine/threeWebGpuInterop';
 
+export interface DeferredWallpaperSave {
+  blob: Blob;
+  filename: string;
+  url: string;
+}
+
 export interface WallpaperScreenshotProps {
   fractalType: number;
   cameraPosition?: Vec3Tuple;
@@ -78,6 +84,68 @@ export interface WallpaperScreenshotProps {
   focalLength?: number;
   renderConfig?: RenderConfig;
   useFma?: boolean;
+  /** Optional handler invoked on slow iOS WebKit exports where async `a.click()` loses user activation. */
+  onDeferredSave?: (save: DeferredWallpaperSave) => void;
+}
+
+export const EXPORT_QUEUE_SYNC_TIMEOUT_MS = 15_000;
+export const EXPORT_TO_BLOB_TIMEOUT_MS = 10_000;
+export const IOS_ACTIVATION_WINDOW_MS = 1_000;
+
+/** Returns true on iOS/iPadOS Safari/WebKit where async `a.click()` after long renders is suppressed. */
+export function isLikelyIosWebKit(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (ua.includes('Macintosh') && (navigator.maxTouchPoints ?? 0) > 1)
+  );
+}
+
+/** Triggers a download using a temporarily mounted anchor element. */
+export function triggerAnchorDownload(url: string, filename: string): void {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  if (a.style) {
+    a.style.display = 'none';
+  }
+  let appended = false;
+  if (document.body?.appendChild) {
+    document.body.appendChild(a);
+    appended = true;
+  }
+  try {
+    a.click();
+  } finally {
+    if (appended) {
+      document.body?.removeChild?.(a);
+    }
+  }
+}
+
+async function awaitQueueWorkDone(
+  queue: GPUQueue | undefined,
+  timeoutMs: number = EXPORT_QUEUE_SYNC_TIMEOUT_MS,
+): Promise<void> {
+  if (typeof queue?.onSubmittedWorkDone !== 'function') return;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    await Promise.race([
+      Promise.resolve(queue.onSubmittedWorkDone()),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('WebGPU queue sync timed out during wallpaper capture')),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
 }
 
 const TARGET_TILE_PIXELS = 400_000;
@@ -99,6 +167,10 @@ export { getWallpaperDimensions };
  * (capped at `3840px`), and disposes all offscreen resources cleanly.
  */
 export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) => {
+  const startedAtMs =
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
   const baseDims = getWallpaperDimensions();
   let finalWidth = baseDims.finalWidth;
   let finalHeight = baseDims.finalHeight;
@@ -377,9 +449,7 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
         }
 
         if ((t + 1) % syncInterval === 0 || t === tileCount - 1) {
-          if (typeof queue?.onSubmittedWorkDone === 'function') {
-            await queue.onSubmittedWorkDone();
-          }
+          await awaitQueueWorkDone(queue);
           checkDeviceLost();
           await yieldToMain();
         }
@@ -409,40 +479,54 @@ export const takeWallpaperScreenshot = async (props: WallpaperScreenshotProps) =
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(renderCanvas, 0, 0, finalWidth, finalHeight);
 
-    return await new Promise<void>((resolve, reject) => {
-      finalCanvas!.toBlob(
-        (blob) => {
-          const pending = disposeResources();
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error('Timed out encoding wallpaper image'));
+      }, EXPORT_TO_BLOB_TIMEOUT_MS);
 
-          if (!blob) {
-            const fail = () => reject(new Error('Failed to create blob from HD canvas'));
-            if (pending) {
-              void pending.then(fail, fail);
-            } else {
-              fail();
+      try {
+        finalCanvas!.toBlob(
+          (result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (!result) {
+              reject(new Error('Failed to create blob from HD canvas'));
+              return;
             }
-            return;
-          }
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `fractal-diver-wallpaper-${Date.now()}.jpg`;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(url), 10_000);
-
-          if (pending) {
-            void pending.then(
-              () => resolve(),
-              () => resolve(),
-            );
-          } else {
-            resolve();
-          }
-        },
-        'image/jpeg',
-        0.95,
-      );
+            resolve(result);
+          },
+          'image/jpeg',
+          0.95,
+        );
+      } catch (err) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
+
+    const filename = `fractal-diver-wallpaper-${Date.now()}.jpg`;
+    const url = URL.createObjectURL(blob);
+    const nowMs =
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+    const shouldDeferForIos =
+      Boolean(props.onDeferredSave) &&
+      isLikelyIosWebKit() &&
+      nowMs - startedAtMs > IOS_ACTIVATION_WINDOW_MS;
+
+    if (shouldDeferForIos) {
+      props.onDeferredSave!({ blob, filename, url });
+    } else {
+      triggerAnchorDownload(url, filename);
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    }
   } finally {
     const pending = disposeResources();
     if (pending) {
