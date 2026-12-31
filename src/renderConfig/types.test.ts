@@ -176,8 +176,10 @@ describe('RenderConfig Schema & Helpers', () => {
       atmosphere: { fogColor: '#112233' },
       flags: { slicerInvert: true },
     });
-    // WeakMap cache returns identical diff object for same config ref
+    // WeakMap cache returns identical deeply frozen diff object for same config ref
     expect(diffRenderConfig(custom)).toBe(diff1);
+    expect(Object.isFrozen(diff1)).toBe(true);
+    expect(Object.isFrozen(diff1.lighting)).toBe(true);
 
     const reconstructed = clampRenderConfig(diff1);
     expect(renderConfigEquals(custom, reconstructed)).toBe(true);

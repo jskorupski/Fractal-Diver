@@ -57,13 +57,20 @@ interface UseDebugBridgeOptions {
     | 'setOverflowOpen'
     | 'setDebugExpanded'
   >;
+  onBeforeCameraJumpRef?: React.MutableRefObject<(() => void) | null>;
 }
 
 /**
  * Exposes the deterministic `window.__FRACTAL_DIVER_DEBUG__` automation bridge for
  * visual probes, perf probes, and integration tests.
  */
-export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBridgeOptions): void {
+export function useDebugBridge({
+  views,
+  timing,
+  viewport,
+  overlays,
+  onBeforeCameraJumpRef,
+}: UseDebugBridgeOptions): void {
   const {
     fractalTypeRef,
     fractalViewsRef,
@@ -141,6 +148,7 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
       },
       setFractalType: (nextType: number) => applyFractalType(nextType, true),
       setView: (updates) => {
+        if (!updates || typeof updates !== 'object') return;
         const targetType =
           updates.fractalType !== undefined ? updates.fractalType : fractalTypeRef.current;
         if (!isValidFractalType(targetType)) return;
@@ -151,10 +159,12 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
         const { cameraPatch, hasCamUpdate } = sanitized;
 
         if (updates.fractalType !== undefined) {
+          onBeforeCameraJumpRef?.current?.();
           applyFractalType(targetType, false);
           setSlicerExpanded(false);
           setWorldPickerOpen(false);
         } else if (hasCamUpdate) {
+          onBeforeCameraJumpRef?.current?.();
           startCameraTransition();
         } else {
           settleTimeRef.current = 0;
@@ -173,25 +183,27 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
             slicer: sanitized.slicer ?? curSnap.slicer,
             renderConfig: sanitized.renderConfig ?? curSnap.renderConfig,
           };
+          let resolvedView = nextView;
+          patchFractalView(targetType, (cur) => {
+            if (cur === curSnap) {
+              resolvedView = nextView;
+              return nextView;
+            }
+            const s = sanitizeDebugViewUpdates(targetType, cur, updates);
+            resolvedView = {
+              ...cur,
+              ...(s.hasCamUpdate ? applyCameraUpdate(cur, s.cameraPatch) : {}),
+              parameters: s.parameters ?? cur.parameters,
+              slicer: s.slicer ?? cur.slicer,
+              renderConfig: s.renderConfig ?? cur.renderConfig,
+            };
+            return resolvedView;
+          });
           syncInsideForView(
             targetType,
-            nextView,
-            nextView.parameters,
-            withSlicerInvert(nextView.slicer, nextView.renderConfig),
-          );
-          patchFractalView(targetType, (cur) =>
-            cur === curSnap
-              ? nextView
-              : (() => {
-                  const s = sanitizeDebugViewUpdates(targetType, cur, updates);
-                  return {
-                    ...cur,
-                    ...(s.hasCamUpdate ? applyCameraUpdate(cur, s.cameraPatch) : {}),
-                    parameters: s.parameters ?? cur.parameters,
-                    slicer: s.slicer ?? cur.slicer,
-                    renderConfig: s.renderConfig ?? cur.renderConfig,
-                  };
-                })(),
+            resolvedView,
+            resolvedView.parameters,
+            withSlicerInvert(resolvedView.slicer, resolvedView.renderConfig),
           );
         } else if (updates.fractalType !== undefined) {
           syncInsideForView(
@@ -230,6 +242,7 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
         setViewHistory([]);
         redoHistoryRef.current = [];
         setRedoHistory([]);
+        isInsideFractalRef.current = false;
         setIsInsideFractal(false);
         resetTilesAndRef();
         setCameraJumpId((n) => n + 1);
@@ -251,15 +264,31 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
         return activeView ? clampRenderConfig(activeView.renderConfig) : null;
       },
       setRenderConfig: (updates: RenderConfigInput) => {
+        if (!updates || typeof updates !== 'object') return;
         const targetType = fractalTypeRef.current;
         const curSnap = fractalViewsRef.current[targetType];
         if (!curSnap) return;
         settleTimeRef.current = 0;
         setIsSettledQualityLocked(false);
-        patchFractalView(targetType, (cur) => ({
-          ...cur,
-          renderConfig: mergeRenderConfig(cur.renderConfig, updates),
-        }));
+        let resolvedView = curSnap;
+        patchFractalView(targetType, (cur) => {
+          resolvedView = {
+            ...cur,
+            renderConfig: mergeRenderConfig(cur.renderConfig, updates),
+          };
+          return resolvedView;
+        });
+        if (
+          resolvedView.slicer.enabled &&
+          resolvedView.renderConfig.flags.slicerInvert !== curSnap.renderConfig.flags.slicerInvert
+        ) {
+          syncInsideForView(
+            targetType,
+            resolvedView,
+            resolvedView.parameters,
+            withSlicerInvert(resolvedView.slicer, resolvedView.renderConfig),
+          );
+        }
       },
     };
 
@@ -276,6 +305,7 @@ export function useDebugBridge({ views, timing, viewport, overlays }: UseDebugBr
     fractalViewsRef,
     isInsideFractalRef,
     isSettledQualityLockedRef,
+    onBeforeCameraJumpRef,
     panelsRef,
     patchFractalView,
     redoHistoryRef,

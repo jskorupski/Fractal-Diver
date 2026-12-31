@@ -40,6 +40,7 @@ function setupBridge() {
   const startCameraTransition = vi.fn();
   const resetTilesAndRef = vi.fn();
   const syncInsideForView = vi.fn();
+  const onBeforeCameraJumpRef = { current: vi.fn() };
   const patchFractalView = vi.fn(
     (type: number, updater: (cur: FractalViewState) => FractalViewState) => {
       const cur = fractalViewsRef.current[type];
@@ -85,6 +86,7 @@ function setupBridge() {
         setOverflowOpen,
         setDebugExpanded,
       },
+      onBeforeCameraJumpRef,
     }),
   );
 
@@ -99,6 +101,8 @@ function setupBridge() {
     setOverflowOpen,
     setDebugExpanded,
     setIsSettledQualityLocked,
+    syncInsideForView,
+    onBeforeCameraJumpRef,
     patchFractalView,
   };
 }
@@ -171,5 +175,40 @@ describe('useDebugBridge', () => {
     expect(updated.parameters.param1).toBe(10);
     expect(updated.parameters.param2).toBe(0.75);
     expect(updated.renderConfig?.material.exposure).toBe(2.0);
+    // syncInsideForView receives the resolved post-drift view and onBeforeCameraJumpRef ran
+    expect(s.onBeforeCameraJumpRef.current).toHaveBeenCalledTimes(1);
+    expect(s.syncInsideForView).toHaveBeenLastCalledWith(
+      0,
+      expect.objectContaining({
+        parameters: expect.objectContaining({ param1: 10, param2: 0.75 }),
+      }),
+      expect.objectContaining({ param1: 10, param2: 0.75 }),
+      expect.any(Object),
+    );
+  });
+
+  it('guards null setView inputs and syncs inside state when setRenderConfig flips slicerInvert while enabled', () => {
+    const s = setupBridge();
+    const bridge = window.__FRACTAL_DIVER_DEBUG__!;
+
+    act(() => {
+      bridge.setView(null as unknown as Parameters<typeof bridge.setView>[0]);
+      bridge.setRenderConfig?.(null as unknown as Parameters<NonNullable<typeof bridge.setRenderConfig>>[0]);
+    });
+    expect(s.patchFractalView).not.toHaveBeenCalled();
+
+    s.fractalViewsRef.current[0] = {
+      ...s.fractalViewsRef.current[0],
+      slicer: { enabled: true, axis: 2, offset: 0 },
+    };
+    act(() => {
+      bridge.setRenderConfig?.({ flags: { slicerInvert: true } });
+    });
+    expect(s.syncInsideForView).toHaveBeenCalledWith(
+      0,
+      expect.any(Object),
+      expect.any(Object),
+      expect.objectContaining({ enabled: true, invert: true }),
+    );
   });
 });

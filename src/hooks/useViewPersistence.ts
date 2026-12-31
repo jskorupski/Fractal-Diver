@@ -8,6 +8,8 @@ import type { FractalViewState } from '../utils/debugBridge';
 import { PWA_RELOAD_VIEW_STORAGE_KEY, isStandaloneDisplayMode, setPwaReloadHooks } from '../utils/pwa';
 import {
   type DecodedViewHash,
+  type ViewNavMode,
+  type ViewWaypoint,
   createWaypoint,
   decodeViewHash,
   encodeViewHash,
@@ -54,6 +56,9 @@ interface UseViewPersistenceOptions {
   fractalTypeRef: React.MutableRefObject<number>;
   fractalViewsRef: React.MutableRefObject<Record<number, FractalViewState>>;
   isCapturingRef: React.MutableRefObject<boolean>;
+  navModeRef?: React.MutableRefObject<ViewNavMode>;
+  viewHistoryRef?: React.MutableRefObject<ViewWaypoint[]>;
+  redoHistoryRef?: React.MutableRefObject<ViewWaypoint[]>;
   pushViewToHistory: (targetType: number, snapView?: FractalViewState) => void;
   restoreDecodedView: (targetType: number, nextView: DecodedViewHash['view']) => void;
   onBeforeRestore?: () => void;
@@ -68,6 +73,9 @@ export function useViewPersistence({
   fractalTypeRef,
   fractalViewsRef,
   isCapturingRef,
+  navModeRef,
+  viewHistoryRef,
+  redoHistoryRef,
   pushViewToHistory,
   restoreDecodedView,
   onBeforeRestore,
@@ -87,7 +95,10 @@ export function useViewPersistence({
         const activeView = fractalViewsRef.current[activeType];
         if (!activeView || typeof window === 'undefined') return;
         try {
-          const hash = encodeViewHash(activeType, activeView);
+          const hash = encodeViewHash(activeType, {
+            ...activeView,
+            ...(navModeRef?.current === 'fly' ? { navMode: 'fly' as const } : {}),
+          });
           window.sessionStorage?.setItem(PWA_RELOAD_VIEW_STORAGE_KEY, hash);
         } catch {
           // Ignore sessionStorage quota/security errors
@@ -97,7 +108,7 @@ export function useViewPersistence({
     return () => {
       setPwaReloadHooks(null);
     };
-  }, [bootedFromSession, fractalTypeRef, fractalViewsRef, isCapturingRef]);
+  }, [bootedFromSession, fractalTypeRef, fractalViewsRef, isCapturingRef, navModeRef]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -105,19 +116,34 @@ export function useViewPersistence({
       if (!decoded) return;
       const curType = fractalTypeRef.current;
       const curView = fractalViewsRef.current[curType];
-      if (
-        curView &&
-        isWaypointDistinct(
-          createWaypoint(curType, curView),
-          createWaypoint(decoded.fractalType, decoded.view),
-        )
-      ) {
-        pushViewToHistory(curType, curView);
+      if (curView) {
+        const curWp = createWaypoint(curType, {
+          ...curView,
+          ...(navModeRef?.current === 'fly' ? { navMode: 'fly' as const } : {}),
+        });
+        const nextWp = createWaypoint(decoded.fractalType, decoded.view);
+        const undoTop = viewHistoryRef?.current[viewHistoryRef.current.length - 1];
+        const redoTop = redoHistoryRef?.current[redoHistoryRef.current.length - 1];
+        const matchesAdjacentHistory =
+          (undoTop !== undefined && !isWaypointDistinct(nextWp, undoTop)) ||
+          (redoTop !== undefined && !isWaypointDistinct(nextWp, redoTop));
+        if (!matchesAdjacentHistory && isWaypointDistinct(curWp, nextWp)) {
+          pushViewToHistory(curType, curView);
+        }
       }
       onBeforeRestore?.();
       restoreDecodedView(decoded.fractalType, decoded.view);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [fractalTypeRef, fractalViewsRef, onBeforeRestore, pushViewToHistory, restoreDecodedView]);
+  }, [
+    fractalTypeRef,
+    fractalViewsRef,
+    navModeRef,
+    onBeforeRestore,
+    pushViewToHistory,
+    redoHistoryRef,
+    restoreDecodedView,
+    viewHistoryRef,
+  ]);
 }

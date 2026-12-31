@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { FRACTAL_NAMES } from '../constants/fractals';
 import type { FractalViewState } from '../utils/debugBridge';
 import { isStandaloneDisplayMode } from '../utils/pwa';
-import { encodeViewHash } from '../utils/viewHistory';
+import { type ViewNavMode, encodeViewHash } from '../utils/viewHistory';
 
 const SHARE_UI: Record<'idle' | 'copied' | 'shared' | 'failed', readonly [string, string]> = {
   idle: ['Share', 'Share view link'],
@@ -19,13 +19,14 @@ const SHARE_UI: Record<'idle' | 'copied' | 'shared' | 'failed', readonly [string
 interface UseShareViewOptions {
   fractalTypeRef: React.MutableRefObject<number>;
   fractalViewsRef: React.MutableRefObject<Record<number, FractalViewState>>;
+  navModeRef?: React.MutableRefObject<ViewNavMode>;
 }
 
 /**
  * Handles `#v=` URL hash serialization, standalone PWA URL preservation, touch Web Share API,
  * async clipboard copy + `execCommand` fallback, and manual read-only fallback popover.
  */
-export function useShareView({ fractalTypeRef, fractalViewsRef }: UseShareViewOptions) {
+export function useShareView({ fractalTypeRef, fractalViewsRef, navModeRef }: UseShareViewOptions) {
   const [shareState, setShareState] = useState<'idle' | 'copied' | 'shared' | 'failed'>('idle');
   const [fallbackShareUrl, setFallbackShareUrl] = useState<string | null>(null);
   const [copyAnnouncement, setCopyAnnouncement] = useState<string>('');
@@ -48,24 +49,48 @@ export function useShareView({ fractalTypeRef, fractalViewsRef }: UseShareViewOp
     };
   }, []);
 
+  const focusShareRestoreTarget = useCallback((prevActive?: HTMLElement | null) => {
+    const isVisibleFocusable = (el: HTMLElement | null | undefined): el is HTMLElement => {
+      if (!el || !el.isConnected || typeof el.focus !== 'function') return false;
+      return typeof window === 'undefined' || window.getComputedStyle(el).display !== 'none';
+    };
+    if (isVisibleFocusable(shareButtonRef.current)) {
+      shareButtonRef.current.focus();
+      return;
+    }
+    if (isVisibleFocusable(prevActive)) {
+      prevActive.focus();
+      return;
+    }
+    const moreBtn =
+      typeof document !== 'undefined'
+        ? document.querySelector<HTMLElement>('[data-testid="more-menu-button"]')
+        : null;
+    if (isVisibleFocusable(moreBtn)) {
+      moreBtn.focus();
+    }
+  }, []);
+
   useEffect(() => {
     if (!fallbackShareUrl) return;
     fallbackShareInputRef.current?.focus();
     fallbackShareInputRef.current?.select();
     const onEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setFallbackShareUrl(null);
-        shareButtonRef.current?.focus();
+        focusShareRestoreTarget();
       }
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [fallbackShareUrl]);
+  }, [fallbackShareUrl, focusShareRestoreTarget]);
 
   const closeFallbackShare = useCallback(() => {
     setFallbackShareUrl(null);
-    shareButtonRef.current?.focus();
-  }, []);
+    focusShareRestoreTarget();
+  }, [focusShareRestoreTarget]);
 
   const handleCopyShareLink = useCallback(async () => {
     if (isSharingRef.current) return;
@@ -75,9 +100,18 @@ export function useShareView({ fractalTypeRef, fractalViewsRef }: UseShareViewOp
 
     isSharingRef.current = true;
     try {
-      const hash = encodeViewHash(activeType, activeView);
+      const hash = encodeViewHash(activeType, {
+        ...activeView,
+        ...(navModeRef?.current === 'fly' ? { navMode: 'fly' as const } : {}),
+      });
       const win = typeof window !== 'undefined' ? window : null;
-      const shareUrl = win ? `${win.location.origin}${win.location.pathname}${hash}` : hash;
+      const shareUrl = win
+        ? win.location.origin && win.location.origin !== 'null'
+          ? `${win.location.origin}${win.location.pathname}${hash}`
+          : win.location.protocol === 'file:'
+            ? `${win.location.href.split('#')[0].split('?')[0]}${hash}`
+            : hash
+        : hash;
 
       const announceShare = (nextState: 'copied' | 'shared' | 'failed', message: string) => {
         if (copyTimerRef.current !== null) {
@@ -153,10 +187,7 @@ export function useShareView({ fractalTypeRef, fractalViewsRef }: UseShareViewOp
         } finally {
           field.remove();
           if (ok) {
-            const restoreTarget = shareButtonRef.current ?? prevActive;
-            if (restoreTarget && restoreTarget.isConnected && typeof restoreTarget.focus === 'function') {
-              restoreTarget.focus();
-            }
+            focusShareRestoreTarget(prevActive);
           }
         }
       }
@@ -171,7 +202,7 @@ export function useShareView({ fractalTypeRef, fractalViewsRef }: UseShareViewOp
     } finally {
       isSharingRef.current = false;
     }
-  }, [fractalTypeRef, fractalViewsRef]);
+  }, [focusShareRestoreTarget, fractalTypeRef, fractalViewsRef, navModeRef]);
 
   const [shareText, shareAriaLabel] = SHARE_UI[shareState];
 

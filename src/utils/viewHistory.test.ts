@@ -515,4 +515,36 @@ describe('viewHistory (V2 schema)', () => {
     // Oversized #v= hashes (> 2048 chars) are dropped cleanly
     expect(decodeViewHash(`#v=${'A'.repeat(2050)}`)).toBeNull();
   });
+
+  it('round-trips optional V2 navMode (m: 1 for fly), omits inspect default, and distinguishes waypoints by navMode', () => {
+    const cfg = FRACTAL_CONFIGS['0'];
+    const baseView = {
+      position: [0, 0, -4.16] as [number, number, number],
+      focusDist: 4.16,
+      rotation: [0, 0, 0, 1] as [number, number, number, number],
+      parameters: { qualityOffset: 0, ...cfg.parameters },
+      slicer: { ...cfg.slicer },
+    };
+
+    const flyHash = encodeViewHash(0, { ...baseView, navMode: 'fly' });
+    const flyDecoded = decodeViewHash(flyHash)!;
+    expect(flyDecoded.navMode).toBe('fly');
+    expect(flyDecoded.view.navMode).toBe('fly');
+
+    const inspectHash = encodeViewHash(0, { ...baseView, navMode: 'inspect' });
+    const inspectRaw = JSON.parse(
+      atob(inspectHash.slice(3).replace(/-/g, '+').replace(/_/g, '/')),
+    );
+    expect(inspectRaw.m).toBeUndefined();
+    expect(decodeViewHash(inspectHash)?.navMode).toBeUndefined();
+
+    // Invalid m values are safely ignored (default to inspect)
+    const badM = decodeViewHash(makeHash('{"v":2,"f":"mandelbulb","p":[0,0,-4],"d":4,"m":2}'));
+    expect(badM?.navMode).toBeUndefined();
+
+    const wpInspect = createWaypoint(0, baseView);
+    const wpFly = createWaypoint(0, { ...baseView, navMode: 'fly' });
+    expect(isWaypointDistinct(wpInspect, wpFly)).toBe(true);
+    expect(isWaypointDistinct(wpFly, wpFly)).toBe(false);
+  });
 });

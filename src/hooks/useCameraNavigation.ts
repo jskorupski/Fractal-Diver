@@ -42,6 +42,7 @@ interface UseCameraNavigationOptions {
   viewportSizeRef: React.MutableRefObject<{ width: number; height: number }>;
   reticleRef: React.RefObject<AnchorReticleHandle | null>;
   isUiFaded: boolean;
+  initialNavMode?: 'inspect' | 'fly';
   getActiveFocalLength: () => number;
   syncInsideForView: (
     type: number,
@@ -82,6 +83,7 @@ export function useCameraNavigation({
   viewportSizeRef,
   reticleRef,
   isUiFaded,
+  initialNavMode = 'inspect',
   getActiveFocalLength,
   syncInsideForView,
   patchFractalView,
@@ -91,7 +93,7 @@ export function useCameraNavigation({
   setKeyboardDragResetNonce,
   showNavNotice,
 }: UseCameraNavigationOptions) {
-  const [navMode, setNavMode] = useState<'inspect' | 'fly'>('inspect');
+  const [navMode, setNavMode] = useState<'inspect' | 'fly'>(initialNavMode);
   const navModeRef = useRef<'inspect' | 'fly'>(navMode);
   navModeRef.current = navMode;
 

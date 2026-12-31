@@ -27,6 +27,7 @@ import {
 } from '../utils/debugBridge';
 import {
   type DecodedViewHash,
+  type ViewNavMode,
   type ViewWaypoint,
   cameraNeedsGlide,
   createWaypoint,
@@ -76,6 +77,7 @@ interface UseFractalViewsOptions {
   resetTilesAndRef: () => void;
   onFractalChangedOverlays: () => void;
   onBeforeCameraJumpRef?: React.MutableRefObject<(() => void) | null>;
+  onRestoreNavModeRef?: React.MutableRefObject<((mode: ViewNavMode) => void) | null>;
 }
 
 /**
@@ -90,8 +92,9 @@ export function useFractalViews({
   resetTilesAndRef,
   onFractalChangedOverlays,
   onBeforeCameraJumpRef,
+  onRestoreNavModeRef,
 }: UseFractalViewsOptions) {
-  const navModeRef = useRef<'inspect' | 'fly'>('inspect');
+  const navModeRef = useRef<ViewNavMode>(bootView?.navMode ?? bootView?.view.navMode ?? 'inspect');
   const viewportSizeRef = useRef<{ width: number; height: number }>({
     width: typeof window !== 'undefined' ? window.innerWidth || 1 : 1,
     height: typeof window !== 'undefined' ? window.innerHeight || 1 : 1,
@@ -142,6 +145,12 @@ export function useFractalViews({
           bootView.view,
           bootView.view.parameters,
           withSlicerInvert(bootView.view.slicer, bootView.renderConfig ?? bootView.view.renderConfig),
+          undefined,
+          getCameraFocalLength(
+            bootView.navMode ?? bootView.view.navMode ?? 'inspect',
+            viewportSizeRef.current.width,
+            viewportSizeRef.current.height,
+          ),
         )
       : false,
   );
@@ -268,19 +277,25 @@ export function useFractalViews({
     });
   }, []);
 
-  const pushViewToHistory = useCallback((targetType: number, snapView?: FractalViewState) => {
-    if (!snapView) return;
-    const wp = createWaypoint(targetType, snapView);
-    const nextStack = pushWaypoint(viewHistoryRef.current, wp);
-    if (nextStack !== viewHistoryRef.current) {
-      viewHistoryRef.current = nextStack;
-      setViewHistory(nextStack);
-      if (redoHistoryRef.current.length > 0) {
-        redoHistoryRef.current = [];
-        setRedoHistory([]);
+  const pushViewToHistory = useCallback(
+    (targetType: number, snapView?: FractalViewState & { navMode?: ViewNavMode }) => {
+      if (!snapView) return;
+      const wp = createWaypoint(targetType, {
+        ...snapView,
+        navMode: snapView.navMode ?? navModeRef.current,
+      });
+      const nextStack = pushWaypoint(viewHistoryRef.current, wp);
+      if (nextStack !== viewHistoryRef.current) {
+        viewHistoryRef.current = nextStack;
+        setViewHistory(nextStack);
+        if (redoHistoryRef.current.length > 0) {
+          redoHistoryRef.current = [];
+          setRedoHistory([]);
+        }
       }
-    }
-  }, []);
+    },
+    [],
+  );
 
   const handleGestureWaypoint = useCallback(
     (snapView: FractalViewState) => {
@@ -299,11 +314,14 @@ export function useFractalViews({
         parameters: FractalViewState['parameters'];
         slicer: FractalViewState['slicer'];
         renderConfig?: RenderConfig;
+        navMode?: ViewNavMode;
       },
     ) => {
       if (!Object.prototype.hasOwnProperty.call(FRACTAL_CONFIGS, String(targetType))) return;
       const curType = fractalTypeRef.current;
       const curView = fractalViewsRef.current[curType];
+      const nextNavMode: ViewNavMode = nextView.navMode === 'fly' ? 'fly' : 'inspect';
+      const navModeChanged = nextNavMode !== navModeRef.current;
       const rotQuat = Array.isArray(nextView.rotation)
         ? new THREE.Quaternion(
             nextView.rotation[0],
@@ -315,6 +333,7 @@ export function useFractalViews({
 
       const needsGlide =
         targetType !== curType ||
+        navModeChanged ||
         !curView ||
         cameraNeedsGlide(curView, {
           position: nextView.position,
@@ -330,6 +349,11 @@ export function useFractalViews({
         setIsSettledQualityLocked(false);
       }
 
+      if (navModeChanged) {
+        navModeRef.current = nextNavMode;
+        onRestoreNavModeRef?.current?.(nextNavMode);
+      }
+
       if (targetType !== curType) {
         fractalTypeRef.current = targetType;
         setFractalType(targetType);
@@ -340,6 +364,12 @@ export function useFractalViews({
         { position: nextView.position, focusDist: nextView.focusDist, rotation: rotQuat },
         nextView.parameters,
         withSlicerInvert(nextView.slicer, nextView.renderConfig),
+        undefined,
+        getCameraFocalLength(
+          nextNavMode,
+          viewportSizeRef.current.width,
+          viewportSizeRef.current.height,
+        ),
       );
 
       patchFractalView(targetType, (existing) => ({
@@ -356,6 +386,7 @@ export function useFractalViews({
     },
     [
       onFractalChangedOverlays,
+      onRestoreNavModeRef,
       patchFractalView,
       setIsSettledQualityLocked,
       settleTimeRef,
@@ -380,7 +411,10 @@ export function useFractalViews({
       const curType = fractalTypeRef.current;
       const curView = fractalViewsRef.current[curType];
       if (curView) {
-        const nextDst = pushWaypoint(dstRef.current, createWaypoint(curType, curView));
+        const nextDst = pushWaypoint(
+          dstRef.current,
+          createWaypoint(curType, { ...curView, navMode: navModeRef.current }),
+        );
         dstRef.current = nextDst;
         setDst(nextDst);
       }
@@ -411,6 +445,7 @@ export function useFractalViews({
         pushViewToHistory(curType, curView);
       }
       onBeforeCameraJumpRef?.current?.();
+      isInsideFractalRef.current = false;
       setIsInsideFractal(false);
       resetTilesAndRef();
       startCameraTransition();
@@ -472,20 +507,31 @@ export function useFractalViews({
     if (!cfg || !curView) return;
     const { param1, param2, param3, baseColor, accentColor } = cfg.parameters;
     const resetParams = { qualityOffset: 0, param1, param2, param3, baseColor, accentColor };
+    const preservedInvert = Boolean(curView.renderConfig?.flags?.slicerInvert);
+    const resetRenderConfig: RenderConfig = {
+      ...DEFAULT_RENDER_CONFIG,
+      flags: { ...DEFAULT_RENDER_CONFIG.flags, slicerInvert: preservedInvert },
+    };
     const targetCandidate = createWaypoint(curType, {
       ...curView,
       parameters: resetParams,
-      renderConfig: DEFAULT_RENDER_CONFIG,
+      renderConfig: resetRenderConfig,
+      navMode: navModeRef.current,
     });
-    if (isWaypointDistinct(createWaypoint(curType, curView), targetCandidate)) {
+    if (
+      isWaypointDistinct(
+        createWaypoint(curType, { ...curView, navMode: navModeRef.current }),
+        targetCandidate,
+      )
+    ) {
       pushViewToHistory(curType, curView);
     }
-    updateCurrentView({ parameters: resetParams, renderConfig: DEFAULT_RENDER_CONFIG });
+    updateCurrentView({ parameters: resetParams, renderConfig: resetRenderConfig });
     syncInsideForView(
       curType,
       curView,
       { ...curView.parameters, ...resetParams },
-      withSlicerInvert(curView.slicer, DEFAULT_RENDER_CONFIG),
+      withSlicerInvert(curView.slicer, resetRenderConfig),
       interactiveIterationsRef.current,
     );
   }, [pushViewToHistory, syncInsideForView, updateCurrentView]);

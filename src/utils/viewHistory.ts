@@ -50,6 +50,8 @@ export interface ViewSlicer {
   axis: number;
 }
 
+export type ViewNavMode = 'inspect' | 'fly';
+
 export interface ViewWaypoint {
   fractalType: number;
   position: Vec3Tuple;
@@ -58,12 +60,14 @@ export interface ViewWaypoint {
   parameters: ViewParameters;
   slicer: ViewSlicer;
   renderConfig?: RenderConfig;
+  navMode?: ViewNavMode;
 }
 
 export interface DecodedViewHash {
   fractalType: number;
   fractalSlug: FractalSlug;
   renderConfig?: RenderConfig;
+  navMode?: ViewNavMode;
   view: {
     position: Vec3Tuple;
     focusDist: number;
@@ -73,6 +77,7 @@ export interface DecodedViewHash {
     parameters: ViewParameters;
     slicer: ViewSlicer;
     renderConfig?: RenderConfig;
+    navMode?: ViewNavMode;
   };
 }
 
@@ -192,6 +197,7 @@ export function createWaypoint(
     parameters: ViewParameters;
     slicer: ViewSlicer;
     renderConfig?: RenderConfig;
+    navMode?: ViewNavMode;
   },
 ): ViewWaypoint {
   return {
@@ -202,6 +208,7 @@ export function createWaypoint(
     parameters: { ...view.parameters, qualityOffset: view.parameters.qualityOffset ?? 0 },
     slicer: { ...view.slicer },
     ...(view.renderConfig ? { renderConfig: clampRenderConfig(view.renderConfig) } : {}),
+    ...(view.navMode === 'fly' ? { navMode: 'fly' as const } : {}),
   };
 }
 
@@ -229,6 +236,7 @@ function areDynamicParamsEqual(a: ViewParameters, b: ViewParameters): boolean {
 
 export function isWaypointDistinct(a: ViewWaypoint, b: ViewWaypoint): boolean {
   if (a.fractalType !== b.fractalType) return true;
+  if ((a.navMode === 'fly') !== (b.navMode === 'fly')) return true;
   if (
     a.slicer.enabled !== b.slicer.enabled ||
     a.slicer.axis !== b.slicer.axis ||
@@ -380,6 +388,7 @@ interface V2HashPayload {
   params?: Record<string, number>;
   s?: [0 | 1, 0 | 1 | 2 | 3, number];
   r?: V2RenderBlock;
+  m?: 1;
 }
 
 /**
@@ -395,6 +404,7 @@ export function encodeViewHash(
     parameters: ViewParameters;
     slicer: ViewSlicer;
     renderConfig?: RenderConfig;
+    navMode?: ViewNavMode;
   },
 ): string {
   const def = getFractalDefinition(isValidFractalId(fractalType) ? fractalType : 0);
@@ -492,6 +502,10 @@ export function encodeViewHash(
   }
   if (Object.keys(rBlock).length > 0) {
     payload.r = rBlock;
+  }
+
+  if (view.navMode === 'fly') {
+    payload.m = 1;
   }
 
   const json = JSON.stringify(payload);
@@ -662,10 +676,13 @@ export function decodeViewHash(rawHash: string): DecodedViewHash | null {
     rotation: rotQuat,
   });
 
+  const navMode: ViewNavMode | undefined = hasOwn(parsed, 'm') && parsed.m === 1 ? 'fly' : undefined;
+
   return {
     fractalType,
     fractalSlug: def.slug,
     ...(renderConfig ? { renderConfig } : {}),
+    ...(navMode ? { navMode } : {}),
     view: {
       position: synced.position,
       focusDist: synced.focusDist,
@@ -675,6 +692,7 @@ export function decodeViewHash(rawHash: string): DecodedViewHash | null {
       parameters,
       slicer,
       ...(renderConfig ? { renderConfig } : {}),
+      ...(navMode ? { navMode } : {}),
     },
   };
 }

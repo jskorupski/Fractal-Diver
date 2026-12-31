@@ -33,7 +33,7 @@ import { useWallpaperExport } from './hooks/useWallpaperExport';
 import { getCameraFocalLength, withSlicerInvert } from './utils/cpuFractalDE';
 import type { Df64KernelMode, GpuTierConfig } from './utils/gpuTier';
 import { resolveAdaptiveTheme } from './utils/theme';
-import { formatScaleReadout } from './utils/viewHistory';
+import { formatScaleReadout, type ViewNavMode } from './utils/viewHistory';
 
 export type {
   FractalDiverDebugBridge,
@@ -56,6 +56,7 @@ export default function App() {
 
   const onDragEndRef = useRef<(() => void) | null>(null);
   const onBeforeCameraJumpRef = useRef<(() => void) | null>(null);
+  const onRestoreNavModeRef = useRef<((mode: ViewNavMode) => void) | null>(null);
   const { isDragging, setIsDragging, draggingParam, setDraggingParam } = useGlobalDragCleanup({
     onDragEndRef,
   });
@@ -88,6 +89,7 @@ export default function App() {
     resetTilesAndRef: timing.resetTilesAndRef,
     onFractalChangedOverlays: handleFractalChangedOverlays,
     onBeforeCameraJumpRef,
+    onRestoreNavModeRef,
   });
 
   const viewport = useViewportDpr({
@@ -142,6 +144,7 @@ export default function App() {
     viewportSizeRef: viewport.viewportSizeRef,
     reticleRef,
     isUiFaded,
+    initialNavMode: bootView?.navMode ?? bootView?.view.navMode ?? 'inspect',
     getActiveFocalLength: views.getActiveFocalLength,
     syncInsideForView: views.syncInsideForView,
     patchFractalView: views.patchFractalView,
@@ -153,6 +156,10 @@ export default function App() {
   });
   views.syncViewContext(nav.navMode, viewport.viewportSize);
   onBeforeCameraJumpRef.current = () => nav.stopFlyHold(false);
+  onRestoreNavModeRef.current = (mode) => {
+    nav.navModeRef.current = mode;
+    nav.setNavMode(mode);
+  };
 
   const interaction = useFractalInteraction({
     fractalType: views.fractalType,
@@ -200,7 +207,11 @@ export default function App() {
     }
   };
 
-  const share = useShareView({ fractalTypeRef: views.fractalTypeRef, fractalViewsRef: views.fractalViewsRef });
+  const share = useShareView({
+    fractalTypeRef: views.fractalTypeRef,
+    fractalViewsRef: views.fractalViewsRef,
+    navModeRef: nav.navModeRef,
+  });
   const targetFocalLength = getCameraFocalLength(
     nav.navMode,
     viewport.viewportSize.width,
@@ -220,14 +231,24 @@ export default function App() {
     useFma: df64Kernel === 'fma',
   });
 
+  const handleBeforeHashRestore = useCallback(() => {
+    nav.stopFlyHold(false);
+    setIsDragging(false);
+    setDraggingParam(null);
+    views.setCameraJumpId((n) => n + 1);
+  }, [nav.stopFlyHold, setDraggingParam, setIsDragging, views.setCameraJumpId]);
+
   useViewPersistence({
     bootedFromSession,
     fractalTypeRef: views.fractalTypeRef,
     fractalViewsRef: views.fractalViewsRef,
     isCapturingRef: wallpaper.isCapturingRef,
+    navModeRef: nav.navModeRef,
+    viewHistoryRef: views.viewHistoryRef,
+    redoHistoryRef: views.redoHistoryRef,
     pushViewToHistory: views.pushViewToHistory,
     restoreDecodedView: views.restoreDecodedView,
-    onBeforeRestore: nav.stopFlyHold,
+    onBeforeRestore: handleBeforeHashRestore,
   });
 
   const { closeOverlays, setSlicerExpanded, setWorldPickerOpen, setOverflowOpen, setHelpOpen, setDebugExpanded, setUiHidden, handleOpenWorldPickerWithFocus } = overlays;
@@ -391,7 +412,7 @@ export default function App() {
     handleToggleSlicerPopover,
     handleWheel: interaction.handleWheel,
   });
-  useDebugBridge({ views, timing, viewport, overlays });
+  useDebugBridge({ views, timing, viewport, overlays, onBeforeCameraJumpRef });
 
   const { position, focusDist, parameters, slicer, renderConfig } = views.currentView;
   const performanceKnobs = useMemo(

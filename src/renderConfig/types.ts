@@ -281,7 +281,10 @@ export function diffRenderConfig(cfg: RenderConfig): RenderConfigDiff {
   if (norm.lighting.specPower !== defL.specPower) lightingDiff.specPower = norm.lighting.specPower;
   if (norm.lighting.specStrength !== defL.specStrength) lightingDiff.specStrength = norm.lighting.specStrength;
   if (norm.lighting.rimStrength !== defL.rimStrength) lightingDiff.rimStrength = norm.lighting.rimStrength;
-  if (Object.keys(lightingDiff).length > 0) diff.lighting = lightingDiff;
+  if (Object.keys(lightingDiff).length > 0) {
+    if (lightingDiff.keyDir) Object.freeze(lightingDiff.keyDir);
+    diff.lighting = Object.freeze(lightingDiff);
+  }
 
   const defM = DEFAULT_RENDER_CONFIG.material;
   const materialDiff: Partial<RenderMaterialConfig> = {};
@@ -289,7 +292,7 @@ export function diffRenderConfig(cfg: RenderConfig): RenderConfigDiff {
   if (norm.material.trapBias !== defM.trapBias) materialDiff.trapBias = norm.material.trapBias;
   if (norm.material.variationMix !== defM.variationMix) materialDiff.variationMix = norm.material.variationMix;
   if (norm.material.paletteMode !== defM.paletteMode) materialDiff.paletteMode = norm.material.paletteMode;
-  if (Object.keys(materialDiff).length > 0) diff.material = materialDiff;
+  if (Object.keys(materialDiff).length > 0) diff.material = Object.freeze(materialDiff);
 
   const defA = DEFAULT_RENDER_CONFIG.atmosphere;
   const atmosphereDiff: Partial<RenderAtmosphereConfig> = {};
@@ -299,15 +302,16 @@ export function diffRenderConfig(cfg: RenderConfig): RenderConfigDiff {
   if (norm.atmosphere.aoStrength !== defA.aoStrength) atmosphereDiff.aoStrength = norm.atmosphere.aoStrength;
   if (norm.atmosphere.fogColor !== defA.fogColor) atmosphereDiff.fogColor = norm.atmosphere.fogColor;
   if (norm.atmosphere.skyColor !== defA.skyColor) atmosphereDiff.skyColor = norm.atmosphere.skyColor;
-  if (Object.keys(atmosphereDiff).length > 0) diff.atmosphere = atmosphereDiff;
+  if (Object.keys(atmosphereDiff).length > 0) diff.atmosphere = Object.freeze(atmosphereDiff);
 
   const defF = DEFAULT_RENDER_CONFIG.flags;
   const flagsDiff: Partial<RenderFlagsConfig> = {};
   if (norm.flags.aoEnabled !== defF.aoEnabled) flagsDiff.aoEnabled = norm.flags.aoEnabled;
   if (norm.flags.fogEnabled !== defF.fogEnabled) flagsDiff.fogEnabled = norm.flags.fogEnabled;
   if (norm.flags.slicerInvert !== defF.slicerInvert) flagsDiff.slicerInvert = norm.flags.slicerInvert;
-  if (Object.keys(flagsDiff).length > 0) diff.flags = flagsDiff;
+  if (Object.keys(flagsDiff).length > 0) diff.flags = Object.freeze(flagsDiff);
 
+  Object.freeze(diff);
   if (cfg && typeof cfg === 'object') {
     diffRenderConfigCache.set(cfg, diff);
   }

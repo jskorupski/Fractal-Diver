@@ -7,7 +7,7 @@ import { renderHook, act } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { buildDefaultViewState, type FractalViewState } from '../utils/debugBridge';
 import { PWA_RELOAD_VIEW_STORAGE_KEY } from '../utils/pwa';
-import { encodeViewHash } from '../utils/viewHistory';
+import { createWaypoint, encodeViewHash, type ViewWaypoint } from '../utils/viewHistory';
 import { clearStaleViewHash, readBootView, useViewPersistence } from './useViewPersistence';
 
 describe('useViewPersistence', () => {
@@ -105,5 +105,38 @@ describe('useViewPersistence', () => {
 
     expect(onBeforeRestore).toHaveBeenCalledTimes(1);
     expect(restoreDecodedView).toHaveBeenCalledWith(0, expect.objectContaining({ focusDist: 1.5 }));
+  });
+
+  it('skips pushing curView on hashchange when decoded view matches adjacent Undo/Redo waypoint', () => {
+    const view0 = buildDefaultViewState('0');
+    const view4 = buildDefaultViewState('4');
+    const fractalTypeRef = { current: 0 };
+    const fractalViewsRef = { current: { 0: view0, 4: view4 } as Record<number, FractalViewState> };
+    const isCapturingRef = { current: false };
+    const viewHistoryRef = { current: [createWaypoint(4, view4)] as ViewWaypoint[] };
+    const redoHistoryRef = { current: [] as ViewWaypoint[] };
+    const pushViewToHistory = vi.fn();
+    const restoreDecodedView = vi.fn();
+
+    renderHook(() =>
+      useViewPersistence({
+        bootedFromSession: false,
+        fractalTypeRef,
+        fractalViewsRef,
+        isCapturingRef,
+        viewHistoryRef,
+        redoHistoryRef,
+        pushViewToHistory,
+        restoreDecodedView,
+      }),
+    );
+
+    window.history.replaceState(null, '', `/${encodeViewHash(4, view4)}`);
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+
+    expect(pushViewToHistory).not.toHaveBeenCalled();
+    expect(restoreDecodedView).toHaveBeenCalledWith(4, expect.any(Object));
   });
 });

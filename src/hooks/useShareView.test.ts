@@ -151,4 +151,51 @@ describe('useShareView', () => {
     expect(result.current.fallbackShareUrl).toBeNull();
     expect(result.current.shareState).toBe('idle');
   });
+
+  it('encodes fly navMode, prevents Escape propagation from fallback popover, and skips hidden shareButtonRef on mobile', async () => {
+    delete (navigator as unknown as Record<string, unknown>).share;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+    (document as unknown as { execCommand: unknown }).execCommand = vi.fn().mockReturnValue(false);
+
+    const hiddenShareBtn = document.createElement('button');
+    hiddenShareBtn.style.display = 'none';
+    const moreBtn = document.createElement('button');
+    moreBtn.setAttribute('data-testid', 'more-menu-button');
+    document.body.append(hiddenShareBtn, moreBtn);
+
+    try {
+      const viewsRef: { current: Record<number, FractalViewState> } = {
+        current: { 0: buildDefaultViewState('0') },
+      };
+      const typeRef = { current: 0 };
+      const navModeRef = { current: 'fly' as const };
+      const { result } = renderHook(() =>
+        useShareView({ fractalTypeRef: typeRef, fractalViewsRef: viewsRef, navModeRef }),
+      );
+      result.current.shareButtonRef.current = hiddenShareBtn;
+
+      await act(async () => {
+        await result.current.handleCopyShareLink();
+      });
+
+      const sharedUrl = result.current.fallbackShareUrl!;
+      const token = sharedUrl.split('#v=')[1];
+      const payload = JSON.parse(atob(token.replace(/-/g, '+').replace(/_/g, '/')));
+      expect(payload.m).toBe(1);
+
+      const escEvent = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+      act(() => {
+        window.dispatchEvent(escEvent);
+      });
+      expect(escEvent.defaultPrevented).toBe(true);
+      expect(result.current.fallbackShareUrl).toBeNull();
+      expect(document.activeElement).toBe(moreBtn);
+    } finally {
+      hiddenShareBtn.remove();
+      moreBtn.remove();
+    }
+  });
 });
