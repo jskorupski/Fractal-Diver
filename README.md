@@ -39,7 +39,7 @@ Switch between six distinct mathematical structures anytime from the bottom dock
   - **Light**: Split into **Key** (**Key Intensity**, **Fill Intensity**, **Ambient**, **Exposure**) and **Fine** (**Specular**, **Spec Power**, **Rim Light**) sub-views.
   - **Atmos**: **Ambient Occlusion** toggle + **AO Strength**, and **Distance Fog** toggle + **Fog Density** / **Fog Start**.
   Dragging any slider dissolves the surrounding panel chrome so the live fractal stays unobstructed.
-- **Undo / Redo, V2 Shareable Links & Native Wallpapers**: Step backward and forward through your exploration history, share exact deep-zoom discoveries with a compact V2 `#v=` link (preserving coordinates, sculpted shape, lighting/atmosphere settings, colors, and slice plane), or save supersampled **JPEG wallpapers** matched to your screen's native resolution.
+- **Undo / Redo, V2 Shareable Links & Native Wallpapers**: Step backward and forward through your exploration history, share exact deep-zoom discoveries with a compact V2 `#v=` link (preserving coordinates, navigation mode, sculpted shape, lighting/atmosphere settings, colors, and slice plane/invert), or save supersampled **JPEG wallpapers** matched to your screen's native resolution (with an on-screen save prompt on iOS Safari after long renders).
 - **Works Offline (PWA)**: Install Fractal Diver to your home screen or desktop to launch and explore offline.
 
 ---

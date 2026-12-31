@@ -47,10 +47,10 @@ npm run probe:catalog -- --out-dir <appDataDir>/brain/<conversation-id>/scratch/
 # Ad-hoc camera/parameter/panel check for a new fractal or UI control
 npm run probe:ui -- --view-json '{"fractalType":4,"zoom":0.27,"offset":[-3.0,0.08,2.3]}' --panels params --viewports desktop --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
 
-# Full preset matrix across all scenes (incl. deep, view-peel, fly, share-restore) and viewports (use --viewports responsive for mobile + 844x390 mobile-landscape + desktop)
-npm run probe:ui -- --scene catalog,parameters,slicer,debug,deep,view-peel,fly,share-restore,select-open --viewports all --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
+# Full preset matrix across all scenes (incl. overflow-open, help-dialog, deep, view-peel, fly, share-restore) and viewports (use --viewports responsive for mobile + 844x390 mobile-landscape + desktop; add --verify-regressions for DebugPanel/Escape/Fly m:1/Sculpt Reset checks)
+npm run probe:ui -- --scene catalog,parameters,slicer,debug,overflow-open,help-dialog,deep,view-peel,fly,share-restore,select-open --viewports all --verify-regressions --out-dir <appDataDir>/brain/<conversation-id>/scratch/ui-probe
 
-# Bundle byte audit, 0-RAF idle sleep, drag-start/Fly FPS, DF64/TF72 kernel badge smoke check (0/1/2/5), and 6-fractal live WebGPU precision audit
+# Bundle byte audit, 0-RAF idle sleep, drag-start/Fly FPS, DF64/TF72 kernel badge smoke check (0/1/2/4/5), and 6-fractal live WebGPU precision audit
 npm run probe:perf -- --out <appDataDir>/brain/<conversation-id>/scratch/perf-report.json
 ```
 
@@ -59,7 +59,7 @@ The harness ([`scripts/lib/agent-harness.ts`](../../../scripts/lib/agent-harness
 2. Wait until `isSettledQualityLocked === true && settleTime >= 0.99` plus 3 animation frames so WebGPU exponential camera damping and settled refinement finish before capturing.
 3. Audit horizontal overflow (`scrollWidth <= innerWidth`), `<main>`/`<header>`/`<h1>` landmarks, `<canvas>` coverage, control/listbox viewport containment, panel collisions, and zero app console/page/request errors — **including Chrome WebGPU/WGSL `console.warn` validation failures** (`isWebGpuValidationWarning`, since Chromium logs WGSL parse errors & invalid shader/pipeline warnings at `warning` level rather than `error`, ignoring offline GA4 tag requests).
 4. Measure center-region `nonBlackRatio` and `lumaStdDev` per screenshot (`blackout` fails strict mode when `< 2%` lit pixels) and write `<prefix>probe-contact-sheet.png` whenever `>= 2` screenshots are captured so you can visually inspect every view with a single `read_file` call.
-5. Verify end-to-end PWA Service Worker precaching, `context.setOffline(true)` cold-reload WebGPU settle, and offline V2 (`v: 2`) `#v=` shared URL restoration (`verifyPwaOfflineReadiness` — skip with `--skip-pwa-check`).
+5. Verify end-to-end PWA Service Worker precaching, `context.setOffline(true)` cold-reload WebGPU settle, and offline V2 (`v: 2`) `#v=` shared URL restoration including `slicerInvert: true` and `m: 1` Fly mode (`verifyPwaOfflineReadiness` — skip with `--skip-pwa-check`).
 
 ---
 
@@ -80,7 +80,7 @@ Outputs in `public/`:
 - `og-image.jpg` (`1200x630` JPEG, encoded `<= 240 KB` cleanly under WhatsApp's `300 KB` limit, showing the warm sandstone/bronze-gold Julia spiral macro framed with Copperplate Folio double-hairline borders, corner registration marks, Title Lockup A `Fractal` *`Diver`* wordmark, sharp capability tags, and bottom-right mini toolbar preview).
 - `<out-dir>/launcher-and-og-preview.png` verification contact sheet for visual inspection.
 
-After regenerating assets, rebuild `dist/` (`npm run build`) and verify with `npm test` (`src/seo.test.ts` checks HTML/OG/Twitter/JSON-LD, `manifest.webmanifest`, binary ICO/PNG/JPEG dimensions & size limits, and `REPO-PORTABILITY-01`).
+After regenerating assets, rebuild `dist/` (`npm run build`) and verify with `npm test` (`src/seo.test.ts` checks HTML/OG/Twitter/JSON-LD, `manifest.webmanifest` `"id": "/"`, binary ICO/PNG/JPEG dimensions & size limits, and `REPO-PORTABILITY-01`).
 
 ---
 
