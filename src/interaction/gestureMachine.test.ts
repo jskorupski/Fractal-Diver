@@ -263,4 +263,78 @@ describe('interaction/gestureMachine', () => {
     const wz = ffEff.find((e) => e.type === 'wheelZoom') as { type: 'wheelZoom'; rawDelta: number };
     expect(wz.rawDelta).toBeCloseTo(3 * 32 * 0.001, 6);
   });
+
+  it('covers 3+ touch cancellation, staggered 1-finger move >14px/throttle, idle/throttled mousemove, Alt toggle, and dblclick modifiers', () => {
+    // 3+ touches cancel tap & twoFingerTap tracking
+    const s3 = createInitialGestureState();
+    transitionTouchSessionStart(s3, [{ x: 100, y: 100 }, { x: 200, y: 100 }], 1000, false);
+    expect(s3.twoFingerTap).not.toBeNull();
+    transitionTouchSessionStart(
+      s3,
+      [{ x: 100, y: 100 }, { x: 200, y: 100 }, { x: 300, y: 100 }],
+      1010,
+      false,
+    );
+    expect(s3.maxTouchesInGesture).toBe(3);
+    expect(s3.gestureHadMotion).toBe(true);
+    expect(s3.tapStart).toBeNull();
+    expect(s3.twoFingerTap).toBeNull();
+
+    // Staggered 1-finger move > 14px breaks twoFingerTap window and orbits; < 16ms throttles
+    const sStag = createInitialGestureState();
+    transitionTouchSessionStart(sStag, [{ x: 100, y: 100 }, { x: 200, y: 100 }], 2000, false);
+    transitionTouchEnd(sStag, [{ x: 100, y: 100 }], { x: 200, y: 100 }, 2030);
+    const moveBreak = transitionTouchMove(sStag, [{ x: 130, y: 100 }], 2060);
+    expect(sStag.twoFingerTap?.moved).toBe(true);
+    expect(sStag.gestureHadMotion).toBe(true);
+    expect(moveBreak.some((e) => e.type === 'orbit')).toBe(true);
+    expect(transitionTouchMove(sStag, [{ x: 145, y: 100 }], 2065)).toEqual([]);
+
+    // Idle mousemove returns []; throttled mousemove returns []; Alt toggle emits clearOrbitSession
+    const sm = createInitialGestureState();
+    expect(
+      transitionMouseMove(
+        sm,
+        { isInteracting: false, isTrusted: true, buttons: 1, clientX: 500, clientY: 500, shiftKey: false, altKey: false },
+        3000,
+      ),
+    ).toEqual([]);
+    transitionMouseDown(sm, { button: 0, clientX: 500, clientY: 500, shiftKey: false, altKey: false });
+    const m1 = transitionMouseMove(
+      sm,
+      { isInteracting: true, isTrusted: true, buttons: 1, clientX: 510, clientY: 500, shiftKey: false, altKey: false },
+      3050,
+    );
+    expect(m1.some((e) => e.type === 'orbit')).toBe(true);
+    expect(
+      transitionMouseMove(
+        sm,
+        { isInteracting: true, isTrusted: true, buttons: 1, clientX: 515, clientY: 500, shiftKey: false, altKey: false },
+        3055,
+      ),
+    ).toEqual([]);
+    const mAlt = transitionMouseMove(
+      sm,
+      { isInteracting: true, isTrusted: true, buttons: 1, clientX: 525, clientY: 500, shiftKey: false, altKey: true },
+      3080,
+    );
+    expect(mAlt.some((e) => e.type === 'clearOrbitSession')).toBe(true);
+    expect(sm.wasAltOrbit).toBe(true);
+
+    // Double-click guards for non-left button & modifiers
+    expect(
+      transitionDoubleClick(
+        sm,
+        { button: 2, clientX: 500, clientY: 500, altKey: false, shiftKey: false, ctrlKey: false, metaKey: false },
+        4000,
+      ),
+    ).toEqual([]);
+    expect(
+      transitionDoubleClick(
+        sm,
+        { button: 0, clientX: 500, clientY: 500, altKey: false, shiftKey: true, ctrlKey: false, metaKey: false },
+        4000,
+      ),
+    ).toEqual([]);
+  });
 });

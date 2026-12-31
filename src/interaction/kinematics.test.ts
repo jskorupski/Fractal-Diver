@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { FRACTAL_CONFIGS } from '../constants/fractals';
 import { INSPECT_FOCAL_LENGTH, type OrbitSessionResult, cameraToLegacy } from '../camera/state';
+import { getPrecisionMinFocusDist } from '../math/precision';
 import {
   type ViewportBounds,
   canReuseStickyOrbitSession,
@@ -569,5 +570,136 @@ describe('interaction/kinematics', () => {
         view.slicer,
       )?.session.idealPosition,
     ).toBeUndefined();
+  });
+
+  it('guards non-finite/null inputs, clamps partial precision zoom & slicer rollback, and preserves 1e10x drift stability', () => {
+    const view = makeBulbView();
+
+    // Non-finite dx/dy & null viewObj guards
+    expect(
+      stepDepthLockedPan({
+        current: view,
+        fractalType: 0,
+        dx: Number.NaN,
+        dy: 10,
+        pointerX: 640,
+        pointerY: 360,
+        viewport: VIEWPORT,
+        focalLength: INSPECT_FOCAL_LENGTH,
+        panDepth: 2.0,
+        lastPointerPos: null,
+      }).view,
+    ).toBe(view);
+
+    expect(
+      stepContextAwareOrbit({
+        current: view,
+        fractalType: 0,
+        dx: 10,
+        dy: Number.POSITIVE_INFINITY,
+        inputKind: 'mouse',
+        viewport: VIEWPORT,
+        focalLength: INSPECT_FOCAL_LENGTH,
+        orbitSession: null,
+        navMode: 'inspect',
+        wasInside: false,
+        sessionUpSign: 1,
+      }).view,
+    ).toBe(view);
+
+    expect(
+      resolveDiveWithInterior({
+        viewObj: null,
+        fractalType: 0,
+        clientX: 640,
+        clientY: 360,
+        viewport: VIEWPORT,
+        focalLength: INSPECT_FOCAL_LENGTH,
+        lastPointerPos: null,
+        navMode: 'inspect',
+      }),
+    ).toBeNull();
+
+    // Partial precision clamp scaling on zoom-in just above precisionMinD
+    const nearMinD = getPrecisionMinFocusDist(0, [0, 0, -1.104]);
+    const aboveMinView = makeBulbView([0, 0, -1.104 - nearMinD * 1.15], nearMinD * 1.15);
+    const clampedZoom = stepPowersOfTenZoom({
+      current: aboveMinView,
+      fractalType: 0,
+      rawDelta: 1.5,
+      pointerX: 640,
+      pointerY: 360,
+      isSyntheticEvent: false,
+      viewport: VIEWPORT,
+      focalLength: INSPECT_FOCAL_LENGTH,
+      lastPointerPos: null,
+      deps: { probeRay64: () => ({ hit: true, dist: nearMinD * 1.15, steps: 8, exhausted: false }) },
+    });
+    expect(clampedZoom.focusDist).toBeGreaterThanOrEqual(nearMinD);
+    expect(Number.isFinite(clampedZoom.position[2])).toBe(true);
+
+    // Near-wall slicer zoom rollback: starting just in front of z=0 cut plane never crosses z>=0
+    const slicedNear = makeBulbView([0, 0, -0.002], 1.0);
+    slicedNear.slicer = { enabled: true, axis: 2, offset: 0 };
+    const rolled = stepPowersOfTenZoom({
+      current: slicedNear,
+      fractalType: 0,
+      rawDelta: 0.4,
+      pointerX: 640,
+      pointerY: 360,
+      isSyntheticEvent: false,
+      viewport: VIEWPORT,
+      focalLength: INSPECT_FOCAL_LENGTH,
+      lastPointerPos: null,
+    });
+    expect(rolled.position[2]).toBeLessThan(0);
+
+    // Deep 1e10x multi-step orbit + pan + zoom loop preserves finite coords & unit quaternion
+    let deepView = makeBulbView([0.05, 0.05, -0.9854886466 - 5e-10], 5e-10);
+    for (let i = 0; i < 6; i++) {
+      const orb = stepContextAwareOrbit({
+        current: deepView,
+        fractalType: 0,
+        dx: i % 2 === 0 ? 18 : -18,
+        dy: i % 2 === 0 ? 10 : -10,
+        inputKind: 'mouse',
+        viewport: VIEWPORT,
+        focalLength: INSPECT_FOCAL_LENGTH,
+        orbitSession: null,
+        navMode: 'inspect',
+        wasInside: false,
+        sessionUpSign: 1,
+      });
+      deepView = orb.view;
+      const pan = stepDepthLockedPan({
+        current: deepView,
+        fractalType: 0,
+        dx: i % 2 === 0 ? 12 : -12,
+        dy: i % 2 === 0 ? -8 : 8,
+        pointerX: 640,
+        pointerY: 360,
+        viewport: VIEWPORT,
+        focalLength: INSPECT_FOCAL_LENGTH,
+        panDepth: null,
+        lastPointerPos: null,
+      });
+      deepView = pan.view;
+      deepView = stepPowersOfTenZoom({
+        current: deepView,
+        fractalType: 0,
+        rawDelta: i % 2 === 0 ? 0.08 : -0.08,
+        pointerX: 640,
+        pointerY: 360,
+        isSyntheticEvent: false,
+        viewport: VIEWPORT,
+        focalLength: INSPECT_FOCAL_LENGTH,
+        lastPointerPos: null,
+      });
+    }
+    expect(deepView.position.every(Number.isFinite)).toBe(true);
+    expect(Number.isFinite(deepView.focusDist)).toBe(true);
+    expect(deepView.rotation.length()).toBeCloseTo(1.0, 12);
+    expect(deepView.focusDist).toBeGreaterThan(1e-12);
+    expect(deepView.focusDist).toBeLessThan(1e-7);
   });
 });

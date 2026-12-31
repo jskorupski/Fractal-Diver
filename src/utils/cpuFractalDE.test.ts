@@ -7,7 +7,8 @@ import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { FRACTAL_CONFIGS, FRACTAL_PARAM_SPECS } from '../constants/fractals';
 import { prepareFractalDE64 } from '../fractals/cpu';
-import { readCameraState, writeSyncedCamera } from '../camera/state';
+import { clampZoom, normalizeQuaternion, readCameraState, writeSyncedCamera } from '../camera/state';
+import { computeViewPeelRaySkip, withSlicerInvert } from '../camera/slicer';
 import { splitVec3To3LimbsInto, type ThreeLimbVec3 } from '../math/precision';
 import {
   MIN_FOCUS_DIST,
@@ -739,18 +740,17 @@ describe('cpuFractalDE', () => {
         mboxCfg.defaultInteractiveIterations,
         mboxCfg.slicer
       );
-      if (mboxDive) {
-        expect(
-          evalClearance64(
-            4,
-            mboxDive.cam.position,
-            mboxDive.cam.focusDist,
-            mboxCfg.parameters,
-            mboxCfg.defaultInteractiveIterations,
-            mboxCfg.slicer
-          )
-        ).toBeGreaterThan(0.015 * mboxDive.cam.focusDist);
-      }
+      expect(mboxDive).not.toBeNull();
+      expect(
+        evalClearance64(
+          4,
+          mboxDive!.cam.position,
+          mboxDive!.cam.focusDist,
+          mboxCfg.parameters,
+          mboxCfg.defaultInteractiveIterations,
+          mboxCfg.slicer
+        )
+      ).toBeGreaterThan(0.015 * mboxDive!.cam.focusDist);
     });
 
     it('clamps extreme DE parameters and normalizes unnormalized quaternions in resolveOrbitSession / probeRay64', () => {
@@ -1354,9 +1354,8 @@ describe('cpuFractalDE', () => {
         bulbCfg.defaultInteractiveIterations,
         bulbCfg.slicer
       );
-      if (deepDiveRes) {
-        expect(deepDiveRes.cam.focusDist).toBeLessThan(1e-6);
-      }
+      expect(deepDiveRes).not.toBeNull();
+      expect(deepDiveRes!.cam.focusDist).toBeLessThan(1e-6);
 
       // Horizon-stabilized rotation produces zero holonomy roll across a closed yaw/pitch loop
       let qLoop = new THREE.Quaternion();
@@ -2472,10 +2471,8 @@ describe('cpuFractalDE', () => {
         { enabled: true, axis: 3, offset: -0.2, invert: false },
         { focalLength: 0.9 },
       );
-      // Either finds a valid interior chamber behind peel plane with disableSlicer:true or returns null safely
-      if (stepPeel) {
-        expect(stepPeel.disableSlicer).toBe(true);
-      }
+      expect(stepPeel).not.toBeNull();
+      expect(stepPeel!.disableSlicer).toBe(true);
 
       // Fly focalLength propagates cleanly to computeZoomInTarget cross-rays on a sky-center tunnel
       const zoomFly = computeZoomInTarget(
@@ -2490,7 +2487,9 @@ describe('cpuFractalDE', () => {
         { enabled: false, axis: 2, offset: 0 },
         0.7,
       );
-      expect(zoomFly === null || Number.isFinite(zoomFly.focusDist)).toBe(true);
+      expect(zoomFly).not.toBeNull();
+      expect(Number.isFinite(zoomFly!.focusDist)).toBe(true);
+      expect(zoomFly!.focusDist).toBeLessThan(2.5);
     });
 
     it('keeps Apollonian Fit idempotent & upright, pins View Peel cut plane on zoom/dive, aligns Fly/Strafe speed, and skips NaN offset caching', () => {
@@ -2650,6 +2649,166 @@ describe('cpuFractalDE', () => {
       synced.offset.z = 10.0;
       const read2 = readCameraState(synced);
       expect(read2.position[0]).toBeCloseTo(2.0, 9);
+    });
+
+    it('covers withSlicerInvert mismatch, Fly+ViewPeel+invert matrix, world-slice rib/fallback, Fit/Exit fallbacks, and raymarch edge guards', () => {
+      const bulbCfg = FRACTAL_CONFIGS['0'];
+      const apolCfg = FRACTAL_CONFIGS['5'];
+      const mengerCfg = FRACTAL_CONFIGS['1'];
+
+      // 1. withSlicerInvert allocates only when renderConfig.flags.slicerInvert differs from slicer.invert
+      const baseSl = { enabled: true, axis: 2, offset: 0, invert: false };
+      expect(withSlicerInvert(baseSl, { flags: { slicerInvert: false } })).toBe(baseSl);
+      const flippedSl = withSlicerInvert(baseSl, { flags: { slicerInvert: true } });
+      expect(flippedSl).not.toBe(baseSl);
+      expect(flippedSl.invert).toBe(true);
+
+      // 2. Combined Fly + View Peel + slicerInvert across Fly/Strafe/Dive/StepInside
+      const flyPeelInv = { enabled: true, axis: 3, offset: 0, invert: true };
+      const flyCam: CameraState64 = {
+        position: [0, 0, -getHomeFocusDist(0)],
+        rotation: new THREE.Quaternion(),
+        focusDist: getHomeFocusDist(0),
+        focalLength: 0.9,
+      };
+      const fStep = computeFlyStep(0, flyCam, 1, 0.18, bulbCfg.parameters, 14, flyPeelInv, { focalLength: 0.9 });
+      const sStep = computeStrafeStep(0, flyCam, 1, 0.18, bulbCfg.parameters, 14, flyPeelInv, { focalLength: 0.9 });
+      expect(fStep).not.toBeNull();
+      expect(sStep).not.toBeNull();
+      expect(fStep!.cam.position.every(Number.isFinite)).toBe(true);
+      expect(sStep!.cam.position.every(Number.isFinite)).toBe(true);
+      expect(fStep!.cam.rotation.length()).toBeCloseTo(1, 12);
+
+      const dPeelInv = computeDiveTarget(0, flyCam, [0, 0, 1], bulbCfg.parameters, 14, flyPeelInv, true, 0.9);
+      expect(dPeelInv === null || dPeelInv.cam.position.every(Number.isFinite)).toBe(true);
+
+      const siPeelInv = computeStepInsideTarget(0, flyCam, [0, 0, 1], bulbCfg.parameters, 14, flyPeelInv, { focalLength: 0.9 });
+      expect(siPeelInv === null || siPeelInv.cam.position.every(Number.isFinite)).toBe(true);
+
+      // 3. Apollonian computeExitInteriorTarget non-+Z fallback & finite home fallback
+      const backRot = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+      const apolExit = computeExitInteriorTarget(
+        5,
+        { position: [0.3, 0.3, 0.3], rotation: backRot, focusDist: 0.5 },
+        apolCfg.parameters,
+        14,
+        { enabled: false, axis: 2, offset: 0 },
+      );
+      expect(apolExit).not.toBeNull();
+      expect(apolExit!.restoreSlicer?.enabled).toBe(true);
+      expect(getCameraBasis(apolExit!.cam.rotation).forward.z).toBeGreaterThan(0.25);
+
+      // 4. Apollonian computeFitEscapeTarget X/Y inverted + View Peel axis=3
+      for (const axis of [0, 1] as const) {
+        const fitAx = computeFitEscapeTarget(
+          5,
+          { position: [0, 0, -2], rotation: new THREE.Quaternion(), focusDist: 1.0 },
+          apolCfg.parameters,
+          14,
+          { enabled: true, axis, offset: 0, invert: true },
+        );
+        expect(fitAx).not.toBeNull();
+        const fwd = getCameraBasis(fitAx!.cam.rotation).forward;
+        expect(axis === 0 ? fwd.x : fwd.y).toBeLessThan(-0.9);
+      }
+      const fitPeel = computeFitEscapeTarget(
+        5,
+        { position: [0, 0, -1.0], rotation: new THREE.Quaternion(), focusDist: 1.0 },
+        apolCfg.parameters,
+        14,
+        { enabled: true, axis: 3, offset: 0, invert: false },
+      );
+      expect(fitPeel).not.toBeNull();
+      expect(fitPeel!.cam.focusDist).toBeCloseTo(getHomeFocusDist(5), 6);
+
+      // 5. computeFlyStep open-space nextTravel probe & backward macro grow
+      const openFly = computeFlyStep(
+        0,
+        { position: [0, 0, -4.5], rotation: new THREE.Quaternion(), focusDist: 0.5 },
+        -1,
+        0.18,
+        bulbCfg.parameters,
+        12,
+        { enabled: false, axis: 2, offset: 0 },
+      );
+      expect(openFly).not.toBeNull();
+      expect(openFly!.cam.focusDist).toBeGreaterThan(0.5);
+
+      // 6. raymarch.ts Vec3 object inputs, non-finite guards, View Peel missedMaxDist, and hitT < nearClip retry
+      const objHit = probeRay64(
+        0,
+        { x: 0, y: 0, z: -4.16 },
+        { x: 0, y: 0, z: 1 },
+        4.16,
+        bulbCfg.parameters,
+        12,
+        bulbCfg.slicer,
+      );
+      expect(objHit.hit).toBe(true);
+
+      const nanRay = probeRay64(
+        0,
+        [Number.NaN, 0, -4],
+        [0, 0, 1],
+        4,
+        bulbCfg.parameters,
+        12,
+        bulbCfg.slicer,
+      );
+      expect(nanRay.hit).toBe(false);
+      expect(nanRay.steps).toBe(0);
+
+      const missedPeel = computeViewPeelRaySkip(
+        0,
+        0,
+        -10,
+        0,
+        0,
+        1,
+        { origin: [0, 0, -10], forward: [0, 0, 1], depth: 100 },
+        1,
+        0.0008,
+        50,
+        false,
+      );
+      expect(missedPeel.missedMaxDist).toBeGreaterThan(50);
+
+      const peelMissProbe = probeRay64(
+        0,
+        [0, 0, -10],
+        [0, 0, 1],
+        5,
+        bulbCfg.parameters,
+        12,
+        {
+          enabled: true,
+          axis: 3,
+          offset: 0,
+          invert: false,
+          viewPlane: { origin: [0, 0, -10], forward: [0, 0, 1], depth: 100 },
+        },
+        { maxDistWorld: 50 },
+      );
+      expect(peelMissProbe.hit).toBe(false);
+      expect(peelMissProbe.steps).toBe(0);
+
+      // 7. World-slice thin-rib forward fly on Menger stays finite & open-space
+      const mengerSlicedFly = computeFlyStep(
+        1,
+        { position: [0.35, 0.35, -1.02], rotation: new THREE.Quaternion(), focusDist: 1.0 },
+        1,
+        0.18,
+        mengerCfg.parameters,
+        14,
+        { enabled: true, axis: 2, offset: 0 },
+      );
+      expect(mengerSlicedFly === null || mengerSlicedFly.cam.position.every(Number.isFinite)).toBe(true);
+
+      // 8. state.ts clampZoom / zero-length quaternion edge guards
+      expect(clampZoom(Number.NaN)).toBe(1.0);
+      expect(clampZoom(-5)).toBe(MIN_ZOOM);
+      expect(clampZoom(Number.POSITIVE_INFINITY)).toBe(MAX_ZOOM);
+      expect(normalizeQuaternion(new THREE.Quaternion(0, 0, 0, 0)).w).toBe(1);
     });
   });
 });

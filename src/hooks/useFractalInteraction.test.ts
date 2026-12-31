@@ -3064,4 +3064,270 @@ describe('useFractalInteraction', () => {
     rerender({ interacting: true, view: views[0], kbNonce: 1 });
     expect(result.current.lastActualMoveTimeRef.current).toBe(99999);
   });
+
+  it('recovers active mouse drags on blur/visibilitychange/mouseup and exercises currentView-less dive, 3+ touch, navMode flip, and Alt toggle', () => {
+    const cfg = FRACTAL_CONFIGS['0'];
+    const ctx = setupHook({ fractalType: 0, viewport: { width: 1280, height: 720 } });
+
+    // 1. Active mouse drag recovery via window.blur, visibilitychange, and primary window.mouseup
+    act(() => {
+      ctx.hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    ctx.setIsInteracting.mockClear();
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    expect(ctx.setIsInteracting).toHaveBeenCalledWith(false);
+
+    // visibilitychange hidden=false keeps drag active; hidden=true cancels it
+    const origHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    let hiddenVal = false;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hiddenVal });
+    try {
+      act(() => {
+        ctx.hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+      });
+      ctx.setIsInteracting.mockClear();
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(ctx.setIsInteracting).not.toHaveBeenCalledWith(false);
+
+      hiddenVal = true;
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(ctx.setIsInteracting).toHaveBeenCalledWith(false);
+    } finally {
+      if (origHidden) Object.defineProperty(document, 'hidden', origHidden);
+    }
+
+    // Primary mouseup on window ends drag cleanly
+    act(() => {
+      ctx.hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    ctx.setIsInteracting.mockClear();
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
+    });
+    expect(ctx.setIsInteracting).toHaveBeenCalledWith(false);
+
+    // 2. Synthetic mousemove containing touches is ignored
+    act(() => {
+      ctx.hook.result.current.handleMouseDown({ button: 0, clientX: 640, clientY: 360 } as unknown as ReactMouseEvent);
+    });
+    const posBeforeTouchMouse = [...ctx.getState().view.position!];
+    currentTime += 30;
+    act(() => {
+      ctx.hook.result.current.handleMouseMove({
+        touches: [{ clientX: 700, clientY: 360 }],
+        clientX: 700,
+        clientY: 360,
+        buttons: 1,
+      } as unknown as ReactMouseEvent);
+    });
+    expect(ctx.getState().view.position).toEqual(posBeforeTouchMouse);
+
+    // Alt toggle mid-drag clears orbit session and continues orbiting cleanly
+    currentTime += 30;
+    act(() => {
+      ctx.hook.result.current.handleMouseMove({
+        clientX: 670,
+        clientY: 360,
+        shiftKey: false,
+        altKey: true,
+        buttons: 1,
+      } as unknown as ReactMouseEvent);
+    });
+    act(() => {
+      ctx.hook.result.current.handleMouseUp();
+    });
+
+    // 3. currentView-omitted double-click dive fallback (executes L432-453) + sky miss no-op
+    let diveViews: Record<number, TestViewState> = {
+      0: {
+        ...cameraToLegacy({
+          position: [0, 0, -5.0 / cfg.zoom],
+          rotation: new THREE.Quaternion().setFromEuler(cfg.rotation),
+          focusDist: 5.0 / cfg.zoom,
+        }),
+        position: [0, 0, -5.0 / cfg.zoom],
+        focusDist: 5.0 / cfg.zoom,
+        parameters: { qualityOffset: 0, ...cfg.parameters },
+        slicer: { ...cfg.slicer },
+      },
+    };
+    const onBeforeDive = vi.fn();
+    const diveHook = renderHook(
+      ({ navMode }: { navMode: 'inspect' | 'fly' }) =>
+        useFractalInteraction({
+          fractalType: 0,
+          navMode,
+          isInteracting: false,
+          setIsInteracting: vi.fn(),
+          setInteractionType: vi.fn(),
+          updateCurrentView: vi.fn(),
+          setFractalViews: (updater: any) => {
+            if (typeof updater === 'function') {
+              // Simulate StrictMode double-invoke of updater
+              updater(diveViews);
+              diveViews = updater(diveViews);
+            } else {
+              diveViews = updater;
+            }
+          },
+          settleTimeRef: { current: 1 },
+          setIsSettledQualityLocked: vi.fn(),
+          adaptiveIterations: cfg.defaultInteractiveIterations,
+          onBeforeDive,
+        }),
+      { initialProps: { navMode: 'inspect' as 'inspect' | 'fly' } },
+    );
+
+    act(() => {
+      diveHook.result.current.handleDoubleClick({
+        button: 0,
+        clientX: 640,
+        clientY: 360,
+        altKey: false,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+      } as unknown as ReactMouseEvent);
+    });
+    expect(onBeforeDive).toHaveBeenCalledTimes(1);
+    expect(diveViews[0].focusDist!).toBeLessThan(5.0 / cfg.zoom);
+
+    // Sky miss double-click in fresh currentView-less fallback path is a safe no-op
+    const onBeforeSkyDive = vi.fn();
+    const skyCam: CameraState64 = {
+      position: [0, 20, -20],
+      rotation: new THREE.Quaternion(),
+      focusDist: 5,
+    };
+    let skyViews: Record<number, TestViewState> = {
+      0: {
+        ...cameraToLegacy(skyCam),
+        position: skyCam.position,
+        focusDist: skyCam.focusDist,
+        parameters: { qualityOffset: 0, ...cfg.parameters },
+        slicer: { ...cfg.slicer },
+      },
+    };
+    const skyDiveHook = renderHook(() =>
+      useFractalInteraction({
+        fractalType: 0,
+        navMode: 'inspect',
+        isInteracting: false,
+        setIsInteracting: vi.fn(),
+        setInteractionType: vi.fn(),
+        updateCurrentView: vi.fn(),
+        setFractalViews: (updater: any) => {
+          skyViews = typeof updater === 'function' ? updater(skyViews) : updater;
+        },
+        settleTimeRef: { current: 1 },
+        setIsSettledQualityLocked: vi.fn(),
+        adaptiveIterations: cfg.defaultInteractiveIterations,
+        onBeforeDive: onBeforeSkyDive,
+      }),
+    );
+    act(() => {
+      skyDiveHook.result.current.handleDoubleClick({
+        button: 0,
+        clientX: 5,
+        clientY: 5,
+        altKey: false,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+      } as unknown as ReactMouseEvent);
+    });
+    expect(onBeforeSkyDive).not.toHaveBeenCalled();
+
+    // 4. 3+ touch start/move/end, 2 remaining touches on touchend, and pre-throttled touchMove
+    act(() => {
+      diveHook.result.current.handleTouchStart({
+        touches: [{ clientX: 100, clientY: 100 }, { clientX: 200, clientY: 100 }, { clientX: 300, clientY: 100 }],
+      } as unknown as ReactTouchEvent);
+      diveHook.result.current.handleTouchMove({
+        touches: [{ clientX: 105, clientY: 100 }, { clientX: 205, clientY: 100 }, { clientX: 305, clientY: 100 }],
+      } as unknown as ReactTouchEvent);
+      diveHook.result.current.handleTouchEnd({
+        touches: [{ clientX: 105, clientY: 100 }, { clientX: 205, clientY: 100 }],
+        changedTouches: [{ clientX: 305, clientY: 100 }],
+      } as unknown as ReactTouchEvent);
+      diveHook.result.current.handleTouchEnd({
+        touches: [{ clientX: 105, clientY: 100 }, { clientX: 205, clientY: 100 }, { clientX: 305, clientY: 100 }],
+        changedTouches: [{ clientX: 400, clientY: 100 }],
+      } as unknown as ReactTouchEvent);
+    });
+    currentTime += 2;
+    act(() => {
+      diveHook.result.current.handleTouchMove({
+        touches: [{ clientX: 110, clientY: 100 }],
+      } as unknown as ReactTouchEvent);
+    });
+
+    // 5. navMode flip mid-mouse-drag switches seamlessly to zero-ray Fly look & clears anchors; mid-touch recovers cleanly
+    const modeSetInteracting = vi.fn();
+    let modeView = { ...diveViews[0] };
+    const modeHook = renderHook(
+      ({ navMode, view }: { navMode: 'inspect' | 'fly'; view: TestViewState }) =>
+        useFractalInteraction({
+          fractalType: 0,
+          navMode,
+          isInteracting: true,
+          setIsInteracting: modeSetInteracting,
+          setInteractionType: vi.fn(),
+          updateCurrentView: vi.fn(),
+          setFractalViews: (updater: any) => {
+            const next = typeof updater === 'function' ? updater({ 0: modeView }) : updater;
+            if (next?.[0]) modeView = next[0];
+          },
+          settleTimeRef: { current: 1 },
+          setIsSettledQualityLocked: vi.fn(),
+          adaptiveIterations: cfg.defaultInteractiveIterations,
+          currentView: view,
+        }),
+      { initialProps: { navMode: 'inspect' as 'inspect' | 'fly', view: modeView } },
+    );
+    act(() => {
+      modeHook.result.current.handleMouseDown({ button: 0, clientX: 500, clientY: 300 } as unknown as ReactMouseEvent);
+    });
+    const posBeforeModeFlip = [...modeView.position!];
+    modeHook.rerender({ navMode: 'fly', view: modeView });
+    const orbitSpyFlip = vi.spyOn(cpuFractalDE, 'resolveOrbitSession');
+    currentTime += 30;
+    act(() => {
+      modeHook.result.current.handleMouseMove({
+        clientX: 540,
+        clientY: 300,
+        buttons: 1,
+      } as unknown as ReactMouseEvent);
+    });
+    expect(orbitSpyFlip).not.toHaveBeenCalled();
+    expect(modeView.position).toEqual(posBeforeModeFlip);
+    orbitSpyFlip.mockRestore();
+
+    modeSetInteracting.mockClear();
+    act(() => {
+      modeHook.result.current.handleMouseUp();
+    });
+    expect(modeSetInteracting).toHaveBeenCalledWith(false);
+
+    act(() => {
+      modeHook.result.current.handleTouchStart({
+        touches: [{ clientX: 200, clientY: 200 }],
+      } as unknown as ReactTouchEvent);
+    });
+    modeHook.rerender({ navMode: 'inspect', view: modeView });
+    modeSetInteracting.mockClear();
+    act(() => {
+      modeHook.result.current.handleTouchEnd({
+        touches: [],
+        changedTouches: [{ clientX: 200, clientY: 200 }],
+      } as unknown as ReactTouchEvent);
+    });
+    expect(modeSetInteracting).toHaveBeenCalledWith(false);
+  });
 });
