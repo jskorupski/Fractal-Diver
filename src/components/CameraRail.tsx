@@ -61,6 +61,8 @@ export const CameraRail: React.FC<CameraRailProps> = React.memo(({
       data-ghost={hideChromeOnDrag ? 'true' : undefined}
       aria-label="Camera navigation"
       {...STOP_HUD_PROPS}
+      inert={uiHidden || undefined}
+      aria-hidden={uiHidden || undefined}
       className={`fd-rail-dock transition-opacity duration-200 ${
         hideChromeOnDrag && !isFlyHolding ? 'pointer-events-none' : ''
       } ${uiHidden || isSliderDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}

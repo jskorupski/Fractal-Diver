@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Icon } from './Icons';
 
 interface WallpaperOverlayProps {
@@ -27,7 +27,46 @@ export const WallpaperOverlay: React.FC<WallpaperOverlayProps> = ({
   pendingSave,
   onSavePendingWallpaper,
   onDismissPendingSave,
-}) => (
+}) => {
+  const readyDialogRef = useRef<HTMLDivElement | null>(null);
+  const saveBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dismissPendingRef = useRef(onDismissPendingSave);
+  dismissPendingRef.current = onDismissPendingSave;
+  const readyOpen = !isCapturing && Boolean(pendingSave);
+
+  useEffect(() => {
+    if (!readyOpen) return;
+    saveBtnRef.current?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        dismissPendingRef.current?.();
+      } else if (e.key === 'Tab' && readyDialogRef.current) {
+        const focusables = Array.from(
+          readyDialogRef.current.querySelectorAll<HTMLElement>('button:not(:disabled)'),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (!readyDialogRef.current.contains(document.activeElement)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [readyOpen]);
+
+  return (
   <>
     {isCapturing && (
       <div
@@ -54,8 +93,9 @@ export const WallpaperOverlay: React.FC<WallpaperOverlayProps> = ({
       </div>
     )}
 
-    {!isCapturing && pendingSave && (
+    {readyOpen && (
       <div
+        ref={readyDialogRef}
         data-testid="wallpaper-ready-dialog"
         data-nosnippet=""
         role="dialog"
@@ -74,16 +114,17 @@ export const WallpaperOverlay: React.FC<WallpaperOverlayProps> = ({
           </p>
           <div className="flex items-center justify-center gap-2 mt-5">
             <button
+              ref={saveBtnRef}
               type="button"
               onClick={onSavePendingWallpaper}
-              className="fd-focus fd-pill-btn px-4 py-2 text-xs"
+              className="fd-focus fd-pill-btn min-h-11 sm:min-h-9 px-4 py-2 text-xs"
             >
               Save Wallpaper
             </button>
             <button
               type="button"
               onClick={onDismissPendingSave}
-              className="fd-focus fd-icon-btn w-8 h-8 fd-muted"
+              className="fd-focus fd-icon-btn w-11 h-11 sm:w-8 sm:h-8 fd-muted"
               aria-label="Close wallpaper save dialog"
             >
               <Icon name="close" size={14} />
@@ -105,11 +146,12 @@ export const WallpaperOverlay: React.FC<WallpaperOverlayProps> = ({
           type="button"
           onClick={onDismissCaptureError}
           aria-label="Dismiss wallpaper error"
-          className="fd-focus fd-icon-btn w-8 h-8 text-rose-200"
+          className="fd-focus fd-icon-btn w-11 h-11 sm:w-8 sm:h-8 text-rose-200"
         >
           <Icon name="close" size={14} />
         </button>
       </div>
     )}
   </>
-);
+  );
+};

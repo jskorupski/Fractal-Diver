@@ -81,11 +81,14 @@ export function useWallpaperExport({
     };
   }, []);
 
+  const isModalOpen = isCapturing || Boolean(pendingSave);
   useEffect(() => {
-    if (isCapturing) {
-      const active = document.activeElement;
-      preCaptureFocusRef.current = active instanceof HTMLElement ? active : null;
-      captureOverlayRef.current?.focus();
+    if (isModalOpen) {
+      if (!preCaptureFocusRef.current) {
+        const active = document.activeElement;
+        preCaptureFocusRef.current = active instanceof HTMLElement ? active : null;
+      }
+      if (isCapturing) captureOverlayRef.current?.focus();
     } else if (preCaptureFocusRef.current) {
       const prev = preCaptureFocusRef.current;
       preCaptureFocusRef.current = null;
@@ -93,7 +96,7 @@ export function useWallpaperExport({
         prev.focus();
       }
     }
-  }, [isCapturing]);
+  }, [isModalOpen, isCapturing]);
 
   const showCaptureError = useCallback((msg: string) => {
     if (captureErrorTimerRef.current !== null) {

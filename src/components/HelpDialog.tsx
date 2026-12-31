@@ -208,7 +208,9 @@ export const HelpDialog = memo(function HelpDialog({ open, onClose }: HelpDialog
                   {section.items.map(([action, detail, icon, keys]) => (
                     <div
                       key={action}
-                      className="flex flex-col items-start gap-1 py-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:py-0.5"
+                      className={`flex flex-col items-start gap-1 py-1 ${
+                        section.wide ? 'sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:py-0.5' : ''
+                      }`}
                     >
                       <dt className="flex items-center gap-2.5 min-w-0">
                         <span aria-hidden="true" className="fd-guide-icon">
@@ -216,7 +218,11 @@ export const HelpDialog = memo(function HelpDialog({ open, onClose }: HelpDialog
                         </span>
                         <span className="text-xs font-medium fd-ink">{action}</span>
                       </dt>
-                      <dd className="flex flex-wrap items-center gap-1.5 pl-9 text-xs fd-muted sm:pl-0 sm:justify-end sm:text-right sm:shrink-0">
+                      <dd
+                        className={`flex flex-wrap items-center gap-1.5 pl-9 text-xs fd-muted min-w-0 ${
+                          section.wide ? 'sm:pl-0 sm:justify-end sm:text-right' : ''
+                        }`}
+                      >
                         <span>{detail}</span>
                         {keys?.map((k) => (
                           <kbd key={k} className="fd-kbd">{k}</kbd>

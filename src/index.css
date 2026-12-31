@@ -154,7 +154,7 @@
     z-index: 20;
     right: max(0.625rem, env(safe-area-inset-right, 0px));
     bottom: calc(max(0.75rem, env(safe-area-inset-bottom, 0px)) + 4.25rem);
-    width: 3.375rem;
+    width: 3.75rem;
     padding: 3px;
     display: flex;
     flex-direction: column;
@@ -209,13 +209,13 @@
   .fd-seg > button + button { border-left: 1px solid var(--fd-hairline); }
   .fd-plate-head { position: sticky; top: 0; z-index: 10; background: rgba(14, 13, 15, 0.96); border-bottom: 3px double var(--fd-border); }
   .fd-rail-lbl { font-size: 9px; font-weight: 600; line-height: 1; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fd-ink-muted); }
-  .fd-vernier-readout { position: relative; background: rgba(var(--fd-accent-rgb), 0.05); padding: 5px 1px; }
+  .fd-vernier-readout { position: relative; background: rgba(var(--fd-accent-rgb), 0.05); padding: 5px 2px; }
   .fd-vernier-readout::before,
   .fd-vernier-readout::after {
     content: '';
     position: absolute;
     top: 50%;
-    width: 4px;
+    width: 2px;
     height: 1px;
     background: rgba(var(--fd-accent-rgb), 0.55);
   }
@@ -517,7 +517,7 @@
       max-width: calc(100vw - 2rem);
     }
     .fd-dock-bar { width: auto; justify-content: center; }
-    .fd-rail-dock { right: 1.5rem; bottom: 1.5rem; width: 3.5rem; }
+    .fd-rail-dock { right: 1.5rem; bottom: 1.5rem; width: 4.125rem; }
     .fd-rail-btn { min-height: 2.375rem; }
     .fd-close-sq { min-width: 2rem; min-height: 2rem; }
     .fd-dock-pill { flex-direction: row; gap: 6px; min-width: 2.25rem; min-height: 2.25rem; padding: 0 12px; font-size: 12px; }
@@ -695,10 +695,12 @@ dialog::backdrop {
     right: auto;
     bottom: max(0.625rem, env(safe-area-inset-bottom, 0px));
     width: auto;
-    max-width: calc(100vw - 5.25rem);
+    max-width: calc(100vw - 5.625rem);
     contain: none;
     align-items: flex-start;
   }
+  .fd-overflow-menu { right: 4.5rem; margin-top: 0.5rem; }
+  .fd-world-gallery { width: min(400px, 49vw) !important; }
   .fd-hud-overlay[data-panel-open="true"] .fd-mobile-dock-stack { display: flex; }
   .fd-mobile-dock-stack { flex-direction: row !important; align-items: center; gap: 0.25rem; }
   .fd-dock-pill { padding: 0 7px; gap: 4px; }

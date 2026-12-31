@@ -30,6 +30,7 @@ describe('useGlobalShortcuts', () => {
         },
         overlays: {
           moreButtonRef: createRef(),
+          worldTriggerRef: createRef(),
           worldPickerOpen: false,
           paramsEnabled: false,
           slicerExpanded: false,
@@ -38,6 +39,9 @@ describe('useGlobalShortcuts', () => {
           uiHidden: false,
           closeOverlays,
           setUiHidden,
+          setWorldPickerOpen: vi.fn(),
+          setParamsEnabled: vi.fn(),
+          setSlicerExpanded: vi.fn(),
           setOverflowOpen: vi.fn(),
           setHelpOpen: vi.fn(),
           setDebugExpanded,
@@ -64,7 +68,7 @@ describe('useGlobalShortcuts', () => {
     window.dispatchEvent(escEvt);
     expect(escEvt.defaultPrevented).toBe(true);
     expect(setDebugExpanded).toHaveBeenCalledWith(false);
-    expect(closeOverlays).toHaveBeenCalledTimes(1);
+    expect(closeOverlays).not.toHaveBeenCalled();
 
     const altLeftEvt = new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, cancelable: true });
     window.dispatchEvent(altLeftEvt);
@@ -106,6 +110,7 @@ describe('useGlobalShortcuts', () => {
         },
         overlays: {
           moreButtonRef: createRef(),
+          worldTriggerRef: createRef(),
           worldPickerOpen: false,
           paramsEnabled: false,
           slicerExpanded: false,
@@ -114,6 +119,9 @@ describe('useGlobalShortcuts', () => {
           uiHidden: false,
           closeOverlays: vi.fn(),
           setUiHidden: vi.fn(),
+          setWorldPickerOpen: vi.fn(),
+          setParamsEnabled: vi.fn(),
+          setSlicerExpanded: vi.fn(),
           setOverflowOpen: vi.fn(),
           setHelpOpen: vi.fn(),
           setDebugExpanded: vi.fn(),

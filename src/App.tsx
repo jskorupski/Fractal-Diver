@@ -24,7 +24,7 @@ import { getCpuNavIterations, useFractalViews } from './hooks/useFractalViews';
 import { useFrameTiming } from './hooks/useFrameTiming';
 import { useGlobalDragCleanup } from './hooks/useGlobalDragCleanup';
 import { useGlobalShortcuts } from './hooks/useGlobalShortcuts';
-import { useHudOverlays } from './hooks/useHudOverlays';
+import { isCompactViewport, useHudOverlays } from './hooks/useHudOverlays';
 import { usePerformanceAdaptation } from './hooks/usePerformanceAdaptation';
 import { useShareView } from './hooks/useShareView';
 import { readBootView, useViewPersistence } from './hooks/useViewPersistence';
@@ -274,7 +274,11 @@ export default function App() {
     setOverflowOpen((prev) => !prev);
   }, [closeOverlays, setOverflowOpen]);
   const handleCloseOverflow = useCallback(() => setOverflowOpen(false), [setOverflowOpen]);
-  const handleToggleDebug = useCallback(() => setDebugExpanded((prev) => !prev), [setDebugExpanded]);
+  const handleToggleDebug = useCallback(() => {
+    const next = !overlays.debugExpanded;
+    if (next && isCompactViewport()) closeOverlays('debug');
+    setDebugExpanded(next);
+  }, [closeOverlays, overlays.debugExpanded, setDebugExpanded]);
   const handleHideUi = useCallback(() => setUiHidden(true), [setUiHidden]);
 
   const handleCloseWorldPicker = useCallback(
@@ -400,8 +404,8 @@ export default function App() {
     [adaptation.interactiveSteps, adaptation.settledSteps, adaptation.interactiveEpsilon, adaptation.settledEpsilon],
   );
   const adaptiveTheme = useMemo(
-    () => resolveAdaptiveTheme(views.fractalType, parameters.baseColor),
-    [views.fractalType, parameters.baseColor],
+    () => resolveAdaptiveTheme(views.fractalType, parameters.baseColor, renderConfig.atmosphere.skyColor),
+    [views.fractalType, parameters.baseColor, renderConfig.atmosphere.skyColor],
   );
   const { slicerStates, paletteStates } = useMemo(() => {
     if (!overlays.worldPickerOpen) return { slicerStates: undefined, paletteStates: undefined };

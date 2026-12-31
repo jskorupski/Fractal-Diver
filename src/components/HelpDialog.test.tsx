@@ -49,7 +49,7 @@ describe('HelpDialog', () => {
     });
     dialog.querySelectorAll('dl > div').forEach((row) => {
       expect(row.className).toContain('flex-col');
-      expect(row.className).toContain('sm:flex-row');
+      expect(row.querySelector('dd')?.className).not.toContain('sm:shrink-0');
     });
 
     // Header stays sticky and scroll container is not stripped of scrollbars

@@ -5,6 +5,14 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
+/** True when the viewport is narrow/short enough that DebugPanel overlaps dock panels. */
+export function isCompactViewport(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (window.innerWidth < 1024 || window.innerHeight <= 500)
+  );
+}
+
 interface UseHudOverlaysOptions {
   isInteracting: boolean;
 }
@@ -82,11 +90,14 @@ export function useHudOverlays({ isInteracting }: UseHudOverlaysOptions) {
     if (isInteracting && !whisperDismissed) dismissWhisper();
   }, [isInteracting, whisperDismissed, dismissWhisper]);
 
-  const closeOverlays = useCallback((keep?: 'world' | 'params' | 'slicer' | 'overflow') => {
+  const closeOverlays = useCallback((keep?: 'world' | 'params' | 'slicer' | 'overflow' | 'debug') => {
     if (keep !== 'world') setWorldPickerOpen(false);
     if (keep !== 'params') setParamsEnabled(false);
     if (keep !== 'slicer') setSlicerExpanded(false);
     if (keep !== 'overflow') setOverflowOpen(false);
+    if (keep && keep !== 'debug' && keep !== 'overflow' && isCompactViewport()) {
+      setDebugExpanded(false);
+    }
   }, []);
 
   const handleToggleSculptPopover = useCallback(() => {

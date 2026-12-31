@@ -60,8 +60,12 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         ? 'Panel Unavailable'
         : 'Renderer Interrupted';
     const detail = this.state.isChunkError
-      ? 'A new version was deployed. Reload to load the latest panel.'
-      : 'Reload the page to restore WebGPU rendering.';
+      ? isOverlay
+        ? 'A new version was deployed. Reload to load the latest panel.'
+        : 'A new version was deployed. Reload to load the latest app.'
+      : isOverlay
+        ? 'This panel encountered an error. Close it or reload the page.'
+        : 'Reload the page to restore WebGPU rendering.';
 
     if (isOverlay) {
       return (

@@ -77,6 +77,7 @@ function rgbToHex(r: number, g: number, b: number): string {
 export function resolveAdaptiveTheme(
   fractalType: number,
   baseColor?: string,
+  skyColor?: string,
 ): {
   accent: string;
   accentRgb: string;
@@ -87,13 +88,22 @@ export function resolveAdaptiveTheme(
   const meta = def.visual;
   const defaultBase = def.defaults.parameters.baseColor.toLowerCase();
   const normalized = baseColor?.trim().toLowerCase();
+  const normSky = skyColor?.trim().toLowerCase();
+  const hasBrightSky =
+    Boolean(normSky && HEX_RE.test(normSky)) &&
+    (0.299 * parseInt(normSky!.slice(1, 3), 16) +
+      0.587 * parseInt(normSky!.slice(3, 5), 16) +
+      0.114 * parseInt(normSky!.slice(5, 7), 16)) /
+      255 >
+      0.55;
+  const brightBackdrop = Boolean(meta.brightBackdrop) || hasBrightSky;
 
   if (!normalized || normalized === defaultBase || !HEX_RE.test(normalized)) {
     return {
       accent: meta.accent,
       accentRgb: meta.accentRgb,
       hue: meta.hue,
-      brightBackdrop: Boolean(meta.brightBackdrop),
+      brightBackdrop,
     };
   }
 
@@ -115,13 +125,14 @@ export function resolveAdaptiveTheme(
   }
 
   // Clamp lightness & saturation so user-picked very dark or neon tones stay legible (>= 7.5:1)
-  const clampedL = Math.max(0.73, Math.min(0.84, l < 0.73 ? 0.77 : l));
+  const minL = h >= 210 && h <= 270 ? 0.78 : 0.73;
+  const clampedL = Math.max(minL, Math.min(0.84, l < minL ? Math.max(0.77, minL) : l));
   const clampedS = d <= 0.04 ? 0.14 : Math.max(0.32, Math.min(0.64, s));
   const [ar, ag, ab] = hslToRgb(h, clampedS, clampedL);
   return {
     accent: rgbToHex(ar, ag, ab),
     accentRgb: `${ar}, ${ag}, ${ab}`,
     hue: Math.round(h),
-    brightBackdrop: Boolean(meta.brightBackdrop),
+    brightBackdrop,
   };
 }

@@ -133,6 +133,8 @@ export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
       data-testid="top-right-controls"
       data-nosnippet=""
       {...STOP_HUD_PROPS}
+      inert={uiHidden || undefined}
+      aria-hidden={uiHidden || undefined}
       className={`fd-hud-top-right fixed z-30 flex items-center transition-opacity duration-200 ${
         uiHidden || (isUiFaded && !fallbackShareUrl && !helpOpen && !overflowOpen)
           ? 'opacity-0 pointer-events-none'
@@ -225,7 +227,7 @@ export const UtilityBar: React.FC<UtilityBarProps> = React.memo(({
           role="menu"
           aria-label="More options"
           onKeyDown={handleMenuKeyDown}
-          className="absolute top-full right-0 mt-2.5 w-56 max-w-[calc(100vw-1.75rem)] p-2 fd-surface-panel animate-in fade-in z-40 flex flex-col gap-0.5"
+          className="fd-overflow-menu absolute top-full right-0 mt-2.5 w-56 max-w-[calc(100vw-1.75rem)] p-2 fd-surface-panel animate-in fade-in z-40 flex flex-col gap-0.5"
         >
           <button
             type="button"

@@ -128,12 +128,17 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo(({
     data-testid="ui-controls-overlay"
     data-nosnippet=""
     data-panel-open={hasOpenDockPanel ? 'true' : undefined}
+    inert={uiHidden || undefined}
+    aria-hidden={uiHidden || undefined}
     className={`fd-hud-overlay fd-dock-wrap ${
       uiHidden ? 'opacity-0 pointer-events-none' : hideChromeOnDrag ? 'pointer-events-none' : 'opacity-100'
     }`}
   >
+    <span role="status" className="sr-only">
+      {navNotice ?? ''}
+    </span>
     <span
-      role="status"
+      aria-hidden="true"
       data-testid="nav-notice"
       className={`fd-toast fd-surface-panel ${navNotice ? 'opacity-100' : 'opacity-0 hidden'}`}
     >
@@ -144,7 +149,7 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo(({
       <div
         data-testid="gesture-whisper"
         {...STOP_HUD_PROPS}
-        className="fd-whisper fd-surface-dock self-start sm:self-center max-w-[calc(100vw-5.25rem)] inline-flex items-center gap-2 pl-3 pr-1.5 py-1 text-xs fd-muted animate-in fade-in"
+        className="fd-whisper fd-surface-dock self-start sm:self-center max-w-[calc(100vw-5.625rem)] inline-flex items-center gap-1 sm:gap-2 pl-3 pr-0 sm:pr-1.5 py-0 sm:py-1 text-xs fd-muted animate-in fade-in"
       >
         <span className="truncate">
           {isTouchDevice
@@ -155,7 +160,7 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo(({
           type="button"
           onClick={onDismissWhisper}
           aria-label="Dismiss hint"
-          className="fd-focus fd-icon-btn w-6 h-6 fd-subtle"
+          className="fd-focus fd-icon-btn w-11 h-11 sm:w-6 sm:h-6 fd-subtle"
         >
           <Icon name="close" size={11} />
         </button>

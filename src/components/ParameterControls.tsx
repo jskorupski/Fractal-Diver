@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { getFractalDefinition } from '../fractals/catalog';
 import {
   DEFAULT_RENDER_CONFIG,
@@ -162,10 +162,6 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = React.memo(({
   const pickerId = useId();
   const tabsIdPrefix = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
-  useEffect(() => {
-    if (!enabled) setActiveColorKey('baseColor');
-  }, [enabled]);
 
   if (!enabled) return null;
 

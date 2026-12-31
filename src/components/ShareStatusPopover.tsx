@@ -56,7 +56,7 @@ export const ShareStatusPopover: React.FC<ShareStatusPopoverProps> = ({
           type="button"
           onClick={onCloseFallbackShare}
           aria-label="Close share link"
-          className="fd-focus fd-icon-btn w-9 h-9"
+          className="fd-focus fd-icon-btn w-11 h-11 sm:w-9 sm:h-9"
         >
           <Icon name="close" size={14} />
         </button>

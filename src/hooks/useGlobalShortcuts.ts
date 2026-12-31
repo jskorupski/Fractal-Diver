@@ -7,7 +7,10 @@ import { useEffect } from 'react';
 import type { useCameraNavigation } from './useCameraNavigation';
 import type { useFractalViews } from './useFractalViews';
 import type { useFrameTiming } from './useFrameTiming';
-import type { useHudOverlays } from './useHudOverlays';
+import { isCompactViewport, type useHudOverlays } from './useHudOverlays';
+
+const OPEN_MODAL_SELECTOR =
+  'dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]';
 
 interface UseGlobalShortcutsOptions {
   containerRef: React.RefObject<HTMLElement | null>;
@@ -24,6 +27,7 @@ interface UseGlobalShortcutsOptions {
   overlays: Pick<
     ReturnType<typeof useHudOverlays>,
     | 'moreButtonRef'
+    | 'worldTriggerRef'
     | 'worldPickerOpen'
     | 'paramsEnabled'
     | 'slicerExpanded'
@@ -32,6 +36,9 @@ interface UseGlobalShortcutsOptions {
     | 'uiHidden'
     | 'closeOverlays'
     | 'setUiHidden'
+    | 'setWorldPickerOpen'
+    | 'setParamsEnabled'
+    | 'setSlicerExpanded'
     | 'setOverflowOpen'
     | 'setHelpOpen'
     | 'setDebugExpanded'
@@ -78,6 +85,7 @@ export function useGlobalShortcuts({
   } = views;
   const {
     moreButtonRef,
+    worldTriggerRef,
     worldPickerOpen,
     paramsEnabled,
     slicerExpanded,
@@ -86,6 +94,9 @@ export function useGlobalShortcuts({
     uiHidden,
     closeOverlays,
     setUiHidden,
+    setWorldPickerOpen,
+    setParamsEnabled,
+    setSlicerExpanded,
     setOverflowOpen,
     setHelpOpen,
     setDebugExpanded,
@@ -112,12 +123,16 @@ export function useGlobalShortcuts({
       }
       if (e.defaultPrevented) return;
       const target = e.target as Element | null;
+      const isRangeOrSlider = Boolean(
+        target?.matches?.('input[type="range"], [role="slider"]'),
+      );
       if (
         target &&
         (target.matches?.(
           'input,textarea,select,[role="combobox"],[role="slider"],[contenteditable="true"]',
         ) ||
-          target.closest?.('[contenteditable="true"]'))
+          target.closest?.('[contenteditable="true"]')) &&
+        !(e.key === 'Escape' && isRangeOrSlider)
       ) {
         return;
       }
@@ -127,21 +142,35 @@ export function useGlobalShortcuts({
       const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
 
       if (e.key === 'Escape') {
-        if (document.querySelector('dialog[open]')) return;
         if (
-          worldPickerOpen ||
-          paramsEnabled ||
-          slicerExpanded ||
-          overflowOpen ||
-          debugExpanded ||
-          uiHidden
+          document.querySelector(OPEN_MODAL_SELECTOR) ||
+          document.querySelector('[data-testid="share-fallback-popover"]')
         ) {
+          return;
+        }
+        if (overflowOpen) {
           e.preventDefault();
-          const hadOverflow = overflowOpen;
-          closeOverlays();
+          setOverflowOpen(false);
+          moreButtonRef.current?.focus();
+        } else if (worldPickerOpen) {
+          e.preventDefault();
+          setWorldPickerOpen(false);
+          worldTriggerRef.current?.focus();
+        } else if (slicerExpanded) {
+          e.preventDefault();
+          setSlicerExpanded(false);
+          document.querySelector<HTMLElement>('[data-testid="slicer-toggle"]')?.focus();
+        } else if (paramsEnabled) {
+          e.preventDefault();
+          setParamsEnabled(false);
+          document.querySelector<HTMLElement>('[data-testid="sculpt-toggle"]')?.focus();
+        } else if (debugExpanded) {
+          e.preventDefault();
           setDebugExpanded(false);
+          moreButtonRef.current?.focus();
+        } else if (uiHidden) {
+          e.preventDefault();
           setUiHidden(false);
-          if (hadOverflow) moreButtonRef.current?.focus();
         } else if (navMode === 'fly') {
           e.preventDefault();
           stopFlyHold();
@@ -158,7 +187,7 @@ export function useGlobalShortcuts({
         setHelpOpen((prev) => !prev);
         return;
       }
-      if (document.querySelector('dialog[open]')) return;
+      if (document.querySelector(OPEN_MODAL_SELECTOR)) return;
 
       const once = (fn: () => void) => {
         if (!e.repeat) {
@@ -184,7 +213,8 @@ export function useGlobalShortcuts({
       } else if (k === 'd' && e.altKey && !e.metaKey && !e.ctrlKey) {
         once(() => {
           setOverflowOpen(false);
-          setDebugExpanded((p) => !p);
+          if (!debugExpanded && isCompactViewport()) closeOverlays('debug');
+          setDebugExpanded(!debugExpanded);
         });
       } else if (plain && e.shiftKey && k === 'r') {
         once(resetView);
@@ -251,6 +281,7 @@ export function useGlobalShortcuts({
     handleZoomInOneLevel,
     isCapturingRef,
     moreButtonRef,
+    worldTriggerRef,
     navMode,
     overflowOpen,
     debugExpanded,
@@ -261,7 +292,10 @@ export function useGlobalShortcuts({
     setHelpOpen,
     setNavMode,
     setOverflowOpen,
+    setParamsEnabled,
+    setSlicerExpanded,
     setUiHidden,
+    setWorldPickerOpen,
     slicerExpanded,
     startCameraTransition,
     stopFlyHold,
@@ -278,7 +312,7 @@ export function useGlobalShortcuts({
         e.preventDefault();
         return;
       }
-      if (document.querySelector('dialog[open]')) {
+      if (document.querySelector(OPEN_MODAL_SELECTOR)) {
         return;
       }
       const target = e.target as Element | null;
@@ -286,10 +320,10 @@ export function useGlobalShortcuts({
         target &&
         typeof target.closest === 'function' &&
         target.closest(
-          'dialog, [data-testid="ui-controls-overlay"], [data-testid="camera-rail"], [data-testid="debug-panel"], [data-testid="top-right-controls"], [data-testid="scale-readout"], [role="listbox"]',
+          'dialog, [role="dialog"], [role="alertdialog"], [data-testid="ui-controls-overlay"], [data-testid="camera-rail"], [data-testid="debug-panel"], [data-testid="top-right-controls"], [data-testid="scale-readout"], [role="listbox"]',
         )
       ) {
-        if (e.ctrlKey && !target.closest('dialog')) {
+        if (e.ctrlKey && !target.closest('dialog, [role="dialog"], [role="alertdialog"]')) {
           e.preventDefault();
         }
         return;

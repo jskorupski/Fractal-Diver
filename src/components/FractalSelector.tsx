@@ -179,7 +179,7 @@ export const FractalWorldGallery: React.FC<{
     <div
       data-testid="world-gallery-panel"
       {...STOP_HUD_PROPS}
-      className="fd-dock-panel-host fd-panel-shell fd-surface-panel fd-panel-scroll animate-in fade-in slide-in-from-bottom-4 sm:w-[440px]"
+      className="fd-dock-panel-host fd-world-gallery fd-panel-shell fd-surface-panel fd-panel-scroll animate-in fade-in slide-in-from-bottom-4 sm:w-[440px]"
     >
       <div aria-hidden="true" className="fd-drag-handle sm:hidden" />
 
