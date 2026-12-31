@@ -149,6 +149,10 @@ function resetGestureEndFields(state: GestureMachineState, effects: GestureEffec
 }
 
 export function resetGestureOnContextChange(state: GestureMachineState, effects: GestureEffect[]): void {
+  const hadWheelOnly =
+    state.isWheelActive && !state.isMouseDragging && state.maxTouchesInGesture === 0;
+  const hadWheelDuringDrag =
+    state.isWheelActive && (state.isMouseDragging || state.maxTouchesInGesture > 0);
   effects.push({ type: 'clearSessionAnchors' });
   effects.push({ type: 'clearWheelTimers' });
   state.wasOrbiting = false;
@@ -164,6 +168,16 @@ export function resetGestureOnContextChange(state: GestureMachineState, effects:
   state.pendingWheelDelta = 0;
   state.pendingWheelMeta = null;
   state.hasWheelFlushTimer = false;
+  if (hadWheelOnly) {
+    state.lastViewUpdate = -Infinity;
+    effects.push({ type: 'invalidateViewportCache' });
+    effects.push({ type: 'endInteraction' });
+  } else if (hadWheelDuringDrag) {
+    effects.push({
+      type: 'setInteractionType',
+      interactionType: state.maxTouchesInGesture >= 2 ? 2 : 1,
+    });
+  }
 }
 
 export function transitionTouchSessionStart(

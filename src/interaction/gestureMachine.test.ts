@@ -248,10 +248,27 @@ describe('interaction/gestureMachine', () => {
     const ctxEffs: ReturnType<typeof transitionTouchCancel> = [];
     resetGestureOnContextChange(sc, ctxEffs);
     expect(ctxEffs).toContainEqual({ type: 'clearWheelTimers' });
+    expect(ctxEffs).toContainEqual({ type: 'invalidateViewportCache' });
+    expect(ctxEffs).toContainEqual({ type: 'endInteraction' });
     expect(sc.isWheelActive).toBe(false);
+    expect(sc.lastViewUpdate).toBe(-Infinity);
     expect(sc.tapStart).toBeNull();
     expect(sc.wasPanning).toBe(false);
     expect(sc.wasAltOrbit).toBe(false);
+
+    // Wheel active during a 2-finger touch restores interactionType=2 instead of ending interaction
+    const swt = createInitialGestureState();
+    transitionTouchSessionStart(swt, [{ x: 100, y: 100 }, { x: 200, y: 100 }], 250, false);
+    transitionWheelEvent(
+      swt,
+      { deltaY: -80, deltaMode: 0, viewportHeight: 720, clientX: 400, clientY: 300, isTrusted: true },
+      260,
+    );
+    const dragCtxEffs: ReturnType<typeof transitionTouchCancel> = [];
+    resetGestureOnContextChange(swt, dragCtxEffs);
+    expect(dragCtxEffs.some((e) => e.type === 'endInteraction')).toBe(false);
+    expect(dragCtxEffs).toContainEqual({ type: 'setInteractionType', interactionType: 2 });
+    expect(swt.isWheelActive).toBe(false);
 
     // 4. Firefox ctrlKey + deltaMode=1 uses 0.001 gain (not 0.004)
     const sf = createInitialGestureState();

@@ -3330,4 +3330,113 @@ describe('useFractalInteraction', () => {
     });
     expect(modeSetInteracting).toHaveBeenCalledWith(false);
   });
+
+  it('ends interaction immediately and cancels stale wheel settle when fractalType or cameraJumpId changes within 200ms of wheel scroll', () => {
+    const cfg0 = FRACTAL_CONFIGS['0'];
+    const cfg1 = FRACTAL_CONFIGS['1'];
+    let views: Record<number, TestViewState> = {
+      0: {
+        ...cameraToLegacy({
+          position: [0, 0, -5.0 / cfg0.zoom],
+          rotation: new THREE.Quaternion().setFromEuler(cfg0.rotation),
+          focusDist: 5.0 / cfg0.zoom,
+        }),
+        position: [0, 0, -5.0 / cfg0.zoom],
+        focusDist: 5.0 / cfg0.zoom,
+        parameters: { qualityOffset: 0, ...cfg0.parameters },
+        slicer: { ...cfg0.slicer },
+      },
+      1: {
+        ...cameraToLegacy({
+          position: [0, 0, -5.0 / cfg1.zoom],
+          rotation: new THREE.Quaternion().setFromEuler(cfg1.rotation),
+          focusDist: 5.0 / cfg1.zoom,
+        }),
+        position: [0, 0, -5.0 / cfg1.zoom],
+        focusDist: 5.0 / cfg1.zoom,
+        parameters: { qualityOffset: 0, ...cfg1.parameters },
+        slicer: { ...cfg1.slicer },
+      },
+    };
+    const setIsInteracting = vi.fn();
+    const setInteractionType = vi.fn();
+    const onInteriorChange = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ fType, jumpId }: { fType: number; jumpId: number }) =>
+        useFractalInteraction({
+          fractalType: fType,
+          isInteracting: false,
+          setIsInteracting,
+          setInteractionType,
+          updateCurrentView: vi.fn(),
+          setFractalViews: (updater: any) => {
+            views = typeof updater === 'function' ? updater(views) : updater;
+          },
+          settleTimeRef: { current: 1 },
+          setIsSettledQualityLocked: vi.fn(),
+          adaptiveIterations: cfg0.defaultInteractiveIterations,
+          currentView: views[fType],
+          cameraJumpId: jumpId,
+          onInteriorChange,
+        }),
+      { initialProps: { fType: 0, jumpId: 0 } },
+    );
+
+    // 1. Wheel-scroll on fractal 0, then switch fractal within 200ms
+    act(() => {
+      result.current.handleWheel({
+        deltaY: -120,
+        deltaMode: 0,
+        clientX: 640,
+        clientY: 360,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent);
+    });
+    expect(setIsInteracting).toHaveBeenCalledWith(true);
+    setIsInteracting.mockClear();
+    setInteractionType.mockClear();
+    onInteriorChange.mockClear();
+
+    rerender({ fType: 1, jumpId: 0 });
+    expect(setIsInteracting).toHaveBeenCalledWith(false);
+    expect(setInteractionType).toHaveBeenCalledWith(0);
+
+    // Advancing past the 200ms wheel settle window must NOT fire a stale settle/refresh
+    const resolveSpy = vi.spyOn(cpuFractalDE, 'resolveOrbitSession');
+    setIsInteracting.mockClear();
+    setInteractionType.mockClear();
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(setIsInteracting).not.toHaveBeenCalled();
+    expect(setInteractionType).not.toHaveBeenCalled();
+    expect(resolveSpy).not.toHaveBeenCalled();
+    resolveSpy.mockRestore();
+
+    // 2. Wheel-scroll, then cameraJumpId bump within 200ms also ends interaction cleanly
+    currentTime += 50;
+    act(() => {
+      result.current.handleWheel({
+        deltaY: -100,
+        deltaMode: 0,
+        clientX: 640,
+        clientY: 360,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent);
+    });
+    expect(setIsInteracting).toHaveBeenCalledWith(true);
+    setIsInteracting.mockClear();
+    setInteractionType.mockClear();
+
+    rerender({ fType: 1, jumpId: 1 });
+    expect(setIsInteracting).toHaveBeenCalledWith(false);
+    expect(setInteractionType).toHaveBeenCalledWith(0);
+
+    const resolveSpy2 = vi.spyOn(cpuFractalDE, 'resolveOrbitSession');
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(resolveSpy2).not.toHaveBeenCalled();
+    resolveSpy2.mockRestore();
+  });
 });
