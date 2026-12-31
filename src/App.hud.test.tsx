@@ -256,6 +256,43 @@ describe('App Studio HUD & Navigation', () => {
     expect(bridge.getState().view!.position[2]).toBeGreaterThan(peelZ);
     expect(bridge.getState().view!.slicer.enabled).toBe(true);
 
+    // Holding Fly forward stops cleanly when Fit (F) jumps the camera
+    vi.useFakeTimers();
+    const rafQueue: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancel = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    globalThis.cancelAnimationFrame = () => {
+      rafQueue.length = 0;
+    };
+    try {
+      await act(async () => {
+        fireEvent.pointerDown(flyBtn, { pointerType: 'mouse', button: 0 });
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        const cb = rafQueue.shift();
+        cb?.(performance.now());
+      });
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'f' });
+      });
+      const afterFitPos = [...bridge.getState().view!.position];
+      await act(async () => {
+        const cb = rafQueue.shift();
+        cb?.(performance.now() + 50);
+      });
+      expect(bridge.getState().view!.position[2]).toBeCloseTo(afterFitPos[2], 6);
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancel;
+      vi.useRealTimers();
+    }
+    expect(bridge.getState().view!.slicer.enabled).toBe(true);
+
     await act(async () => {
       fireEvent.keyDown(window, { key: 'Escape' });
     });

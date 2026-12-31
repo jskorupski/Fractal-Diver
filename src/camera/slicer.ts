@@ -17,13 +17,20 @@ import {
 export type { SlicerProbeConfig, SlicerViewPlane };
 
 /**
+ * Computes the camera-aligned `View` Peel (`axis === 3`) depth multiplier relative to
+ * `focusDist`, matching WGSL `max(0.42, 5.0 + slicerOffset * 2.5) / 5.0` bit-for-bit.
+ */
+export function getViewPeelDepthMultiplier(offset: number): number {
+  const fOff = Math.fround(Number.isFinite(offset) ? offset : 0);
+  return Math.max(0.42, 5.0 + fOff * 2.5) / 5.0;
+}
+
+/**
  * Computes the camera-aligned `View` Peel (`axis === 3`) cut plane depth in fractal units,
  * matching WGSL `max(0.42, 5.0 + slicerOffset * 2.5) * uniformWorldScale` bit-for-bit.
  */
 export function getViewPeelDepthFrac(offset: number, focusDist: number): number {
-  const fOff = Math.fround(Number.isFinite(offset) ? offset : 0);
-  const peelWorld = Math.max(0.42, 5.0 + fOff * 2.5);
-  return peelWorld * (clampFocusDist(focusDist) / 5.0);
+  return getViewPeelDepthMultiplier(offset) * clampFocusDist(focusDist);
 }
 
 /**

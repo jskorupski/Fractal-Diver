@@ -75,6 +75,7 @@ interface UseFractalViewsOptions {
   startCameraTransition: () => void;
   resetTilesAndRef: () => void;
   onFractalChangedOverlays: () => void;
+  onBeforeCameraJumpRef?: React.MutableRefObject<(() => void) | null>;
 }
 
 /**
@@ -88,6 +89,7 @@ export function useFractalViews({
   startCameraTransition,
   resetTilesAndRef,
   onFractalChangedOverlays,
+  onBeforeCameraJumpRef,
 }: UseFractalViewsOptions) {
   const navModeRef = useRef<'inspect' | 'fly'>('inspect');
   const viewportSizeRef = useRef<{ width: number; height: number }>({
@@ -169,8 +171,16 @@ export function useFractalViews({
       params: FractalViewState['parameters'],
       sl: FractalViewState['slicer'] & { invert?: boolean },
       baseIters?: number,
+      focalLengthOverride?: number,
     ) => {
-      const inside = resolveViewInside(type, cam, params, sl, baseIters, getActiveFocalLength());
+      const inside = resolveViewInside(
+        type,
+        cam,
+        params,
+        sl,
+        baseIters,
+        focalLengthOverride ?? getActiveFocalLength(),
+      );
       isInsideFractalRef.current = inside;
       setIsInsideFractal(inside);
     },
@@ -376,9 +386,10 @@ export function useFractalViews({
       }
 
       clearStaleViewHash();
+      onBeforeCameraJumpRef?.current?.();
       restoreDecodedView(wp.fractalType, wp);
     },
-    [restoreDecodedView],
+    [onBeforeCameraJumpRef, restoreDecodedView],
   );
 
   const handleStepBack = useCallback(() => stepHistory('back'), [stepHistory]);
@@ -399,6 +410,7 @@ export function useFractalViews({
       ) {
         pushViewToHistory(curType, curView);
       }
+      onBeforeCameraJumpRef?.current?.();
       setIsInsideFractal(false);
       resetTilesAndRef();
       startCameraTransition();
@@ -412,7 +424,7 @@ export function useFractalViews({
         renderConfig: DEFAULT_RENDER_CONFIG,
       });
     }
-  }, [pushViewToHistory, resetTilesAndRef, startCameraTransition, updateCurrentView]);
+  }, [onBeforeCameraJumpRef, pushViewToHistory, resetTilesAndRef, startCameraTransition, updateCurrentView]);
 
   const handleSelectFractal = useCallback(
     (type: number) => {

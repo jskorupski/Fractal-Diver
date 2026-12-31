@@ -549,7 +549,14 @@ export function readCameraState(current: any): CameraState64 {
 
     // Detect external legacy mutations (e.g., resetView/setView overwriting zoom/offset
     // without updating position/focusDist) and re-derive canonical state seamlessly.
-    if (typeof current.zoom === 'number' && Number.isFinite(current.zoom) && current.offset) {
+    if (
+      typeof current.zoom === 'number' &&
+      Number.isFinite(current.zoom) &&
+      current.offset &&
+      Number.isFinite(current.offset.x) &&
+      Number.isFinite(current.offset.y) &&
+      Number.isFinite(current.offset.z)
+    ) {
       const expectedZoom = 5.0 / clampedFocusDist;
       const zoomRelErr =
         Math.abs(current.zoom - expectedZoom) / Math.max(1e-30, expectedZoom);

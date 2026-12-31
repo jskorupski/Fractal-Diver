@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { FRACTAL_CONFIGS, FRACTAL_PARAM_SPECS } from '../constants/fractals';
 import { prepareFractalDE64 } from '../fractals/cpu';
+import { readCameraState, writeSyncedCamera } from '../camera/state';
 import { splitVec3To3LimbsInto, type ThreeLimbVec3 } from '../math/precision';
 import {
   MIN_FOCUS_DIST,
@@ -47,6 +48,7 @@ import {
   computeExitInteriorTarget,
   computeFitEscapeTarget,
   getCameraFocalLength,
+  getViewPeelDepthFrac,
   INSPECT_FOCAL_LENGTH,
   type CameraState64,
 } from './cpuFractalDE';
@@ -2489,6 +2491,165 @@ describe('cpuFractalDE', () => {
         0.7,
       );
       expect(zoomFly === null || Number.isFinite(zoomFly.focusDist)).toBe(true);
+    });
+
+    it('keeps Apollonian Fit idempotent & upright, pins View Peel cut plane on zoom/dive, aligns Fly/Strafe speed, and skips NaN offset caching', () => {
+      const apolCfg = FRACTAL_CONFIGS['5'];
+      const apolHomeD = getHomeFocusDist(5);
+      const zCut = { enabled: true, axis: 2, offset: 0, invert: false };
+
+      // 1. Apollonian World Z Fit is idempotent (no teleport on 2nd press once at homeD & clear)
+      const fit1 = computeFitEscapeTarget(
+        5,
+        { position: [1.5, 1.0, -0.5], rotation: new THREE.Quaternion(), focusDist: 0.5 },
+        apolCfg.parameters,
+        14,
+        zCut,
+      );
+      expect(fit1).not.toBeNull();
+      expect(fit1!.cam.focusDist).toBeCloseTo(apolHomeD, 6);
+      expect(fit1!.cam.position[0]).toBeCloseTo(1.5, 6);
+      expect(fit1!.cam.position[1]).toBeCloseTo(1.0, 6);
+      expect(
+        computeFitEscapeTarget(5, fit1!.cam, apolCfg.parameters, 14, zCut),
+      ).toBeNull();
+
+      // 2. Inverted Apollonian World Z-cut Fit keeps an upright horizon (no ~76.7 deg sideways roll)
+      const fitInv = computeFitEscapeTarget(
+        5,
+        { position: [0, 0, -apolHomeD], rotation: new THREE.Quaternion(), focusDist: apolHomeD },
+        apolCfg.parameters,
+        14,
+        { enabled: true, axis: 2, offset: 0, invert: true },
+      );
+      expect(fitInv).not.toBeNull();
+      const invBasis = getCameraBasis(fitInv!.cam.rotation);
+      expect(invBasis.forward.z).toBeLessThan(-0.25);
+      expect(invBasis.up.y).toBeGreaterThan(0.85);
+      expect(Math.abs(invBasis.right.y)).toBeLessThan(1e-6);
+
+      // 3. Apollonian unsliced & inverted View Peel Fit escape axis-aligned zero-DE traps via diagonal candidates
+      const apolUnsliced = { enabled: false, axis: 2, offset: 0, invert: false };
+      const fitUnsliced = computeFitEscapeTarget(
+        5,
+        { position: [0, 0, 0], rotation: new THREE.Quaternion(), focusDist: 0.1 },
+        apolCfg.parameters,
+        14,
+        apolUnsliced,
+      );
+      expect(fitUnsliced).not.toBeNull();
+      expect(
+        evalClearance64(5, fitUnsliced!.cam.position, fitUnsliced!.cam.focusDist, apolCfg.parameters, 14, apolUnsliced),
+      ).toBeGreaterThanOrEqual(0.04 * apolHomeD);
+
+      const peelInv = { enabled: true, axis: 3, offset: 0, invert: true };
+      const fitPeelInv = computeFitEscapeTarget(
+        5,
+        { position: [0, 0, 0], rotation: new THREE.Quaternion(), focusDist: 0.2 },
+        apolCfg.parameters,
+        14,
+        peelInv,
+      );
+      expect(fitPeelInv).not.toBeNull();
+      expect(
+        evalClearance64(
+          5,
+          fitPeelInv!.cam.position,
+          fitPeelInv!.cam.focusDist,
+          apolCfg.parameters,
+          14,
+          {
+            ...peelInv,
+            viewPlane: {
+              origin: fitPeelInv!.cam.position,
+              forward: [0, 0, 1],
+              depth: getViewPeelDepthFrac(0, fitPeelInv!.cam.focusDist),
+            },
+          },
+        ),
+      ).toBeGreaterThanOrEqual(0.04 * apolHomeD);
+
+      // 4. Non-inverted View Peel keeps cut plane pinned in world space during Zoom-In & Dive across offsets
+      const bulbCfg = FRACTAL_CONFIGS['0'];
+      const mboxCfg = FRACTAL_CONFIGS['4'];
+      for (const [type, cfg, iters] of [
+        [0, bulbCfg, 14],
+        [4, mboxCfg, 36],
+        [5, apolCfg, 14],
+      ] as const) {
+        const homeD = getHomeFocusDist(type);
+        const rot = new THREE.Quaternion().setFromEuler(cfg.rotation).normalize();
+        const fwd = getCameraBasis(rot).forward;
+        const cam: CameraState64 = {
+          position: [-fwd.x * homeD, -fwd.y * homeD, -fwd.z * homeD],
+          rotation: rot,
+          focusDist: homeD,
+        };
+        for (const offset of [-1.5, 0, 1.0, 2.0]) {
+          const sl = { enabled: true, axis: 3, offset, invert: false };
+          const planeBefore =
+            (cam.position[0] * fwd.x + cam.position[1] * fwd.y + cam.position[2] * fwd.z) +
+            getViewPeelDepthFrac(offset, cam.focusDist);
+
+          const zNext = computeZoomInTarget(type, cam, cfg.parameters, iters, sl);
+          if (type === 5 || offset <= 1.0) {
+            expect(zNext).not.toBeNull();
+            const planeAfterZ =
+              (zNext!.position[0] * fwd.x + zNext!.position[1] * fwd.y + zNext!.position[2] * fwd.z) +
+              getViewPeelDepthFrac(offset, zNext!.focusDist);
+            expect(Math.abs(planeAfterZ - planeBefore)).toBeLessThan(1e-9 * Math.max(1, homeD));
+          } else {
+            expect(zNext).toBeNull();
+          }
+
+          const dNext = computeDiveTarget(type, cam, [fwd.x, fwd.y, fwd.z], cfg.parameters, iters, sl, false);
+          // Finite fractals slice completely away at offset >= 1.0 (empty sky -> null dive)
+          if (type === 5 || offset <= 0) {
+            expect(dNext).not.toBeNull();
+            const planeAfterD =
+              (dNext!.cam.position[0] * fwd.x + dNext!.cam.position[1] * fwd.y + dNext!.cam.position[2] * fwd.z) +
+              getViewPeelDepthFrac(offset, dNext!.cam.focusDist);
+            expect(Math.abs(planeAfterD - planeBefore)).toBeLessThan(1e-9 * Math.max(1, homeD));
+          } else {
+            expect(dNext).toBeNull();
+          }
+        }
+      }
+
+      // 5. View Peel Fly & Strafe step speeds match for identical stepFraction
+      const bulbHomeD = getHomeFocusDist(0);
+      const bulbCam: CameraState64 = {
+        position: [0, 0, -bulbHomeD],
+        rotation: new THREE.Quaternion(),
+        focusDist: bulbHomeD,
+      };
+      const peel0 = { enabled: true, axis: 3, offset: 0, invert: false };
+      const flyStep = computeFlyStep(0, bulbCam, 1, 0.18, bulbCfg.parameters, 14, peel0)!;
+      const strafeStep = computeStrafeStep(0, bulbCam, 1, 0.18, bulbCfg.parameters, 14, peel0)!;
+      const flyDist = Math.hypot(
+        flyStep.cam.position[0] - bulbCam.position[0],
+        flyStep.cam.position[1] - bulbCam.position[1],
+        flyStep.cam.position[2] - bulbCam.position[2],
+      );
+      const strafeDist = Math.hypot(
+        strafeStep.cam.position[0] - bulbCam.position[0],
+        strafeStep.cam.position[1] - bulbCam.position[1],
+        strafeStep.cam.position[2] - bulbCam.position[2],
+      );
+      expect(strafeDist).toBeCloseTo(flyDist, 6);
+
+      // 6. readCameraState preserves canonical position and refuses to cache a corrupted NaN offset
+      const synced = writeSyncedCamera({}, { position: [0, 0, 5], focusDist: 5, rotation: new THREE.Quaternion() });
+      synced.offset.x = Number.NaN;
+      const read1 = readCameraState(synced);
+      expect(read1.position).toEqual([0, 0, 5]);
+      expect(read1.focusDist).toBe(5);
+      // Subsequent legacy-only valid mutation is still reconciled (not suppressed by cached NaN)
+      synced.offset.x = 2.0;
+      synced.offset.y = 0;
+      synced.offset.z = 10.0;
+      const read2 = readCameraState(synced);
+      expect(read2.position[0]).toBeCloseTo(2.0, 9);
     });
   });
 });

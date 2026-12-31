@@ -55,6 +55,7 @@ export default function App() {
   const [df64Kernel, setDf64Kernel] = useState<Df64KernelMode | null>(null);
 
   const onDragEndRef = useRef<(() => void) | null>(null);
+  const onBeforeCameraJumpRef = useRef<(() => void) | null>(null);
   const { isDragging, setIsDragging, draggingParam, setDraggingParam } = useGlobalDragCleanup({
     onDragEndRef,
   });
@@ -86,6 +87,7 @@ export default function App() {
     startCameraTransition: timing.startCameraTransition,
     resetTilesAndRef: timing.resetTilesAndRef,
     onFractalChangedOverlays: handleFractalChangedOverlays,
+    onBeforeCameraJumpRef,
   });
 
   const viewport = useViewportDpr({
@@ -150,6 +152,7 @@ export default function App() {
     showNavNotice: overlays.showNavNotice,
   });
   views.syncViewContext(nav.navMode, viewport.viewportSize);
+  onBeforeCameraJumpRef.current = () => nav.stopFlyHold(false);
 
   const interaction = useFractalInteraction({
     fractalType: views.fractalType,

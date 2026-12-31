@@ -25,7 +25,11 @@ import {
 } from './clearance';
 import { resolveOrbitSession } from './orbit';
 import { probeRay64 } from './raymarch';
-import { getMacroOrigin, resolveSlicerForCamera } from './slicer';
+import {
+  getMacroOrigin,
+  getViewPeelDepthMultiplier,
+  resolveSlicerForCamera,
+} from './slicer';
 import {
   type CameraState64,
   DEFAULT_SLICER,
@@ -237,6 +241,46 @@ export function computeDiveTarget(
   // Normal radial feature dive
   const precisionMinD = getPrecisionMinFocusDist(type, pHit);
   if (D <= precisionMinD * (1 + 1e-6)) {
+    return null;
+  }
+  // Keep View Peel (`axis === 3`, non-inverted) cut plane pinned in world space during dive
+  if (slicer.enabled && slicer.axis === 3 && !slicer.invert) {
+    const DNext = clampFocusDist(Math.max(precisionMinD, D * 0.32));
+    if (DNext >= D * 0.99) {
+      return null;
+    }
+    const peelMult = getViewPeelDepthMultiplier(slicer.offset);
+    const peelDelta = peelMult * (D - DNext);
+    const rayFwd = rx * forward.x + ry * forward.y + rz * forward.z;
+    const moveDirs: readonly Vec3Tuple[] =
+      rayFwd > 0.25
+        ? [
+            [rx / rayFwd, ry / rayFwd, rz / rayFwd],
+            [forward.x, forward.y, forward.z],
+          ]
+        : [[forward.x, forward.y, forward.z]];
+    for (const [mx, my, mz] of moveDirs) {
+      const pos: Vec3Tuple = [
+        C[0] + mx * peelDelta,
+        C[1] + my * peelDelta,
+        C[2] + mz * peelDelta,
+      ];
+      if (
+        evalCameraClearance64(
+          type,
+          pos,
+          unitRot,
+          DNext,
+          params,
+          baseIterations,
+          rawSlicer,
+          focalLength,
+        ) >=
+        0.02 * DNext
+      ) {
+        return { cam: { position: pos, rotation: unitRot, focusDist: DNext }, kind: 'dive' };
+      }
+    }
     return null;
   }
   const DNext = clampFocusDist(Math.max(precisionMinD, Math.min(D * 0.32, hitDist * 0.38)));
@@ -1002,6 +1046,50 @@ export function computeSurfaceTarget(
   return stepPullback(Math.min(maxOutD, clampFocusDist(D * 2.0)));
 }
 
+function computePinnedViewPeelZoom(
+  type: number,
+  C: Vec3Tuple,
+  unitRot: THREE.Quaternion,
+  forward: THREE.Vector3,
+  D: number,
+  minD: number,
+  offset: number,
+  curClear: number,
+  divisors: readonly number[],
+  params: FractalProbeParams,
+  baseIterations: number,
+  rawSlicer: SlicerProbeConfig,
+  focalLength: number,
+): CameraState64 | null {
+  const peelMult = getViewPeelDepthMultiplier(offset);
+  const peelBefore = peelMult * D;
+  for (const div of divisors) {
+    const DNext = clampFocusDist(Math.max(minD, D / div));
+    if (DNext >= D * 0.99) continue;
+    const step = Math.max(0, peelBefore - peelMult * DNext);
+    const nextPos: Vec3Tuple = [
+      C[0] + forward.x * step,
+      C[1] + forward.y * step,
+      C[2] + forward.z * step,
+    ];
+    const nextClear = evalCameraClearance64(
+      type,
+      nextPos,
+      unitRot,
+      DNext,
+      params,
+      baseIterations,
+      rawSlicer,
+      focalLength,
+    );
+    const minClear = Math.max(1e-4 * DNext, Math.min(0.004 * DNext, curClear * 0.4));
+    if (nextClear >= minClear) {
+      return { position: nextPos, rotation: unitRot, focusDist: DNext };
+    }
+  }
+  return null;
+}
+
 /**
  * Symmetric inverse of `computeSurfaceTarget`: steps camera inward by a consistent visual
  * magnification (~3.2x closer to center geometry) along camera gaze while respecting wall
@@ -1061,6 +1149,24 @@ export function computeZoomInTarget(
     }
 
     const divisors = [3.2, 2.2, 1.6, 1.25] as const;
+    // Keep View Peel (`axis === 3`, non-inverted) cut plane pinned in world space while zooming in
+    if (slicer.enabled && slicer.axis === 3 && !slicer.invert) {
+      return computePinnedViewPeelZoom(
+        type,
+        C,
+        unitRot,
+        forward,
+        D,
+        pMinD,
+        slicer.offset,
+        curClear,
+        divisors,
+        params,
+        baseIterations,
+        rawSlicer,
+        focalLength,
+      );
+    }
     for (const div of divisors) {
       const lCand = Math.max(pMinD, targetDist / div);
       const step = Math.max(0, targetDist - lCand);
@@ -1127,6 +1233,23 @@ export function computeZoomInTarget(
 
   if (bestCrossDist < Infinity) {
     const crossDivisors = [2.8, 2.0, 1.5, 1.25] as const;
+    if (slicer.enabled && slicer.axis === 3 && !slicer.invert) {
+      return computePinnedViewPeelZoom(
+        type,
+        C,
+        unitRot,
+        forward,
+        D,
+        eyeMinD,
+        slicer.offset,
+        curClear,
+        crossDivisors,
+        params,
+        baseIterations,
+        rawSlicer,
+        focalLength,
+      );
+    }
     for (const div of crossDivisors) {
       const lCand = Math.max(eyeMinD, bestCrossDist / div);
       const step = Math.max(0, bestCrossDist - lCand);
@@ -1157,6 +1280,23 @@ export function computeZoomInTarget(
 
   // Open sightline (e.g., looking past a rim): glide forward only when approaching nearby geometry
   if (curClear < 1.6 * D) {
+    if (slicer.enabled && slicer.axis === 3 && !slicer.invert) {
+      return computePinnedViewPeelZoom(
+        type,
+        C,
+        unitRot,
+        forward,
+        D,
+        eyeMinD,
+        slicer.offset,
+        curClear,
+        [2.2],
+        params,
+        baseIterations,
+        rawSlicer,
+        focalLength,
+      );
+    }
     const DNext = clampFocusDist(Math.max(eyeMinD, D / 2.2));
     if (DNext >= D * 0.99) return null;
     const step = Math.min(0.55 * D, Math.max(0.10 * D, curClear * 0.65));
@@ -1207,7 +1347,10 @@ export function computeStrafeStep(
   const homeD = getHomeFocusDist(type);
   const isViewPeel = Boolean(slicer.enabled && slicer.axis === 3);
   const ulpFloor = getUlpFloor(C);
-  const baseStep = Math.max(ulpFloor * 16, D * stepFraction);
+  const baseStep = Math.max(
+    ulpFloor * 16,
+    D * (isViewPeel ? stepFraction * 0.30 : stepFraction),
+  );
   let stepDist = baseStep;
   if (!isViewPeel && D < homeD) {
     const hitFwd = probeRay64(
@@ -1395,6 +1538,17 @@ export function computeExitInteriorTarget(
   return { cam: { position: homePos, rotation: unitRot, focusDist: homeD } };
 }
 
+function buildUprightLookQuaternion(targetFwd: THREE.Vector3): THREE.Quaternion {
+  const fwd = targetFwd.clone().normalize();
+  const worldUp =
+    Math.abs(fwd.y) < 0.99 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+  const right = new THREE.Vector3().crossVectors(worldUp, fwd).normalize();
+  const up = new THREE.Vector3().crossVectors(fwd, right).normalize();
+  return new THREE.Quaternion()
+    .setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, fwd))
+    .normalize();
+}
+
 /**
  * Pure-camera non-destructive `Fit` (`F` / `0`) framing escape hatch — NEVER toggles or mutates Slicer:
  * - Finite fractals (`0..4`): centers & frames the whole sculpture at `homeD` preserving angle, sculpt, and Slicer.
@@ -1453,9 +1607,7 @@ export function computeFitEscapeTarget(
         if (slicer.invert) {
           const defFwd = getCameraBasis(defaultRotQuat).forward;
           const invTarget = new THREE.Vector3(defFwd.x, defFwd.y, -defFwd.z).normalize();
-          useRot = new THREE.Quaternion()
-            .setFromUnitVectors(new THREE.Vector3(0, 0, 1), invTarget)
-            .normalize();
+          useRot = buildUprightLookQuaternion(invTarget);
         } else {
           useRot = defaultRotQuat;
         }
@@ -1477,31 +1629,57 @@ export function computeFitEscapeTarget(
       macroOrigin[1] - useFwd.y * homeD,
       macroOrigin[2] - useFwd.z * homeD,
     ];
-    if (
-      Math.abs(D - homeD) <= 0.02 * homeD &&
-      Math.hypot(C[0] - framedPos[0], C[1] - framedPos[1], C[2] - framedPos[2]) <= 0.05 * homeD &&
-      dotAxis > 0.25
-    ) {
-      return null;
+    if (Math.abs(D - homeD) <= 0.02 * homeD && dotAxis > 0.25) {
+      const curClear = evalClearance64(
+        type,
+        C,
+        D,
+        params,
+        baseIterations,
+        slicer,
+        0.40,
+        focalLength,
+      );
+      if (curClear >= 0.02 * D) {
+        return null;
+      }
     }
     return { cam: { position: framedPos, rotation: useRot, focusDist: homeD } };
   }
 
-  // Infinite Apollonian with View Peel (`axis === 3`): return cleanly to homeD keeping angle & View Peel
+  // Infinite Apollonian with View Peel (`axis === 3`): return cleanly to homeD keeping angle & View Peel;
+  // inverted View Peel keeps solid near the camera so fall through to open-pocket search if blocked.
   if (slicer.enabled && slicer.axis === 3) {
     const overview = computeOverviewTarget(type, cam, slicer);
-    return overview ? { cam: overview } : null;
+    if (!slicer.invert) {
+      return overview ? { cam: overview } : null;
+    }
+    if (overview) {
+      const ovClear = evalCameraClearance64(
+        type,
+        overview.position,
+        overview.rotation,
+        overview.focusDist,
+        params,
+        baseIterations,
+        slicer,
+        focalLength,
+      );
+      if (ovClear >= 0.04 * homeD) {
+        return { cam: overview };
+      }
+    }
   }
 
-  // Infinite Apollonian unsliced full lattice: return to homeD at an open unobstructed pocket without touching Slicer
-  const curClear = evalClearance64(
+  // Infinite Apollonian unsliced (or inverted View Peel) full lattice: return to homeD at an open unobstructed pocket without touching Slicer
+  const curClear = evalCameraClearance64(
     type,
     C,
+    unitRot,
     homeD,
     params,
     baseIterations,
     slicer,
-    0.40,
     focalLength,
   );
   if (Math.abs(D - homeD) <= 0.02 * homeD && curClear >= 0.04 * homeD) {
@@ -1512,27 +1690,36 @@ export function computeFitEscapeTarget(
     C[1] - forward.y * (homeD - D),
     C[2] - forward.z * (homeD - D),
   ];
+  const off = 0.25 * homeD;
   const candidates: Vec3Tuple[] = [
     pullbackPos,
     C,
-    [C[0] + 0.25 * homeD, C[1], C[2]],
-    [C[0] - 0.25 * homeD, C[1], C[2]],
-    [C[0], C[1] + 0.25 * homeD, C[2]],
-    [C[0], C[1] - 0.25 * homeD, C[2]],
-    [C[0], C[1], C[2] + 0.25 * homeD],
-    [C[0], C[1], C[2] - 0.25 * homeD],
+    [C[0] + off, C[1], C[2]],
+    [C[0] - off, C[1], C[2]],
+    [C[0], C[1] + off, C[2]],
+    [C[0], C[1] - off, C[2]],
+    [C[0], C[1], C[2] + off],
+    [C[0], C[1], C[2] - off],
+    [C[0] + off, C[1] + off, C[2] + off],
+    [C[0] - off, C[1] - off, C[2] - off],
+    [C[0] + off, C[1] - off, C[2] + off],
+    [C[0] - off, C[1] + off, C[2] - off],
+    [C[0] + off, C[1] + off, C[2] - off],
+    [C[0] - off, C[1] - off, C[2] + off],
+    [C[0] + off, C[1] - off, C[2] - off],
+    [C[0] - off, C[1] + off, C[2] + off],
   ];
   let bestPos = pullbackPos;
   let bestClear = -1;
   for (const cand of candidates) {
-    const clear = evalClearance64(
+    const clear = evalCameraClearance64(
       type,
       cand,
+      unitRot,
       homeD,
       params,
       baseIterations,
       slicer,
-      0.40,
       focalLength,
     );
     if (clear >= 0.04 * homeD) {

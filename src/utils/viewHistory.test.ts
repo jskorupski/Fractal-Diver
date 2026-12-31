@@ -82,6 +82,24 @@ describe('viewHistory (V2 schema)', () => {
     expect(cameraNeedsGlide(wp1, wp1)).toBe(false);
     expect(cameraNeedsGlide(wp1, jitter)).toBe(true);
 
+    // Non-finite camera inputs never trigger a glide transition
+    expect(cameraNeedsGlide(wp1, { ...wp1, position: [Number.NaN, 0, 0] })).toBe(false);
+    expect(cameraNeedsGlide(wp1, { ...wp1, focusDist: Number.NaN })).toBe(false);
+    expect(cameraNeedsGlide(wp1, { ...wp1, focusDist: Number.POSITIVE_INFINITY })).toBe(false);
+    expect(
+      cameraNeedsGlide(
+        { ...wp1, position: [Number.POSITIVE_INFINITY, 0, 0] },
+        { ...wp1, position: [Number.POSITIVE_INFINITY, 0, 0] },
+      ),
+    ).toBe(false);
+
+    // 1-ULP float64 noise at 1e13x matches CameraSmoother's posUlpFloor (no spurious glide)
+    const deepA = { position: [1.0, 0, 0] as [number, number, number], focusDist: 5e-13, rotation: baseRot };
+    const deepUlp = { position: [1.0 + Number.EPSILON, 0, 0] as [number, number, number], focusDist: 5e-13, rotation: baseRot };
+    const deepMove = { position: [1.0 + 1e-13, 0, 0] as [number, number, number], focusDist: 5e-13, rotation: baseRot };
+    expect(cameraNeedsGlide(deepA, deepUlp)).toBe(false);
+    expect(cameraNeedsGlide(deepA, deepMove)).toBe(true);
+
     // RenderConfig diff makes waypoints distinct
     const wpWithRc = createWaypoint(0, {
       position: [0, 0, -4.166666666666667],

@@ -296,16 +296,45 @@ export function cameraNeedsGlide(
     rotation: THREE.Quaternion | readonly [number, number, number, number];
   },
 ): boolean {
-  const curD = Math.max(MIN_FOCUS_DIST, curCam.focusDist);
-  const nextD = Math.max(MIN_FOCUS_DIST, nextCam.focusDist);
-  if (Math.abs(Math.log(curD / nextD)) > 1.5e-4) return true;
+  const rawCurD = curCam.focusDist;
+  const rawNextD = nextCam.focusDist;
+  if (!Number.isFinite(rawCurD) || !Number.isFinite(rawNextD)) return false;
+  const curD = Math.max(MIN_FOCUS_DIST, rawCurD);
+  const nextD = Math.max(MIN_FOCUS_DIST, rawNextD);
+  const logDiff = Math.abs(Math.log(curD / nextD));
+  if (!Number.isFinite(logDiff)) return false;
+  if (logDiff > 1.5e-4) return true;
 
-  const posDist = Math.hypot(
-    curCam.position[0] - nextCam.position[0],
-    curCam.position[1] - nextCam.position[1],
-    curCam.position[2] - nextCam.position[2],
-  );
-  if (posDist / Math.max(MIN_FOCUS_DIST, Math.min(curD, nextD)) > 1.5e-4) return true;
+  const pAx = curCam.position[0];
+  const pAy = curCam.position[1];
+  const pAz = curCam.position[2];
+  const pBx = nextCam.position[0];
+  const pBy = nextCam.position[1];
+  const pBz = nextCam.position[2];
+  if (
+    !Number.isFinite(pAx) ||
+    !Number.isFinite(pAy) ||
+    !Number.isFinite(pAz) ||
+    !Number.isFinite(pBx) ||
+    !Number.isFinite(pBy) ||
+    !Number.isFinite(pBz)
+  ) {
+    return false;
+  }
+  const posDist = Math.hypot(pAx - pBx, pAy - pBy, pAz - pBz);
+  const posUlpFloor =
+    Math.max(
+      1.0,
+      Math.abs(pAx),
+      Math.abs(pAy),
+      Math.abs(pAz),
+      Math.abs(pBx),
+      Math.abs(pBy),
+      Math.abs(pBz),
+    ) * 1e-14;
+  const refScale = Math.max(MIN_FOCUS_DIST, Math.min(curD, nextD));
+  if (!Number.isFinite(posDist)) return false;
+  if (posDist > Math.max(refScale * 1.5e-4, posUlpFloor)) return true;
 
   const rA = normalizeRotationTuple(curCam.rotation);
   const rB = normalizeRotationTuple(nextCam.rotation);
@@ -313,7 +342,8 @@ export function cameraNeedsGlide(
     1,
     Math.abs(rA[0] * rB[0] + rA[1] * rB[1] + rA[2] * rB[2] + rA[3] * rB[3]),
   );
-  return 2 * Math.acos(dot) > 1.5e-4;
+  const rotDiff = 2 * Math.acos(dot);
+  return Number.isFinite(rotDiff) && rotDiff > 1.5e-4;
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
