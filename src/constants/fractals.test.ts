@@ -124,6 +124,35 @@ describe('Fractal Constants', () => {
         param3: cfg.parameters.param3,
       });
     }
+
+    // Non-number strings, null, -Infinity, and invalid fractalType fall back safely to Mandelbulb defaults
+    const bulbDefaults = FRACTAL_CONFIGS['0'].parameters;
+    expect(
+      clampFractalParams(99, {
+        param1: '12.0',
+        param2: null,
+        param3: -Infinity,
+      }),
+    ).toEqual({
+      param1: bulbDefaults.param1,
+      param2: bulbDefaults.param2,
+      param3: bulbDefaults.param3,
+    });
+    expect(clampFractalParams(-1, undefined)).toEqual({
+      param1: bulbDefaults.param1,
+      param2: bulbDefaults.param2,
+      param3: bulbDefaults.param3,
+    });
+  });
+
+  it('defensively copies mutable nested objects from FRACTAL_DEFINITIONS', async () => {
+    const { FRACTAL_DEFINITIONS } = await import('../fractals/catalog');
+    for (const def of FRACTAL_DEFINITIONS) {
+      const cfg = FRACTAL_CONFIGS[def.key];
+      expect(cfg.offset).not.toBe(def.defaults.offset);
+      expect(cfg.parameters).not.toBe(def.defaults.parameters);
+      expect(cfg.slicer).not.toBe(def.defaults.slicer);
+    }
   });
 
   it('enforces tightened interactive quality floors across all 6 fractals', () => {

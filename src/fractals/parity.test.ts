@@ -85,6 +85,23 @@ describe('Single-source FractalDefinition parity contract', () => {
       expect(decoded, `Failed to decode V2 hash for ${def.slug}`).not.toBeNull();
       expect(decoded!.fractalType).toBe(def.id);
       expect(decoded!.fractalSlug).toBe(def.slug);
+      expect(decoded!.view.focusDist).toBeCloseTo(cam.focusDist, 6);
+      expect(decoded!.view.position[0]).toBeCloseTo(cam.position[0], 6);
+      expect(decoded!.view.position[1]).toBeCloseTo(cam.position[1], 6);
+      expect(decoded!.view.position[2]).toBeCloseTo(cam.position[2], 6);
+      expect(decoded!.view.rotation.x).toBeCloseTo(rot.x, 5);
+      expect(decoded!.view.rotation.y).toBeCloseTo(rot.y, 5);
+      expect(decoded!.view.rotation.z).toBeCloseTo(rot.z, 5);
+      expect(decoded!.view.rotation.w).toBeCloseTo(rot.w, 5);
+      expect(decoded!.view.parameters.qualityOffset).toBe(1);
+      expect(decoded!.view.parameters.param1).toBeCloseTo(def.defaults.parameters.param1, 6);
+      expect(decoded!.view.parameters.param2).toBeCloseTo(def.defaults.parameters.param2, 6);
+      expect(decoded!.view.parameters.param3).toBeCloseTo(def.defaults.parameters.param3, 6);
+      expect(decoded!.view.parameters.baseColor).toBe(def.defaults.parameters.baseColor);
+      expect(decoded!.view.parameters.accentColor).toBe(def.defaults.parameters.accentColor);
+      expect(decoded!.view.slicer.enabled).toBe(def.defaults.slicer.enabled);
+      expect(decoded!.view.slicer.axis).toBe(def.defaults.slicer.axis);
+      expect(decoded!.view.slicer.offset).toBeCloseTo(def.defaults.slicer.offset, 6);
       expect(decoded!.renderConfig?.lighting.keyIntensity).toBeCloseTo(1.2, 6);
       expect(decoded!.renderConfig?.flags.slicerInvert).toBe(true);
     }
@@ -94,6 +111,45 @@ describe('Single-source FractalDefinition parity contract', () => {
     const unknownSlug = `#v=${Buffer.from(JSON.stringify({ v: 2, f: 'nonexistent-fractal', p: [0, 0, -4], d: 4 })).toString('base64url')}`;
     expect(decodeViewHash(legacyV1)).toBeNull();
     expect(decodeViewHash(unknownSlug)).toBeNull();
+  });
+
+  it('keeps evalFractalDE64 and prepareFractalDE64 bit-exact across all param extremes, slicer axes 0..3, and slicerInvert', () => {
+    const viewPlane = {
+      origin: [0, 0, -3.5] as [number, number, number],
+      forward: [0, 0, 1] as [number, number, number],
+      depth: 5.0,
+    };
+    const pt: [number, number, number] = [0.42, -0.31, 0.27];
+
+    for (const def of FRACTAL_DEFINITIONS) {
+      const [s1, s2, s3] = def.paramSpecs;
+      const paramCorners = [
+        { param1: s1.min, param2: s2.min, param3: s3.min },
+        { param1: s1.max, param2: s2.max, param3: s3.max },
+        { param1: s1.min, param2: s2.max, param3: s3.min },
+        { param1: s1.max, param2: s2.min, param3: s3.max },
+      ];
+      const iter = def.perfProfile.quality.defaultSettledIterations;
+
+      for (const params of paramCorners) {
+        for (const axis of [0, 1, 2, 3]) {
+          for (const invert of [false, true]) {
+            const slicer = {
+              enabled: true,
+              offset: 0.0,
+              axis,
+              invert,
+              ...(axis === 3 ? { viewPlane } : {}),
+            };
+            const dDirect = evalFractalDE64(def.id, pt, params, iter, slicer);
+            const prep = prepareFractalDE64(def.id, params, slicer);
+            const dPrepared = prep.eval(pt[0], pt[1], pt[2], iter);
+            expect(Number.isFinite(dDirect)).toBe(true);
+            expect(dPrepared).toBe(dDirect);
+          }
+        }
+      }
+    }
   });
 
   it('matches aligned catalog boundRadius, Apollonian 1e-6 twist/shift threshold, Menger 1e17/36 caps, and finite param sanitization', () => {

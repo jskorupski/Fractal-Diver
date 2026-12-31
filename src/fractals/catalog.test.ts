@@ -66,6 +66,14 @@ describe('Fractal Catalog (Single Source of Truth)', () => {
     expect(getFractalDefinition(null).id).toBe(0);
     expect(getFractalDefinition(undefined).id).toBe(0);
     expect(getFractalDefinition(NaN).id).toBe(0);
+    expect(getFractalDefinition(Infinity).id).toBe(0);
+    expect(getFractalDefinition(-Infinity).id).toBe(0);
+    expect(getFractalDefinition(-0).id).toBe(0);
+    // Prototype-key safety
+    expect(getFractalDefinition('toString').id).toBe(0);
+    expect(getFractalDefinition('constructor').id).toBe(0);
+    expect(getFractalDefinition('__proto__').id).toBe(0);
+    expect(getFractalDefinition('hasOwnProperty').id).toBe(0);
 
     expect(isValidFractalId(0)).toBe(true);
     expect(isValidFractalId(5)).toBe(true);
@@ -73,6 +81,8 @@ describe('Fractal Catalog (Single Source of Truth)', () => {
     expect(isValidFractalId(6)).toBe(false);
     expect(isValidFractalId(1.5)).toBe(false);
     expect(isValidFractalId(NaN)).toBe(false);
+    expect(isValidFractalId(Infinity)).toBe(false);
+    expect(isValidFractalId(-Infinity)).toBe(false);
     expect(isValidFractalId('0')).toBe(false);
     expect(isValidFractalId(null)).toBe(false);
   });
@@ -123,8 +133,12 @@ describe('Fractal Catalog (Single Source of Truth)', () => {
 
     // Perf profiles
     expect(bulb.perfProfile.heavyF32PreSplit).toBe(false);
+    expect(julia.perfProfile.allowDeepInteractiveF32).toBe(false);
     for (const def of [menger, julia, sierpinski, mandelbox, apollonian]) {
       expect(def.perfProfile.heavyF32PreSplit).toBe(true);
+    }
+    for (const def of [bulb, menger, sierpinski, mandelbox, apollonian]) {
+      expect(def.perfProfile.allowDeepInteractiveF32).toBe(true);
     }
 
     expect(julia.perfProfile.df64TileFloor).toEqual({
@@ -132,6 +146,7 @@ describe('Fractal Catalog (Single Source of Truth)', () => {
       highZoom: { desktop: 16, mobile: 32 },
       highZoomThreshold: 0,
     });
+    expect(julia.perfProfile.deepZoomSettledStepCap).toEqual({ base: 180, floor: 96 });
     for (const def of [bulb, menger, sierpinski, mandelbox, apollonian]) {
       expect(def.perfProfile.df64TileFloor).toEqual({
         default: { desktop: 8, mobile: 16 },
@@ -174,10 +189,17 @@ describe('Fractal Catalog (Single Source of Truth)', () => {
     });
 
     // Visual & specimen invariants
+    expect(apollonian.visual.brightBackdrop).toBe(true);
+    for (const def of [bulb, menger, julia, sierpinski, mandelbox]) {
+      expect(def.visual.brightBackdrop).toBeUndefined();
+    }
     for (const def of FRACTAL_DEFINITIONS) {
       expect(def.specimenLayers.length).toBeGreaterThanOrEqual(5);
       expect(def.paramSpecs.length).toBe(3);
       expect(def.visual.accent).toMatch(/^#[0-9a-fA-F]{6}$/);
+      const hex = def.visual.accent;
+      const expectedRgb = `${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)}`;
+      expect(def.visual.accentRgb).toBe(expectedRgb);
       expect(def.visual.defaultBaseColor).toMatch(/^#[0-9a-fA-F]{6}$/);
       expect(def.visual.defaultAccentColor).toMatch(/^#[0-9a-fA-F]{6}$/);
     }

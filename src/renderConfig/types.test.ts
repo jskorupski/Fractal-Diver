@@ -126,6 +126,40 @@ describe('RenderConfig Schema & Helpers', () => {
     const zeroDir = clampRenderConfig({ lighting: { keyDir: [0, 0, 0] } });
     expect(renderConfigEquals(zeroDir, DEFAULT_RENDER_CONFIG)).toBe(true);
     expect(isDefaultRenderConfig(zeroDir)).toBe(true);
+
+    // Non-record inputs, wrong-length / non-numeric / NaN keyDir, non-string / 3-digit hex, non-finite paletteMode
+    expect(renderConfigEquals(clampRenderConfig(null), DEFAULT_RENDER_CONFIG)).toBe(true);
+    expect(renderConfigEquals(clampRenderConfig(undefined), DEFAULT_RENDER_CONFIG)).toBe(true);
+    expect(renderConfigEquals(clampRenderConfig(42), DEFAULT_RENDER_CONFIG)).toBe(true);
+    expect(renderConfigEquals(clampRenderConfig([]), DEFAULT_RENDER_CONFIG)).toBe(true);
+    expect(renderConfigEquals(clampRenderConfig({ lighting: { keyDir: [1, 0] } }), DEFAULT_RENDER_CONFIG)).toBe(true);
+    expect(
+      renderConfigEquals(
+        clampRenderConfig({ lighting: { keyDir: ['1', 0, 0] as unknown as [number, number, number] } }),
+        DEFAULT_RENDER_CONFIG,
+      ),
+    ).toBe(true);
+    expect(
+      renderConfigEquals(clampRenderConfig({ lighting: { keyDir: [Number.NaN, 0, 1] } }), DEFAULT_RENDER_CONFIG),
+    ).toBe(true);
+    expect(
+      renderConfigEquals(clampRenderConfig({ lighting: { keyDir: [Infinity, 0, 1] } }), DEFAULT_RENDER_CONFIG),
+    ).toBe(true);
+
+    const badMisc = clampRenderConfig({
+      lighting: null as unknown as undefined,
+      material: { paletteMode: Number.NaN },
+      atmosphere: {
+        fogColor: 123 as unknown as string,
+        skyColor: '#abc',
+      },
+      flags: [] as unknown as undefined,
+    });
+    expect(renderConfigEquals(badMisc, DEFAULT_RENDER_CONFIG)).toBe(true);
+
+    // paletteMode clamps negative / >4 integer bounds
+    expect(clampRenderConfig({ material: { paletteMode: -3 } }).material.paletteMode).toBe(0);
+    expect(clampRenderConfig({ material: { paletteMode: 99 } }).material.paletteMode).toBe(4);
   });
 
   it('produces sparse diffs containing only non-default nested keys and checks equality', () => {
@@ -136,18 +170,99 @@ describe('RenderConfig Schema & Helpers', () => {
     });
 
     expect(isDefaultRenderConfig(custom)).toBe(false);
-    expect(diffRenderConfig(custom)).toEqual({
+    const diff1 = diffRenderConfig(custom);
+    expect(diff1).toEqual({
       lighting: { keyIntensity: 0.9 },
       atmosphere: { fogColor: '#112233' },
       flags: { slicerInvert: true },
     });
+    // WeakMap cache returns identical diff object for same config ref
+    expect(diffRenderConfig(custom)).toBe(diff1);
 
-    const reconstructed = clampRenderConfig(diffRenderConfig(custom));
+    const reconstructed = clampRenderConfig(diff1);
     expect(renderConfigEquals(custom, reconstructed)).toBe(true);
 
-    // Unnormalized equivalent keyDir matches default cleanly
+    // Unnormalized equivalent keyDir and near-default within VEC3_EPS snap cleanly to default
     const equivKeyDir = clampRenderConfig({ lighting: { keyDir: [0.8, 1.2, -0.8] } });
     expect(isDefaultRenderConfig(equivKeyDir)).toBe(true);
     expect(diffRenderConfig(equivKeyDir)).toEqual({});
+    const [dx, dy, dz] = DEFAULT_RENDER_CONFIG.lighting.keyDir;
+    const nearDefault = clampRenderConfig({ lighting: { keyDir: [dx + 1e-7, dy - 1e-7, dz] } });
+    expect(nearDefault.lighting.keyDir).toEqual(DEFAULT_RENDER_CONFIG.lighting.keyDir);
+
+    // Full non-default diff across every single lighting, material, atmosphere, and flag field
+    const allCustom = clampRenderConfig({
+      lighting: {
+        keyDir: [1, 0, 0],
+        keyIntensity: 2.0,
+        fillIntensity: 0.5,
+        ambient: 0.3,
+        specPower: 64,
+        specStrength: 0.4,
+        rimStrength: 0.6,
+      },
+      material: {
+        exposure: 2.1,
+        trapBias: -0.25,
+        variationMix: 0.3,
+        paletteMode: 2,
+      },
+      atmosphere: {
+        fogDensity: 0.8,
+        fogStart: 12,
+        fogScaleExp: 0.5,
+        aoStrength: 1.4,
+        fogColor: '#123456',
+        skyColor: '#654321',
+      },
+      flags: {
+        aoEnabled: false,
+        fogEnabled: false,
+        slicerInvert: true,
+      },
+    });
+    expect(diffRenderConfig(allCustom)).toEqual(allCustom);
+
+    // Case-insensitive hex equality
+    const upperHex = clampRenderConfig({
+      atmosphere: { fogColor: '#000000', skyColor: '#000000' },
+    });
+    const upperRaw = {
+      ...DEFAULT_RENDER_CONFIG,
+      atmosphere: { ...DEFAULT_RENDER_CONFIG.atmosphere, fogColor: '#AABBCC', skyColor: '#112233' },
+    };
+    const lowerRaw = {
+      ...DEFAULT_RENDER_CONFIG,
+      atmosphere: { ...DEFAULT_RENDER_CONFIG.atmosphere, fogColor: '#aabbcc', skyColor: '#112233' },
+    };
+    expect(renderConfigEquals(upperHex, DEFAULT_RENDER_CONFIG)).toBe(true);
+    expect(renderConfigEquals(upperRaw, lowerRaw)).toBe(true);
+
+    // renderConfigEquals detects inequality in every single field
+    const mutations: Array<() => ReturnType<typeof clampRenderConfig>> = [
+      () => clampRenderConfig({ lighting: { keyDir: [1, 0, 0] } }),
+      () => clampRenderConfig({ lighting: { keyIntensity: 1.0 } }),
+      () => clampRenderConfig({ lighting: { fillIntensity: 1.0 } }),
+      () => clampRenderConfig({ lighting: { ambient: 0.5 } }),
+      () => clampRenderConfig({ lighting: { specPower: 16 } }),
+      () => clampRenderConfig({ lighting: { specStrength: 0.5 } }),
+      () => clampRenderConfig({ lighting: { rimStrength: 0.5 } }),
+      () => clampRenderConfig({ material: { exposure: 2.0 } }),
+      () => clampRenderConfig({ material: { trapBias: 0.5 } }),
+      () => clampRenderConfig({ material: { variationMix: 0.5 } }),
+      () => clampRenderConfig({ material: { paletteMode: 1 } }),
+      () => clampRenderConfig({ atmosphere: { fogDensity: 0.5 } }),
+      () => clampRenderConfig({ atmosphere: { fogStart: 10 } }),
+      () => clampRenderConfig({ atmosphere: { fogScaleExp: 0.5 } }),
+      () => clampRenderConfig({ atmosphere: { aoStrength: 0.5 } }),
+      () => clampRenderConfig({ atmosphere: { fogColor: '#010203' } }),
+      () => clampRenderConfig({ atmosphere: { skyColor: '#030201' } }),
+      () => clampRenderConfig({ flags: { aoEnabled: false } }),
+      () => clampRenderConfig({ flags: { fogEnabled: false } }),
+      () => clampRenderConfig({ flags: { slicerInvert: true } }),
+    ];
+    for (const mutate of mutations) {
+      expect(renderConfigEquals(DEFAULT_RENDER_CONFIG, mutate())).toBe(false);
+    }
   });
 });
