@@ -701,8 +701,8 @@ dialog::backdrop {
   }
   .fd-overflow-menu { right: 4.5rem; margin-top: 0.5rem; }
   .fd-hud-overlay[data-panel-open="true"] .fd-mobile-dock-stack { display: flex; }
-  .fd-mobile-dock-stack { flex-direction: row !important; align-items: center; gap: 0.25rem; }
-  .fd-dock-pill { padding: 0 7px; gap: 4px; }
+  .fd-mobile-dock-stack { flex-direction: row !important; align-items: center; gap: 0.125rem; }
+  .fd-dock-pill { padding: 0 5px; gap: 3px; }
   .fd-dock-panel-host,
   .fd-debug-panel {
     position: fixed !important;
@@ -716,7 +716,8 @@ dialog::backdrop {
     border-radius: 3px !important;
     z-index: 45;
   }
-  .fd-dock-panel-host.fd-world-gallery { width: min(400px, 49vw) !important; }
+  .fd-dock-panel-host.fd-world-gallery { width: min(392px, 46.5vw) !important; }
+  .fd-dock-panel-host.fd-world-gallery [role="listbox"] { gap: 0.375rem; }
   .fd-world-card > div:first-child { aspect-ratio: 16 / 9 !important; }
   .fd-world-card > div:last-child { padding: 0.25rem 0.375rem !important; }
   .fd-sculpt-panel { padding: 0.5rem 0.75rem !important; }

@@ -2680,10 +2680,19 @@ describe('cpuFractalDE', () => {
       expect(fStep!.cam.rotation.length()).toBeCloseTo(1, 12);
 
       const dPeelInv = computeDiveTarget(0, flyCam, [0, 0, 1], bulbCfg.parameters, 14, flyPeelInv, true, 0.9);
-      expect(dPeelInv === null || dPeelInv.cam.position.every(Number.isFinite)).toBe(true);
+      expect(dPeelInv).not.toBeNull();
+      expect(dPeelInv!.kind).toBe('dive');
+      expect(dPeelInv!.cam.position.every(Number.isFinite)).toBe(true);
+      expect(dPeelInv!.cam.focusDist).toBeLessThan(flyCam.focusDist);
+      expect(dPeelInv!.cam.rotation.length()).toBeCloseTo(1, 12);
 
       const siPeelInv = computeStepInsideTarget(0, flyCam, [0, 0, 1], bulbCfg.parameters, 14, flyPeelInv, { focalLength: 0.9 });
-      expect(siPeelInv === null || siPeelInv.cam.position.every(Number.isFinite)).toBe(true);
+      expect(siPeelInv).not.toBeNull();
+      expect(siPeelInv!.kind).toBe('phase');
+      expect(siPeelInv!.disableSlicer).toBe(true);
+      expect(siPeelInv!.cam.position.every(Number.isFinite)).toBe(true);
+      expect(siPeelInv!.cam.focusDist).toBeLessThan(flyCam.focusDist);
+      expect(siPeelInv!.cam.rotation.length()).toBeCloseTo(1, 12);
 
       // 3. Apollonian computeExitInteriorTarget non-+Z fallback & finite home fallback
       const backRot = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
@@ -2802,7 +2811,11 @@ describe('cpuFractalDE', () => {
         14,
         { enabled: true, axis: 2, offset: 0 },
       );
-      expect(mengerSlicedFly === null || mengerSlicedFly.cam.position.every(Number.isFinite)).toBe(true);
+      expect(mengerSlicedFly).not.toBeNull();
+      expect(mengerSlicedFly!.isInside).toBe(false);
+      expect(mengerSlicedFly!.cam.position.every(Number.isFinite)).toBe(true);
+      expect(mengerSlicedFly!.cam.position[2]).toBeGreaterThan(-1.02);
+      expect(mengerSlicedFly!.cam.rotation.length()).toBeCloseTo(1, 12);
 
       // 8. state.ts clampZoom / zero-length quaternion edge guards
       expect(clampZoom(Number.NaN)).toBe(1.0);

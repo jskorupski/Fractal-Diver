@@ -485,4 +485,53 @@ describe('useCameraNavigation', () => {
     ctx.hook.rerender({ fractalType: 5, currentView: zoomedOut, isUiFaded: false });
     expect(ctx.hook.result.current.canOverview).toBe(true);
   });
+
+  it('suppresses trailing click when stopFlyHold(false) interrupts an active in-button pointer hold', () => {
+    const ctx = setupNav({ fractalType: 0 });
+    const btn = document.createElement('button');
+    const outside = document.createElement('div');
+
+    // Start holding Fly forward, then interrupt via stopFlyHold(false) (e.g. F/Ctrl+Z/Shift+R)
+    act(() => {
+      ctx.hook.result.current.handleFlyPointerDown(1)(makePointerEvent(btn));
+      flushRaf(180);
+    });
+    expect(ctx.hook.result.current.isFlyHolding).toBe(true);
+    act(() => {
+      ctx.hook.result.current.stopFlyHold(false);
+      // Duplicate stopFlyHold(false) (e.g. fractal-switch effect before physical pointerup) preserves the guard
+      ctx.hook.result.current.stopFlyHold(false);
+    });
+    expect(ctx.hook.result.current.isFlyHolding).toBe(false);
+
+    // Physical release inside button + synthetic trailing click must NOT trigger an extra step
+    const patchesBeforeRelease = ctx.patchFractalView.mock.calls.length;
+    const upInside = new Event('pointerup');
+    Object.defineProperty(upInside, 'target', { value: btn });
+    act(() => {
+      window.dispatchEvent(upInside);
+      ctx.hook.result.current.handleFlyClick(1)();
+    });
+    expect(ctx.patchFractalView.mock.calls.length).toBe(patchesBeforeRelease);
+
+    // Subsequent click executes normally
+    act(() => {
+      ctx.hook.result.current.handleFlyClick(1)();
+    });
+    expect(ctx.patchFractalView.mock.calls.length).toBe(patchesBeforeRelease + 1);
+
+    // Releasing outside after an interrupt clears dedup immediately so keyboard activation works
+    act(() => {
+      ctx.hook.result.current.handleFlyPointerDown(-1)(makePointerEvent(btn));
+      ctx.hook.result.current.stopFlyHold(false);
+    });
+    const upOutside = new Event('pointerup');
+    Object.defineProperty(upOutside, 'target', { value: outside });
+    const patchesBeforeKeyboardClick = ctx.patchFractalView.mock.calls.length;
+    act(() => {
+      window.dispatchEvent(upOutside);
+      ctx.hook.result.current.handleFlyClick(-1)();
+    });
+    expect(ctx.patchFractalView.mock.calls.length).toBe(patchesBeforeKeyboardClick + 1);
+  });
 });

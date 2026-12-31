@@ -107,10 +107,21 @@ export function useCameraNavigation({
     rafId: number | null;
     downTs: number;
     lastTs: number;
+    btnEl: HTMLButtonElement | null;
     cleanupListeners: (() => void) | null;
-  }>({ active: false, holding: false, dir: 1, rafId: null, downTs: 0, lastTs: 0, cleanupListeners: null });
+  }>({
+    active: false,
+    holding: false,
+    dir: 1,
+    rafId: null,
+    downTs: 0,
+    lastTs: 0,
+    btnEl: null,
+    cleanupListeners: null,
+  });
   const flyPointerHandledRef = useRef<0 | 1 | -1>(0);
   const flyPointerClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const interruptedFlyCleanupRef = useRef<(() => void) | null>(null);
   const lastFlyWaypointTimeRef = useRef<number>(0);
   const lastRollWaypointTimeRef = useRef<number>(0);
   const canOverviewRef = useRef<boolean>(false);
@@ -137,14 +148,62 @@ export function useCameraNavigation({
 
   const stopFlyHold = useCallback(
     (refreshOnStop = true, clearPointerHandled = true) => {
-      if (clearPointerHandled) {
-        if (flyPointerClearTimerRef.current !== null) {
-          clearTimeout(flyPointerClearTimerRef.current);
-          flyPointerClearTimerRef.current = null;
-        }
-        flyPointerHandledRef.current = 0;
-      }
       const state = flyHoldRef.current;
+      const heldBtnEl = state.btnEl;
+      state.btnEl = null;
+      if (clearPointerHandled) {
+        // If interrupted while pointer is still physically held inside a Fly button (e.g. F/Ctrl+Z/Shift+R),
+        // keep flyPointerHandledRef intact until release so pointerup's trailing click cannot step again.
+        if (state.active && heldBtnEl !== null && flyPointerHandledRef.current !== 0 && isMountedRef.current) {
+          interruptedFlyCleanupRef.current?.();
+          if (flyPointerClearTimerRef.current !== null) {
+            clearTimeout(flyPointerClearTimerRef.current);
+            flyPointerClearTimerRef.current = null;
+          }
+          const onInterruptedRelease = (ev?: Event) => {
+            interruptedFlyCleanupRef.current?.();
+            interruptedFlyCleanupRef.current = null;
+            const releasedOutside =
+              ev?.type === 'pointercancel' ||
+              ev?.type === 'blur' ||
+              (ev?.target instanceof Node && !heldBtnEl.contains(ev.target));
+            if (releasedOutside) {
+              flyPointerHandledRef.current = 0;
+            } else {
+              if (flyPointerClearTimerRef.current !== null) {
+                clearTimeout(flyPointerClearTimerRef.current);
+              }
+              flyPointerClearTimerRef.current = setTimeout(() => {
+                flyPointerClearTimerRef.current = null;
+                flyPointerHandledRef.current = 0;
+              }, 0);
+            }
+          };
+          window.addEventListener('pointerup', onInterruptedRelease);
+          window.addEventListener('pointercancel', onInterruptedRelease);
+          window.addEventListener('blur', onInterruptedRelease);
+          interruptedFlyCleanupRef.current = () => {
+            window.removeEventListener('pointerup', onInterruptedRelease);
+            window.removeEventListener('pointercancel', onInterruptedRelease);
+            window.removeEventListener('blur', onInterruptedRelease);
+          };
+        } else if (!state.active && interruptedFlyCleanupRef.current !== null && isMountedRef.current) {
+          // A subsequent stopFlyHold(false) (e.g. useEffect([fractalType])) must not tear down
+          // the pending release guard before the physical pointerup arrives.
+          return;
+        } else {
+          interruptedFlyCleanupRef.current?.();
+          interruptedFlyCleanupRef.current = null;
+          if (flyPointerClearTimerRef.current !== null) {
+            clearTimeout(flyPointerClearTimerRef.current);
+            flyPointerClearTimerRef.current = null;
+          }
+          flyPointerHandledRef.current = 0;
+        }
+      } else {
+        interruptedFlyCleanupRef.current?.();
+        interruptedFlyCleanupRef.current = null;
+      }
       if (!state.active) return;
       state.active = false;
       if (state.rafId !== null) {
@@ -356,6 +415,8 @@ export function useCameraNavigation({
   );
 
   useEffect(() => () => {
+    interruptedFlyCleanupRef.current?.();
+    interruptedFlyCleanupRef.current = null;
     if (flyPointerClearTimerRef.current !== null) {
       clearTimeout(flyPointerClearTimerRef.current);
       flyPointerClearTimerRef.current = null;
@@ -411,6 +472,8 @@ export function useCameraNavigation({
     (dir: 1 | -1) => (e: React.PointerEvent<HTMLButtonElement>) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       stopFlyHold();
+      interruptedFlyCleanupRef.current?.();
+      interruptedFlyCleanupRef.current = null;
       if (flyPointerClearTimerRef.current !== null) {
         clearTimeout(flyPointerClearTimerRef.current);
         flyPointerClearTimerRef.current = null;
@@ -426,8 +489,10 @@ export function useCameraNavigation({
       state.dir = dir;
       state.downTs = now;
       state.lastTs = now;
+      state.btnEl = btnEl;
 
       const onRelease = (ev?: Event) => {
+        state.btnEl = null;
         const releasedOutside =
           ev?.type === 'pointercancel' ||
           ev?.type === 'blur' ||
