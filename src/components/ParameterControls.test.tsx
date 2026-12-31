@@ -322,11 +322,18 @@ describe('ParameterControls', () => {
 
       fireEvent.change(screen.getByLabelText('Key Intensity'), { target: { value: '1.25' } });
       expect(onUpdateRenderConfig).toHaveBeenCalledWith({ lighting: { keyIntensity: 1.25 } });
+      fireEvent.change(screen.getByLabelText('Fill Intensity'), { target: { value: '0.6' } });
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ lighting: { fillIntensity: 0.6 } });
+      fireEvent.change(screen.getByLabelText('Ambient'), { target: { value: '0.35' } });
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ lighting: { ambient: 0.35 } });
       fireEvent.change(screen.getByLabelText('Exposure'), { target: { value: '1.8' } });
       expect(onUpdateRenderConfig).toHaveBeenCalledWith({ material: { exposure: 1.8 } });
 
       fireEvent.click(fineSubBtn);
       expect(fineSubBtn).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(keySubBtn);
+      expect(keySubBtn).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(fineSubBtn);
       fireEvent.change(screen.getByLabelText('Specular'), { target: { value: '0.75' } });
       expect(onUpdateRenderConfig).toHaveBeenCalledWith({ lighting: { specStrength: 0.75 } });
       fireEvent.change(screen.getByLabelText('Spec Power'), { target: { value: '64' } });
@@ -339,8 +346,14 @@ describe('ParameterControls', () => {
       expect(screen.queryByRole('button', { name: 'Sky Color' })).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('switch', { name: /enable ambient occlusion/i }));
       expect(onUpdateRenderConfig).toHaveBeenCalledWith({ flags: { aoEnabled: false } });
+      fireEvent.change(screen.getByLabelText('AO Strength'), { target: { value: '0.8' } });
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ atmosphere: { aoStrength: 0.8 } });
+      fireEvent.click(screen.getByRole('switch', { name: /enable distance fog/i }));
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ flags: { fogEnabled: false } });
       fireEvent.change(screen.getByLabelText('Fog Density'), { target: { value: '0.5' } });
       expect(onUpdateRenderConfig).toHaveBeenCalledWith({ atmosphere: { fogDensity: 0.5 } });
+      fireEvent.change(screen.getByLabelText('Fog Start'), { target: { value: '2.5' } });
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith({ atmosphere: { fogStart: 2.5 } });
     });
 
     it('implements WAI-ARIA tablist/tabpanel associations, roving tabIndex, and Arrow/Home/End keyboard switching', () => {

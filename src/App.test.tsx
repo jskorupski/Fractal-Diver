@@ -344,6 +344,7 @@ describe('App Component', () => {
   it('handles mouse rotation', () => {
     render(<App />);
     const canvas = screen.getByTestId('fractal-canvas');
+    const initialRot = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0].rotation.clone();
     
     // Start dragging
     fireEvent.mouseDown(canvas, { clientX: 100, clientY: 100 });
@@ -351,9 +352,9 @@ describe('App Component', () => {
     // Move mouse
     fireEvent.mouseMove(canvas, { clientX: 110, clientY: 110 });
     
-    // Check if rotation prop changed in mock calls
+    // Check that rotation quaternion actually changed from initial orientation
     const lastCallProps = mockFractalCanvas.mock.calls[mockFractalCanvas.mock.calls.length - 1][0];
-    expect(lastCallProps.rotation).toBeDefined();
+    expect(lastCallProps.rotation.angleTo(initialRot)).toBeGreaterThan(0);
     
     fireEvent.mouseUp(canvas);
   });

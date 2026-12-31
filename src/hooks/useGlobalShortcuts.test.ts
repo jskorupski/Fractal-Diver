@@ -164,4 +164,124 @@ describe('useGlobalShortcuts', () => {
     unmount();
     container.remove();
   });
+
+  it('blocks Tab and wheel while capturing, yields Escape to aria-modal dialogs, lets Escape pass through sliders, and suppresses hotkeys inside inputs', () => {
+    const container = document.createElement('main');
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    const svSlider = document.createElement('div');
+    svSlider.setAttribute('role', 'slider');
+    const textInput = document.createElement('input');
+    textInput.type = 'text';
+    container.append(slider, svSlider, textInput);
+    document.body.appendChild(container);
+
+    const isCapturingRef = { current: true };
+    const handleWheel = vi.fn();
+    const setParamsEnabled = vi.fn();
+    const setDebugExpanded = vi.fn();
+    const resetView = vi.fn();
+    const toggleNavMode = vi.fn();
+    const handleSelectFractal = vi.fn();
+
+    const { unmount } = renderHook(() =>
+      useGlobalShortcuts({
+        containerRef: { current: container },
+        isCapturingRef,
+        views: {
+          viewHistoryRef: { current: [] },
+          redoHistoryRef: { current: [] },
+          handleStepBack: vi.fn(),
+          handleStepForward: vi.fn(),
+          resetView,
+          handleSelectFractal,
+        },
+        overlays: {
+          moreButtonRef: createRef(),
+          worldTriggerRef: createRef(),
+          worldPickerOpen: false,
+          paramsEnabled: true,
+          slicerExpanded: false,
+          overflowOpen: false,
+          debugExpanded: true,
+          uiHidden: false,
+          closeOverlays: vi.fn(),
+          setUiHidden: vi.fn(),
+          setWorldPickerOpen: vi.fn(),
+          setParamsEnabled,
+          setSlicerExpanded: vi.fn(),
+          setOverflowOpen: vi.fn(),
+          setHelpOpen: vi.fn(),
+          setDebugExpanded,
+          handleToggleSculptPopover: vi.fn(),
+        },
+        timing: { startCameraTransition: vi.fn() },
+        nav: {
+          navMode: 'inspect',
+          setNavMode: vi.fn(),
+          stopFlyHold: vi.fn(),
+          handleZoomInOneLevel: vi.fn(),
+          handleSurfaceOneLevel: vi.fn(),
+          toggleNavMode,
+          handleSurfaceToOverview: vi.fn(),
+          handleMoveStep: vi.fn(),
+          handleRollStep: vi.fn(),
+        },
+        handleToggleSlicerPopover: vi.fn(),
+        handleWheel,
+      }),
+    );
+
+    // Capturing blocks Tab and wheel
+    const tabEvt = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true });
+    window.dispatchEvent(tabEvt);
+    expect(tabEvt.defaultPrevented).toBe(true);
+    const capWheel = new WheelEvent('wheel', { deltaY: -20, bubbles: true, cancelable: true });
+    container.dispatchEvent(capWheel);
+    expect(capWheel.defaultPrevented).toBe(true);
+    expect(handleWheel).not.toHaveBeenCalled();
+
+    isCapturingRef.current = false;
+
+    // Escape yields when an aria-modal dialog is mounted
+    document.body.appendChild(modal);
+    const modalEsc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    window.dispatchEvent(modalEsc);
+    expect(modalEsc.defaultPrevented).toBe(false);
+    expect(setParamsEnabled).not.toHaveBeenCalled();
+    expect(setDebugExpanded).not.toHaveBeenCalled();
+    modal.remove();
+
+    // Escape inside range/slider closes only topmost panel (Sculpt, NOT Debug)
+    slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(setParamsEnabled).toHaveBeenCalledWith(false);
+    expect(setDebugExpanded).not.toHaveBeenCalled();
+
+    svSlider.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(setParamsEnabled).toHaveBeenCalledTimes(2);
+
+    // Hotkeys inside text/numeric input do NOT trigger navigation/reset/fractal switch
+    for (const key of ['w', '1', 'm', 'R']) {
+      textInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key, shiftKey: key === 'R', bubbles: true, cancelable: true }),
+      );
+    }
+    expect(resetView).not.toHaveBeenCalled();
+    expect(toggleNavMode).not.toHaveBeenCalled();
+    expect(handleSelectFractal).not.toHaveBeenCalled();
+
+    // Plain Alt+D closes active debugExpanded, Shift+R and M fire normally outside inputs
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', altKey: true, cancelable: true }));
+    expect(setDebugExpanded).toHaveBeenCalledWith(false);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'R', shiftKey: true, cancelable: true }));
+    expect(resetView).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', cancelable: true }));
+    expect(toggleNavMode).toHaveBeenCalledTimes(1);
+
+    unmount();
+    container.remove();
+  });
 });

@@ -6,9 +6,17 @@
 import { renderHook, act } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { buildDefaultViewState, type FractalViewState } from '../utils/debugBridge';
-import { PWA_RELOAD_VIEW_STORAGE_KEY } from '../utils/pwa';
-import { createWaypoint, encodeViewHash, type ViewWaypoint } from '../utils/viewHistory';
+import * as pwa from '../utils/pwa';
+import { createWaypoint, decodeViewHash, encodeViewHash, type ViewWaypoint } from '../utils/viewHistory';
 import { clearStaleViewHash, readBootView, useViewPersistence } from './useViewPersistence';
+
+vi.mock('../utils/pwa', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/pwa')>();
+  return {
+    ...actual,
+    setPwaReloadHooks: vi.fn(actual.setPwaReloadHooks),
+  };
+});
 
 describe('useViewPersistence', () => {
   afterEach(() => {
@@ -20,7 +28,7 @@ describe('useViewPersistence', () => {
   it('prefers PWA sessionStorage view over location.hash and clears stale hash without losing query params', () => {
     const sessionHash = encodeViewHash(4, buildDefaultViewState('4'));
     const urlHash = encodeViewHash(2, buildDefaultViewState('2'));
-    window.sessionStorage.setItem(PWA_RELOAD_VIEW_STORAGE_KEY, sessionHash);
+    window.sessionStorage.setItem(pwa.PWA_RELOAD_VIEW_STORAGE_KEY, sessionHash);
     window.history.replaceState(null, '', `/?utm_source=audit${urlHash}`);
 
     const boot = readBootView();
@@ -35,7 +43,7 @@ describe('useViewPersistence', () => {
   it('clears sessionStorage key on mount and restores views on hashchange events', () => {
     const view0 = buildDefaultViewState('0');
     const savedHash = encodeViewHash(4, buildDefaultViewState('4'));
-    window.sessionStorage.setItem(PWA_RELOAD_VIEW_STORAGE_KEY, savedHash);
+    window.sessionStorage.setItem(pwa.PWA_RELOAD_VIEW_STORAGE_KEY, savedHash);
 
     const fractalTypeRef = { current: 0 };
     const fractalViewsRef = { current: { 0: view0 } as Record<number, FractalViewState> };
@@ -54,7 +62,7 @@ describe('useViewPersistence', () => {
       }),
     );
 
-    expect(window.sessionStorage.getItem(PWA_RELOAD_VIEW_STORAGE_KEY)).toBeNull();
+    expect(window.sessionStorage.getItem(pwa.PWA_RELOAD_VIEW_STORAGE_KEY)).toBeNull();
 
     const juliaHash = encodeViewHash(2, buildDefaultViewState('2'));
     window.history.replaceState(null, '', `/${juliaHash}`);
@@ -138,5 +146,53 @@ describe('useViewPersistence', () => {
 
     expect(pushViewToHistory).not.toHaveBeenCalled();
     expect(restoreDecodedView).toHaveBeenCalledWith(4, expect.any(Object));
+  });
+
+  it('registers PWA reload hooks that block during capture, serialize Fly view to sessionStorage, handle quota errors, and clear on unmount', () => {
+    const setHooksMock = vi.mocked(pwa.setPwaReloadHooks);
+    setHooksMock.mockClear();
+
+    const view0 = buildDefaultViewState('0');
+    const fractalTypeRef = { current: 0 };
+    const fractalViewsRef = { current: { 0: view0 } as Record<number, FractalViewState> };
+    const isCapturingRef = { current: true };
+    const navModeRef = { current: 'fly' as const };
+
+    const { unmount } = renderHook(() =>
+      useViewPersistence({
+        bootedFromSession: false,
+        fractalTypeRef,
+        fractalViewsRef,
+        isCapturingRef,
+        navModeRef,
+        pushViewToHistory: vi.fn(),
+        restoreDecodedView: vi.fn(),
+      }),
+    );
+
+    const hooks = setHooksMock.mock.calls[setHooksMock.mock.calls.length - 1][0]!;
+    expect(hooks.canReload?.()).toBe(false);
+    isCapturingRef.current = false;
+    expect(hooks.canReload?.()).toBe(true);
+
+    hooks.beforeReload?.();
+    const saved = window.sessionStorage.getItem(pwa.PWA_RELOAD_VIEW_STORAGE_KEY);
+    expect(saved).toContain('#v=');
+    expect(decodeViewHash(saved!)?.navMode).toBe('fly');
+
+    // Quota/security error does not throw
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new Error('QuotaExceededError');
+    });
+    expect(() => hooks.beforeReload?.()).not.toThrow();
+
+    // Missing activeView is a safe no-op
+    fractalTypeRef.current = 99;
+    window.sessionStorage.removeItem(pwa.PWA_RELOAD_VIEW_STORAGE_KEY);
+    hooks.beforeReload?.();
+    expect(window.sessionStorage.getItem(pwa.PWA_RELOAD_VIEW_STORAGE_KEY)).toBeNull();
+
+    unmount();
+    expect(setHooksMock).toHaveBeenLastCalledWith(null);
   });
 });

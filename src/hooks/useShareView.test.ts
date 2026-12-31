@@ -198,4 +198,61 @@ describe('useShareView', () => {
       moreBtn.remove();
     }
   });
+
+  it('guards concurrent share clicks, handles execCommand success/throw, and ignores post-unmount resolves', async () => {
+    delete (navigator as unknown as Record<string, unknown>).share;
+    let resolveClip!: () => void;
+    const writeText = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveClip = resolve;
+        }),
+    );
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+
+    const { result, unmount } = setupHook();
+    let firstPromise!: Promise<void>;
+    await act(async () => {
+      firstPromise = result.current.handleCopyShareLink();
+      await result.current.handleCopyShareLink();
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+
+    // Unmount before clipboard resolves — must not throw or flip state
+    unmount();
+    await act(async () => {
+      resolveClip();
+      await firstPromise;
+    });
+
+    // execCommand('copy') success path restores focus to shareButtonRef
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+    (document as unknown as { execCommand: unknown }).execCommand = vi.fn().mockReturnValue(true);
+    const shareBtn = document.createElement('button');
+    document.body.append(shareBtn);
+    try {
+      const hook2 = setupHook();
+      hook2.result.current.shareButtonRef.current = shareBtn;
+      await act(async () => {
+        await hook2.result.current.handleCopyShareLink();
+      });
+      expect(hook2.result.current.shareState).toBe('copied');
+      expect(document.activeElement).toBe(shareBtn);
+
+      // execCommand throw falls back to manual popover cleanly
+      (document as unknown as { execCommand: unknown }).execCommand = vi.fn(() => {
+        throw new Error('blocked');
+      });
+      await act(async () => {
+        await hook2.result.current.handleCopyShareLink();
+      });
+      expect(hook2.result.current.shareState).toBe('failed');
+      expect(hook2.result.current.fallbackShareUrl).toContain('#v=');
+    } finally {
+      shareBtn.remove();
+    }
+  });
 });

@@ -211,4 +211,42 @@ describe('useDebugBridge', () => {
       expect.objectContaining({ enabled: true, invert: true }),
     );
   });
+
+  it('handles paramsEnabled mutual exclusion, fractal-only setView sync, invalid resetView, and missing activeView', () => {
+    const s = setupBridge();
+    const bridge = window.__FRACTAL_DIVER_DEBUG__!;
+
+    act(() => {
+      bridge.setPanels({ paramsEnabled: true });
+    });
+    expect(s.setParamsEnabled).toHaveBeenCalledWith(true);
+    expect(s.setSlicerExpanded).toHaveBeenCalledWith(false);
+    expect(s.setWorldPickerOpen).toHaveBeenCalledWith(false);
+    expect(s.setOverflowOpen).toHaveBeenCalledWith(false);
+
+    // Switching fractal via setView with no deltas still syncs inside state
+    s.syncInsideForView.mockClear();
+    act(() => {
+      bridge.setView({ fractalType: 4 });
+    });
+    expect(s.syncInsideForView).toHaveBeenCalledTimes(1);
+
+    // Invalid fractal types on resetView / setView are safe no-ops
+    s.patchFractalView.mockClear();
+    act(() => {
+      bridge.resetView(99);
+      bridge.setView({ fractalType: 99 });
+    });
+    expect(s.patchFractalView).not.toHaveBeenCalled();
+
+    // Switching to valid fractal without cached view resets inside flag and returns null snapshots
+    delete s.fractalViewsRef.current[3];
+    act(() => {
+      bridge.setFractalType(3);
+    });
+    expect(s.hook.result.current).toBeUndefined();
+    expect(bridge.getState().renderConfig).toBeNull();
+    expect(bridge.getState().view).toBeNull();
+    expect(bridge.getRenderConfig?.()).toBeNull();
+  });
 });

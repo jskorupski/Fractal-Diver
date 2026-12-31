@@ -226,4 +226,94 @@ describe('FolioColorPicker', () => {
     fireEvent.pointerMove(svPad, { pointerId: 7, clientX: 150, clientY: 100 });
     expect(rectSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('syncs external value changes, cancels drag when draggingParam clears, ignores foreign pointerId/zero-rect/right-click hue, and handles ArrowUp/Shift+Home/End', () => {
+    const onChange = vi.fn();
+    const { rerender } = renderPicker({
+      value: '#ff0000',
+      draggingParam: 'color-baseColor',
+      onChange,
+    });
+    const svPad = screen.getByRole('slider', { name: 'Primary Tone saturation and brightness' });
+    const hexInput = screen.getByLabelText('Primary Tone hex color') as HTMLInputElement;
+    const hueSlider = screen.getByLabelText('Primary Tone hue') as HTMLInputElement;
+
+    // External value update syncs hex draft
+    rerender(
+      <FolioColorPicker
+        id="test-picker"
+        label="Primary Tone"
+        paramKey="color-baseColor"
+        value="#00ff88"
+        defaultValue="#d4a373"
+        draggingParam="color-baseColor"
+        setIsDragging={vi.fn()}
+        setDraggingParam={vi.fn()}
+        onChange={onChange}
+      />,
+    );
+    expect(hexInput.value).toBe('#00FF88');
+
+    // External drag cancel resets internal drag state
+    rerender(
+      <FolioColorPicker
+        id="test-picker"
+        label="Primary Tone"
+        paramKey="color-baseColor"
+        value="#00ff88"
+        defaultValue="#d4a373"
+        draggingParam={null}
+        setIsDragging={vi.fn()}
+        setDraggingParam={vi.fn()}
+        onChange={onChange}
+      />,
+    );
+
+    // Zero-size SV rect ignores pointerdown emit safely
+    vi.spyOn(svPad, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 0,
+      height: 0,
+      right: 0,
+      bottom: 0,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    onChange.mockClear();
+    fireEvent.pointerDown(svPad, { pointerId: 3, pointerType: 'mouse', button: 0, clientX: 10, clientY: 10 });
+    expect(onChange).not.toHaveBeenCalled();
+
+    // Foreign pointerId ignored during SV move
+    fireEvent.pointerMove(svPad, { pointerId: 99, clientX: 50, clientY: 50 });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.pointerUp(svPad, { pointerId: 3 });
+
+    // Right-click on hue slider ignored
+    const setIsDragging = vi.fn();
+    rerender(
+      <FolioColorPicker
+        id="test-picker"
+        label="Primary Tone"
+        paramKey="color-baseColor"
+        value="#804040"
+        defaultValue="#d4a373"
+        draggingParam={null}
+        setIsDragging={setIsDragging}
+        setDraggingParam={vi.fn()}
+        onChange={onChange}
+      />,
+    );
+    fireEvent.pointerDown(hueSlider, { pointerType: 'mouse', button: 2 });
+    expect(setIsDragging).not.toHaveBeenCalled();
+
+    // ArrowUp, Shift+Home, End (no shift) on SV pad
+    fireEvent.keyDown(svPad, { key: 'ArrowUp' });
+    fireEvent.keyDown(svPad, { key: 'Home', shiftKey: true });
+    expect(onChange).toHaveBeenLastCalledWith('#000000');
+    fireEvent.keyDown(svPad, { key: 'End', shiftKey: false });
+    expect(onChange).toHaveBeenCalled();
+    fireEvent.keyDown(svPad, { key: 'Enter' });
+  });
 });

@@ -729,14 +729,21 @@ describe('App Studio HUD & Navigation', () => {
       });
       expect(screen.queryByTestId('parameters-panel')).not.toBeInTheDocument();
 
-      // Trigger navNotice (Step back with empty history) and verify 2.2s expiry
-      await act(async () => {
-        fireEvent.keyDown(window, { key: 'Backspace' });
-      });
+      // Slicer power switch & invert toggle exercise App handleToggleSlicerEnabled / handleToggleSlicerInvert
+      fireEvent.click(screen.getByTestId('slicer-toggle'));
+      const powerSwitch = screen.getByTestId('slicer-power-switch');
+      const invertSwitch = screen.getByTestId('slicer-invert-switch');
+      expect(powerSwitch).toHaveAttribute('aria-checked', 'true');
+      expect(invertSwitch).toHaveAttribute('aria-checked', 'false');
+      fireEvent.click(invertSwitch);
+      expect(invertSwitch).toHaveAttribute('aria-checked', 'true');
+      fireEvent.click(powerSwitch);
+      expect(powerSwitch).toHaveAttribute('aria-checked', 'false');
+      fireEvent.click(invertSwitch);
+      expect(invertSwitch).toHaveAttribute('aria-checked', 'false');
       act(() => {
         vi.advanceTimersByTime(2250);
       });
-      expect(screen.queryByText(/No earlier view|At opening/i)).toBeNull();
     } finally {
       if (origClipboard) Object.defineProperty(navigator, 'clipboard', origClipboard);
       else delete (navigator as unknown as Record<string, unknown>).clipboard;

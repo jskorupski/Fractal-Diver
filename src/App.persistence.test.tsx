@@ -195,6 +195,7 @@ describe('App Persistence, #v= Boot & Share Affordances', () => {
     window.sessionStorage.setItem(PWA_RELOAD_VIEW_STORAGE_KEY, savedHash);
 
     const origShareDesc = Object.getOwnPropertyDescriptor(navigator, 'share');
+    const origClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     delete (navigator as unknown as Record<string, unknown>).share;
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -233,6 +234,8 @@ describe('App Persistence, #v= Boot & Share Affordances', () => {
     } finally {
       vi.useRealTimers();
       (document as unknown as { execCommand?: unknown }).execCommand = origExecCommand;
+      if (origClipboardDesc) Object.defineProperty(navigator, 'clipboard', origClipboardDesc);
+      else delete (navigator as unknown as Record<string, unknown>).clipboard;
       if (origShareDesc) Object.defineProperty(navigator, 'share', origShareDesc);
     }
   });

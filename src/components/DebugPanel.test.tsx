@@ -4,10 +4,13 @@
  */
 
 import { render, screen, fireEvent, act } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import DebugPanel from './DebugPanel';
 
 describe('DebugPanel', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   const baseProps = {
     expanded: true,
     onClose: vi.fn(),
@@ -232,7 +235,6 @@ describe('DebugPanel', () => {
       <DebugPanel {...baseProps} fractalType={1} isSettledQualityLocked={false} isInteracting={false} />,
     );
     expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 500);
-    setIntervalSpy.mockRestore();
   });
 
   it('uses tier-deterministic Auto settled defaults for data-modified and Math.floor for Buffer dims', () => {
@@ -251,5 +253,62 @@ describe('DebugPanel', () => {
     expect(document.getElementById('dbg-set-eps')).not.toHaveAttribute('data-modified');
     // 430 * 0.1875 = 80.625 -> ViewportSizer Math.floor => 80 (not Math.round 81)
     expect(screen.getByText('80 × 174 px')).toBeInTheDocument();
+  });
+
+  it('ignores empty/NaN/readOnly commits, supports fallback reset without onResetKnobs, and handles unknown fractalType', () => {
+    const onUpdateKnobs = vi.fn();
+    const { rerender } = render(
+      <DebugPanel
+        {...baseProps}
+        fractalType={99}
+        onUpdateKnobs={onUpdateKnobs}
+        onResetKnobs={undefined}
+      />,
+    );
+    expect(screen.getByText('World 99')).toBeInTheDocument();
+
+    const intSteps = document.getElementById('dbg-int-steps') as HTMLInputElement;
+    fireEvent.focus(intSteps);
+    fireEvent.change(intSteps, { target: { value: '' } });
+    fireEvent.blur(intSteps);
+    fireEvent.focus(intSteps);
+    fireEvent.change(intSteps, { target: { value: 'abc' } });
+    fireEvent.blur(intSteps);
+    expect(onUpdateKnobs).not.toHaveBeenCalled();
+
+    // Unfocused change commits immediately
+    fireEvent.change(intSteps, { target: { value: '220' } });
+    expect(onUpdateKnobs).toHaveBeenLastCalledWith({ interactiveSteps: 220 });
+
+    // Valid world without onResetKnobs falls back to calling onUpdateKnobs with defaults
+    onUpdateKnobs.mockClear();
+    rerender(
+      <DebugPanel
+        {...baseProps}
+        fractalType={0}
+        onUpdateKnobs={onUpdateKnobs}
+        onResetKnobs={undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Reset performance overrides/i }));
+    expect(onUpdateKnobs).toHaveBeenCalledTimes(1);
+    expect(onUpdateKnobs).toHaveBeenCalledWith(
+      expect.objectContaining({ interactiveSteps: expect.any(Number), settledSteps: expect.any(Number) }),
+    );
+
+    // Read-only mode ignores focus/change/reset
+    onUpdateKnobs.mockClear();
+    rerender(
+      <DebugPanel
+        {...baseProps}
+        isInteracting={true}
+        onUpdateKnobs={onUpdateKnobs}
+        onResetKnobs={undefined}
+      />,
+    );
+    fireEvent.focus(document.getElementById('dbg-int-steps') as HTMLInputElement);
+    fireEvent.change(document.getElementById('dbg-int-steps') as HTMLInputElement, { target: { value: '300' } });
+    fireEvent.click(screen.getByRole('button', { name: /Reset performance overrides/i }));
+    expect(onUpdateKnobs).not.toHaveBeenCalled();
   });
 });
