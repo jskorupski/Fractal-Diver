@@ -98,8 +98,8 @@ export function createApollonianEvaluator64(
   cellShift: number,
 ): (px: number, py: number, pz: number, n: number, sf: number) => number {
   const safeScale = Math.max(0.05, Math.abs(scale));
-  const hasTwist = Math.abs(twist) > 1e-12;
-  const hasShift = Math.abs(cellShift) > 1e-12;
+  const hasTwist = Math.abs(twist) > 1e-6;
+  const hasShift = Math.abs(cellShift) > 1e-6;
   const canPeriod2 = !hasTwist && !hasShift;
   const cT = hasTwist ? Math.cos(twist) : 1.0;
   const sT = hasTwist ? Math.sin(twist) : 0.0;
@@ -134,8 +134,8 @@ export function evalApollonian64(
   sf: number,
 ): number {
   const safeScale = Math.max(0.05, Math.abs(scale));
-  const hasTwist = Math.abs(twist) > 1e-12;
-  const hasShift = Math.abs(cellShift) > 1e-12;
+  const hasTwist = Math.abs(twist) > 1e-6;
+  const hasShift = Math.abs(cellShift) > 1e-6;
   const canPeriod2 = !hasTwist && !hasShift;
   const cT = hasTwist ? Math.cos(twist) : 1.0;
   const sT = hasTwist ? Math.sin(twist) : 0.0;

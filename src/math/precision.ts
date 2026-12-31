@@ -67,7 +67,12 @@ export function medianNumber(values: number[]): number {
 }
 
 export function getUlpFloor(pos: readonly [number, number, number]): number {
-  const posMag = Math.max(1.0, Math.abs(pos[0]), Math.abs(pos[1]), Math.abs(pos[2]));
+  const posMag = Math.max(
+    1.0,
+    Number.isFinite(pos[0]) ? Math.abs(pos[0]) : 0,
+    Number.isFinite(pos[1]) ? Math.abs(pos[1]) : 0,
+    Number.isFinite(pos[2]) ? Math.abs(pos[2]) : 0,
+  );
   return 32.0 * Number.EPSILON * posMag;
 }
 
@@ -209,8 +214,9 @@ export function applyPrecisionZoomCushion(
   inwardDeltaLog: number,
   precisionMinD: number,
 ): number {
-  if (!Number.isFinite(inwardDeltaLog) || inwardDeltaLog <= 0) return inwardDeltaLog;
-  const minD = clampFocusDist(precisionMinD);
+  if (!Number.isFinite(inwardDeltaLog)) return 0;
+  if (inwardDeltaLog <= 0) return inwardDeltaLog;
+  const minD = Number.isFinite(precisionMinD) ? clampFocusDist(precisionMinD) : MIN_FOCUS_DIST;
   if (!Number.isFinite(curFocusDist) || curFocusDist <= minD * (1 + 1e-6)) {
     return 0;
   }

@@ -209,7 +209,7 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
     },
     capabilities: {
       finite: true,
-      boundRadius: 1.55,
+      boundRadius: 2.6,
       shellType: 'hollow-signed',
       supportsOctantEnclosure: false,
       supportsMacroTurntable: true,
@@ -473,7 +473,7 @@ export const FRACTAL_DEFINITIONS: readonly FractalDefinition[] = [
     },
     capabilities: {
       finite: true,
-      boundRadius: 11.0,
+      boundRadius: 15.0,
       shellType: 'solid',
       supportsOctantEnclosure: true,
       supportsMacroTurntable: true,

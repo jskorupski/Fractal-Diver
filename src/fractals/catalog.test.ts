@@ -87,11 +87,11 @@ describe('Fractal Catalog (Single Source of Truth)', () => {
 
     // Finite / bound radius
     expect(bulb.capabilities.finite).toBe(true);
-    expect(bulb.capabilities.boundRadius).toBe(1.55);
+    expect(bulb.capabilities.boundRadius).toBe(2.6);
     expect(menger.capabilities.boundRadius).toBe(1.95);
     expect(julia.capabilities.boundRadius).toBe(1.85);
     expect(sierpinski.capabilities.boundRadius).toBe(1.95);
-    expect(mandelbox.capabilities.boundRadius).toBe(11.0);
+    expect(mandelbox.capabilities.boundRadius).toBe(15.0);
     expect(apollonian.capabilities.finite).toBe(false);
     expect(apollonian.capabilities.boundRadius).toBe(Infinity);
 

@@ -112,6 +112,17 @@ describe('Fractal Constants', () => {
         param2: specs[1].max,
         param3: specs[2].max,
       });
+      // Non-finite / missing values fall back to default parameters
+      const clampedBad = clampFractalParams(Number(key), {
+        param1: Number.NaN,
+        param2: Infinity,
+        param3: undefined,
+      });
+      expect(clampedBad).toEqual({
+        param1: cfg.parameters.param1,
+        param2: cfg.parameters.param2,
+        param3: cfg.parameters.param3,
+      });
     }
   });
 

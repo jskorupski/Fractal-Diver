@@ -20,7 +20,7 @@ function evalMengerSponge64Core(
   const totalSteps = hasBlend ? n + 1 : n;
 
   for (let i = 0; i < totalSteps; i++) {
-    if (s > 1e15) break;
+    if (s > 1e17) break;
 
     const ux = (px * s + 1.0) * 0.5 + phaseShift;
     const uy = (py * s + 1.0) * 0.5 + phaseShift;

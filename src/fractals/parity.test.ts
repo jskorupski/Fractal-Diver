@@ -5,7 +5,13 @@
 
 import { describe, expect, it } from 'vitest';
 import { FRACTAL_DEFINITIONS, getFractalDefinition } from './catalog';
-import { evalFractalDE64, getItersPerOctave, getMaxCpuIters } from './cpu/index';
+import {
+  evalFractalDE64,
+  evalFractalDE64Scalars,
+  getItersPerOctave,
+  getMaxCpuIters,
+  prepareFractalDE64,
+} from './cpu/index';
 import { FRACTAL_SHADER_MODULES } from '../shaders/fractals/index';
 import { DEFAULT_RENDER_CONFIG, type RenderConfig } from '../renderConfig/types';
 import { decodeViewHash, encodeViewHash } from '../utils/viewHistory';
@@ -88,5 +94,83 @@ describe('Single-source FractalDefinition parity contract', () => {
     const unknownSlug = `#v=${Buffer.from(JSON.stringify({ v: 2, f: 'nonexistent-fractal', p: [0, 0, -4], d: 4 })).toString('base64url')}`;
     expect(decodeViewHash(legacyV1)).toBeNull();
     expect(decodeViewHash(unknownSlug)).toBeNull();
+  });
+
+  it('matches aligned catalog boundRadius, Apollonian 1e-6 twist/shift threshold, Menger 1e17/36 caps, and finite param sanitization', () => {
+    // 1. Catalog boundRadius contains extreme low-power Mandelbulb (r=2.25) and scale=1.65 Mandelbox (r=13.60)
+    const bulbDef = getFractalDefinition(0);
+    const mboxDef = getFractalDefinition(4);
+    expect(bulbDef.capabilities.boundRadius).toBe(2.6);
+    expect(mboxDef.capabilities.boundRadius).toBe(15.0);
+    const bulbExtreme = evalFractalDE64(
+      0,
+      [-0.328 * 2.25, -0.474 * 2.25, -0.817 * 2.25],
+      { param1: 1.5, param2: -3.14, param3: 0.0 },
+      bulbDef.perfProfile.quality.defaultSettledIterations,
+    );
+    expect(bulbExtreme).toBeLessThanOrEqual(0.05);
+    expect(2.25).toBeLessThan(bulbDef.capabilities.boundRadius);
+    const mboxExtreme = evalFractalDE64(
+      4,
+      [-0.599 * 13.6, 0.584 * 13.6, 0.547 * 13.6],
+      { param1: 1.65, param2: 0.01, param3: 0.5 },
+      mboxDef.perfProfile.quality.defaultSettledIterations,
+    );
+    expect(mboxExtreme).toBeLessThanOrEqual(0.05);
+    expect(13.6).toBeLessThan(mboxDef.capabilities.boundRadius);
+
+    // 2. Apollonian CPU hasTwist/hasShift threshold (1e-6) matches WGSL period-2 behavior
+    const ptApol: [number, number, number] = [1.0, 0.0, -1.0];
+    const dZero = evalFractalDE64(5, ptApol, { param1: 1.0, param2: 0.0, param3: 0.0 }, 14);
+    const dSub = evalFractalDE64(5, ptApol, { param1: 1.0, param2: 5e-7, param3: 5e-7 }, 14);
+    const dAt = evalFractalDE64(5, ptApol, { param1: 1.0, param2: 1e-6, param3: 0.0 }, 14);
+    const dAbove = evalFractalDE64(5, ptApol, { param1: 1.0, param2: 2e-6, param3: 0.0 }, 14);
+    expect(dSub).toBe(dZero);
+    expect(dAt).toBe(dZero);
+    expect(dAbove).toBeGreaterThan(1e-6);
+
+    // 3. Menger CPU max iter cap (36) and scale=8 break threshold (s > 1e17) match WGSL TF72
+    expect(getMaxCpuIters(1, 3.48)).toBe(36);
+    expect(getMaxCpuIters(1, 8.0)).toBe(36);
+    const mengerScale8 = evalFractalDE64(1, [0, 0, 0], { param1: 8.0, param2: 1.45, param3: 0.5 }, 20);
+    // 8^17 = 2.25e15 (< 1e17), so CPU continues to 8^19 = 1.44e17 rather than stopping early at 1e15 (~-2.46e-15)
+    expect(Math.abs(mengerScale8)).toBeLessThan(1e-16);
+
+    // 4. Non-finite parameter and slicerOffset sanitization across all 3 CPU DE entrypoints
+    for (const def of FRACTAL_DEFINITIONS) {
+      const badParams = { param1: Number.NaN, param2: Infinity, param3: -Infinity };
+      const dDef = evalFractalDE64(def.id, [0.5, 0.2, 0.3], def.defaults.parameters, 14, {
+        enabled: true,
+        offset: 0,
+        axis: 2,
+      });
+      const dEval = evalFractalDE64(def.id, [0.5, 0.2, 0.3], badParams, 14, {
+        enabled: true,
+        offset: Number.NaN,
+        axis: 2,
+      });
+      const dPrep = prepareFractalDE64(def.id, badParams, {
+        enabled: true,
+        offset: Infinity,
+        axis: 2,
+      }).eval(0.5, 0.2, 0.3, 14);
+      const dScalar = evalFractalDE64Scalars(
+        def.id,
+        0.5,
+        0.2,
+        0.3,
+        Number.NaN,
+        Infinity,
+        -Infinity,
+        14,
+        true,
+        -Infinity,
+        2,
+      );
+      expect(Number.isFinite(dEval)).toBe(true);
+      expect(dEval).toBe(dDef);
+      expect(dPrep).toBe(dDef);
+      expect(dScalar).toBe(dDef);
+    }
   });
 });

@@ -74,7 +74,7 @@ export function getMaxCpuIters(type: number, param1: number = 2.0): number {
     const mbScale = 3.0 / Math.max(0.85, Math.log2(Math.max(1.5, param1)));
     return Math.min(96, Math.max(42, Math.round(42 * mbScale)));
   }
-  if (type === 1) return 64;
+  if (type === 1) return 36;
   if (type === 2) return 560;
   if (type === 3) {
     return Math.min(
@@ -153,6 +153,12 @@ export function getMaxFocusDist(type: number): number {
   return Math.min(MAX_FOCUS_DIST, getHomeFocusDist(type) * 4.5);
 }
 
+function toFiniteF32Param(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.fround(value)
+    : Math.fround(fallback);
+}
+
 export function evalFractalDE64Scalars(
   type: number,
   px: number,
@@ -169,10 +175,12 @@ export function evalFractalDE64Scalars(
   slicerInvert = false,
 ): number {
   // Quantize uniform parameters and slicer offset to f32 to match GPU uniform packing bit-for-bit
-  const fp1 = Math.fround(p1);
-  const fp2 = Math.fround(p2);
-  const fp3 = Math.fround(p3);
-  const fSlicerOffset = Math.fround(slicerOffset);
+  const valid = isValidFractalId(type);
+  const fallback = valid ? getFractalDefinition(type).defaults.parameters : undefined;
+  const fp1 = toFiniteF32Param(p1, fallback?.param1 ?? 1.0);
+  const fp2 = toFiniteF32Param(p2, fallback?.param2 ?? 0.0);
+  const fp3 = toFiniteF32Param(p3, fallback?.param3 ?? 0.0);
+  const fSlicerOffset = toFiniteF32Param(slicerOffset, 0.0);
 
   const safeIter = Number.isNaN(iterations) ? 1.0 : iterations;
   const clampedIter = Math.max(1.0, Math.min(getMaxCpuIters(type, fp1), safeIter));
@@ -180,7 +188,7 @@ export function evalFractalDE64Scalars(
   const sf = smoothstep01(clampedIter - n);
 
   let d: number;
-  if (!isValidFractalId(type)) {
+  if (!valid) {
     d = 10.0;
   } else {
     const slug = getFractalDefinition(type).slug;
@@ -261,12 +269,12 @@ export function prepareFractalDE64(
 ): PreparedFractalDE64 {
   const valid = isValidFractalId(type);
   const fallback = valid ? getFractalDefinition(type).defaults.parameters : undefined;
-  const fp1 = Math.fround(params?.param1 ?? fallback?.param1 ?? 1.0);
-  const fp2 = Math.fround(params?.param2 ?? fallback?.param2 ?? 0.0);
-  const fp3 = Math.fround(params?.param3 ?? fallback?.param3 ?? 0.0);
+  const fp1 = toFiniteF32Param(params?.param1, fallback?.param1 ?? 1.0);
+  const fp2 = toFiniteF32Param(params?.param2, fallback?.param2 ?? 0.0);
+  const fp3 = toFiniteF32Param(params?.param3, fallback?.param3 ?? 0.0);
   const slicerEnabled = Boolean(slicer?.enabled);
   const slicerInvert = Boolean(slicer?.invert);
-  const fSlicerOffset = Math.fround(slicer?.offset ?? 0);
+  const fSlicerOffset = toFiniteF32Param(slicer?.offset, 0.0);
   const slicerAxis = slicer?.axis ?? 2;
   const viewPlane = slicer?.viewPlane;
   const maxCpuIters = getMaxCpuIters(type, fp1);
@@ -322,9 +330,9 @@ export function evalFractalDE64(
 ): number {
   const [px, py, pz] = toVec3Tuple(p);
   const fallback = isValidFractalId(type) ? getFractalDefinition(type).defaults.parameters : undefined;
-  const p1 = Math.fround(params?.param1 ?? fallback?.param1 ?? 1.0);
-  const p2 = Math.fround(params?.param2 ?? fallback?.param2 ?? 0.0);
-  const p3 = Math.fround(params?.param3 ?? fallback?.param3 ?? 0.0);
+  const p1 = toFiniteF32Param(params?.param1, fallback?.param1 ?? 1.0);
+  const p2 = toFiniteF32Param(params?.param2, fallback?.param2 ?? 0.0);
+  const p3 = toFiniteF32Param(params?.param3, fallback?.param3 ?? 0.0);
   return evalFractalDE64Scalars(
     type,
     px,

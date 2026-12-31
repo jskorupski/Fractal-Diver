@@ -85,11 +85,19 @@ describe('math/precision', () => {
     const damped = applyPrecisionZoomCushion(midD, 0.25, minD);
     expect(damped).toBeGreaterThan(0);
     expect(damped).toBeLessThan(0.25);
+
+    // Non-finite inwardDeltaLog and precisionMinD guards
+    expect(applyPrecisionZoomCushion(1.0, Infinity, minD)).toBe(0);
+    expect(applyPrecisionZoomCushion(1.0, Number.NaN, minD)).toBe(0);
+    expect(applyPrecisionZoomCushion(1.0, 0.25, Number.NaN)).toBe(0.25);
+    expect(applyPrecisionZoomCushion(MIN_FOCUS_DIST, 0.25, Number.NaN)).toBe(0);
   });
 
   it('computes ULP floors, smoothstep01, and medians accurately', () => {
     expect(getUlpFloor([0, 0, 0])).toBe(32 * Number.EPSILON);
     expect(getUlpFloor([0, -100, 0])).toBe(3200 * Number.EPSILON);
+    expect(getUlpFloor([Number.NaN, Infinity, -10])).toBe(320 * Number.EPSILON);
+    expect(getUlpFloor([Number.NaN, -Infinity, 0])).toBe(32 * Number.EPSILON);
     expect(smoothstep01(-1)).toBe(0);
     expect(smoothstep01(0.5)).toBe(0.5);
     expect(smoothstep01(2)).toBe(1);
