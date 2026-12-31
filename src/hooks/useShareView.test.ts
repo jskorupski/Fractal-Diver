@@ -171,7 +171,7 @@ describe('useShareView', () => {
         current: { 0: buildDefaultViewState('0') },
       };
       const typeRef = { current: 0 };
-      const navModeRef = { current: 'fly' as const };
+      const navModeRef: { current: 'inspect' | 'fly' } = { current: 'fly' };
       const { result } = renderHook(() =>
         useShareView({ fractalTypeRef: typeRef, fractalViewsRef: viewsRef, navModeRef }),
       );
@@ -185,6 +185,20 @@ describe('useShareView', () => {
       const token = sharedUrl.split('#v=')[1];
       const payload = JSON.parse(atob(token.replace(/-/g, '+').replace(/_/g, '/')));
       expect(payload.m).toBe(1);
+
+      // Switching back to Inspect must omit `m` even if activeView carried stale navMode: 'fly'
+      viewsRef.current[0] = {
+        ...viewsRef.current[0],
+        navMode: 'fly',
+      } as FractalViewState;
+      navModeRef.current = 'inspect';
+      await act(async () => {
+        await result.current.handleCopyShareLink();
+      });
+      const inspectUrl = result.current.fallbackShareUrl!;
+      const inspectToken = inspectUrl.split('#v=')[1];
+      const inspectPayload = JSON.parse(atob(inspectToken.replace(/-/g, '+').replace(/_/g, '/')));
+      expect(inspectPayload.m).toBeUndefined();
 
       const escEvent = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
       act(() => {

@@ -7,6 +7,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { ParameterToggle, ParameterPanel } from './ParameterControls';
 import { FRACTAL_CONFIGS, FRACTAL_PARAM_SPECS } from '../constants/fractals';
+import { DEFAULT_RENDER_CONFIG } from '../renderConfig/types';
 
 describe('ParameterControls', () => {
   describe('ParameterToggle', () => {
@@ -354,6 +355,58 @@ describe('ParameterControls', () => {
       expect(onUpdateRenderConfig).toHaveBeenCalledWith({ atmosphere: { fogDensity: 0.5 } });
       fireEvent.change(screen.getByLabelText('Fog Start'), { target: { value: '2.5' } });
       expect(onUpdateRenderConfig).toHaveBeenCalledWith({ atmosphere: { fogStart: 2.5 } });
+    });
+
+    it('does not clobber slicerInvert via onUpdateRenderConfig when onResetParams is provided, and preserves slicerInvert in fallback reset', () => {
+      const onResetParams = vi.fn();
+      const onUpdateRenderConfig = vi.fn();
+      const onUpdate = vi.fn();
+      const invertedConfig = {
+        ...DEFAULT_RENDER_CONFIG,
+        lighting: { ...DEFAULT_RENDER_CONFIG.lighting, keyIntensity: 1.9 },
+        flags: { ...DEFAULT_RENDER_CONFIG.flags, slicerInvert: true },
+      };
+
+      const { rerender } = render(
+        <ParameterPanel
+          fractalType={0}
+          parameters={FRACTAL_CONFIGS['0']!.parameters}
+          renderConfig={invertedConfig}
+          enabled={true}
+          onUpdate={onUpdate}
+          onResetParams={onResetParams}
+          onUpdateRenderConfig={onUpdateRenderConfig}
+          isDragging={false}
+          draggingParam={null}
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /reset fractal parameters/i }));
+      expect(onResetParams).toHaveBeenCalledTimes(1);
+      expect(onUpdateRenderConfig).not.toHaveBeenCalled();
+
+      rerender(
+        <ParameterPanel
+          fractalType={0}
+          parameters={FRACTAL_CONFIGS['0']!.parameters}
+          renderConfig={invertedConfig}
+          enabled={true}
+          onUpdate={onUpdate}
+          onUpdateRenderConfig={onUpdateRenderConfig}
+          isDragging={false}
+          draggingParam={null}
+          setIsDragging={vi.fn()}
+          setDraggingParam={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: /reset fractal parameters/i }));
+      expect(onUpdateRenderConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          flags: expect.objectContaining({ slicerInvert: true }),
+        }),
+      );
     });
 
     it('implements WAI-ARIA tablist/tabpanel associations, roving tabIndex, and Arrow/Home/End keyboard switching', () => {

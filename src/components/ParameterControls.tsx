@@ -180,17 +180,21 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = React.memo(({
   const fadeOthers = isParamDrag ? 'opacity-0 pointer-events-none' : 'opacity-100';
 
   const handleReset = () => {
-    if (onResetParams) onResetParams();
-    else {
-      onUpdate({
-        param1: defaults.param1,
-        param2: defaults.param2,
-        param3: defaults.param3,
-        baseColor: defaults.baseColor,
-        accentColor: defaults.accentColor,
-      });
+    if (onResetParams) {
+      onResetParams();
+      return;
     }
-    onUpdateRenderConfig?.(DEFAULT_RENDER_CONFIG);
+    onUpdate({
+      param1: defaults.param1,
+      param2: defaults.param2,
+      param3: defaults.param3,
+      baseColor: defaults.baseColor,
+      accentColor: defaults.accentColor,
+    });
+    onUpdateRenderConfig?.({
+      ...DEFAULT_RENDER_CONFIG,
+      flags: { ...DEFAULT_RENDER_CONFIG.flags, slicerInvert: renderConfig.flags.slicerInvert },
+    });
   };
 
   const colorValueMap: Record<ColorKey, { value: string; defaultValue: string; onChange: (hex: string) => void }> = {

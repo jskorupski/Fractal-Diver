@@ -249,4 +249,39 @@ describe('useDebugBridge', () => {
     expect(bridge.getState().view).toBeNull();
     expect(bridge.getRenderConfig?.()).toBeNull();
   });
+
+  it('mutually excludes DebugPanel and dock panels on compact viewports via setPanels', () => {
+    const origW = window.innerWidth;
+    const origH = window.innerHeight;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 768 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 1024 });
+    try {
+      const s = setupBridge();
+      const bridge = window.__FRACTAL_DIVER_DEBUG__!;
+
+      act(() => {
+        bridge.setPanels({ debugExpanded: true });
+      });
+      expect(s.setDebugExpanded).toHaveBeenCalledWith(true);
+      expect(s.setParamsEnabled).toHaveBeenCalledWith(false);
+      expect(s.setSlicerExpanded).toHaveBeenCalledWith(false);
+      expect(s.setWorldPickerOpen).toHaveBeenCalledWith(false);
+      expect(s.setOverflowOpen).toHaveBeenCalledWith(false);
+
+      s.setDebugExpanded.mockClear();
+      act(() => {
+        bridge.setPanels({ paramsEnabled: true });
+      });
+      expect(s.setDebugExpanded).toHaveBeenCalledWith(false);
+
+      s.setDebugExpanded.mockClear();
+      act(() => {
+        bridge.setPanels({ slicerExpanded: true });
+      });
+      expect(s.setDebugExpanded).toHaveBeenCalledWith(false);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origW });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origH });
+    }
+  });
 });

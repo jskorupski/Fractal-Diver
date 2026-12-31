@@ -17,7 +17,7 @@ import {
 } from '../utils/debugBridge';
 import type { useFractalViews } from './useFractalViews';
 import type { useFrameTiming } from './useFrameTiming';
-import type { useHudOverlays } from './useHudOverlays';
+import { isCompactViewport, type useHudOverlays } from './useHudOverlays';
 import type { useViewportDpr } from './useViewportDpr';
 
 interface UseDebugBridgeOptions {
@@ -215,12 +215,14 @@ export function useDebugBridge({
         }
       },
       setPanels: (panels) => {
+        const compact = isCompactViewport();
         if (panels.paramsEnabled !== undefined) {
           setParamsEnabled(panels.paramsEnabled);
           if (panels.paramsEnabled) {
             setSlicerExpanded(false);
             setWorldPickerOpen(false);
             setOverflowOpen(false);
+            if (compact) setDebugExpanded(false);
           }
         }
         if (panels.slicerExpanded !== undefined) {
@@ -229,9 +231,18 @@ export function useDebugBridge({
             setParamsEnabled(false);
             setWorldPickerOpen(false);
             setOverflowOpen(false);
+            if (compact) setDebugExpanded(false);
           }
         }
-        if (panels.debugExpanded !== undefined) setDebugExpanded(panels.debugExpanded);
+        if (panels.debugExpanded !== undefined) {
+          setDebugExpanded(panels.debugExpanded);
+          if (panels.debugExpanded && compact) {
+            setParamsEnabled(false);
+            setSlicerExpanded(false);
+            setWorldPickerOpen(false);
+            setOverflowOpen(false);
+          }
+        }
       },
       resetView: (type) => {
         const targetType = type !== undefined ? type : fractalTypeRef.current;

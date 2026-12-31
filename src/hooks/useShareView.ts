@@ -102,7 +102,7 @@ export function useShareView({ fractalTypeRef, fractalViewsRef, navModeRef }: Us
     try {
       const hash = encodeViewHash(activeType, {
         ...activeView,
-        ...(navModeRef?.current === 'fly' ? { navMode: 'fly' as const } : {}),
+        navMode: navModeRef ? navModeRef.current : undefined,
       });
       const win = typeof window !== 'undefined' ? window : null;
       const shareUrl = win

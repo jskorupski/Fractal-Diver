@@ -117,8 +117,10 @@ export function useFractalViews({
       initial[parseInt(key, 10)] = buildDefaultViewState(key);
     });
     if (bootView && initial[bootView.fractalType]) {
+      const { navMode: _bootNavMode, ...bootViewFields } = bootView.view;
+      void _bootNavMode;
       initial[bootView.fractalType] = {
-        ...bootView.view,
+        ...bootViewFields,
         renderConfig: clampRenderConfig(bootView.renderConfig ?? bootView.view.renderConfig),
       };
     }

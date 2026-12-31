@@ -97,7 +97,7 @@ export function useViewPersistence({
         try {
           const hash = encodeViewHash(activeType, {
             ...activeView,
-            ...(navModeRef?.current === 'fly' ? { navMode: 'fly' as const } : {}),
+            navMode: navModeRef ? navModeRef.current : undefined,
           });
           window.sessionStorage?.setItem(PWA_RELOAD_VIEW_STORAGE_KEY, hash);
         } catch {
@@ -119,7 +119,7 @@ export function useViewPersistence({
       if (curView) {
         const curWp = createWaypoint(curType, {
           ...curView,
-          ...(navModeRef?.current === 'fly' ? { navMode: 'fly' as const } : {}),
+          navMode: navModeRef ? navModeRef.current : undefined,
         });
         const nextWp = createWaypoint(decoded.fractalType, decoded.view);
         const undoTop = viewHistoryRef?.current[viewHistoryRef.current.length - 1];
