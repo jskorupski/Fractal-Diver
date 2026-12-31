@@ -1657,6 +1657,16 @@ async function main(): Promise<void> {
                 zoom: 4000,
               },
               {
+                // Exterior deep-zoom Mandelbox wall (CPU-verified 9/9 cone hits, deAtEye ~1.68e-4)
+                fractalType: 4,
+                expectedRegime: 'DF64' as const,
+                position: [-2.145892127139073, 0.26019568536178994, -6.000481484785279] as [number, number, number],
+                rotation: [0, 0, 0, 1] as [number, number, number, number],
+                parameters: { param1: 2, param2: 0.135, param3: 1 },
+                slicer: { enabled: false, offset: 0, axis: 2 },
+                zoom: 10000,
+              },
+              {
                 // Exterior sliced Apollonian gasket (CPU-verified 9/9 cone hits, deAtEye ~2.7e-3)
                 fractalType: 5,
                 expectedRegime: 'DF64' as const,

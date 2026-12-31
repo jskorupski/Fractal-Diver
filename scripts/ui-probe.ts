@@ -50,6 +50,11 @@ export interface ProbeCaptureRecord {
   pixelStats?: PixelStats;
 }
 
+export interface RegressionCheckResult {
+  passed: boolean;
+  checks: Array<{ name: string; passed: boolean; detail?: string }>;
+}
+
 interface CliOptions {
   scenes: string[];
   viewports: ViewportPreset[];
@@ -63,6 +68,7 @@ interface CliOptions {
   panels: string[];
   contactSheet: boolean;
   pwaCheck: boolean;
+  verifyRegressions: boolean;
   compressPreviews: boolean;
   maxPreviewBytes: number;
 }
@@ -93,6 +99,7 @@ Options:
   --no-compress-previews Disable auto-compressing oversized preview PNGs (> 1.4 MB) to JPEG
   --max-preview-bytes <n> Byte ceiling for auto-compressing preview outputs (Default: ${DEFAULT_REMOTE_PREVIEW_MAX_BYTES})
   --skip-pwa-check      Skip offline Service Worker & PWA readiness check
+  --verify-regressions  Run fast Stage 1–5 behavioral regression checks (no extra Chrome launch)
   --port <number>       Base local preview port (Default: 4180)
   --prefix <string>     Optional filename prefix (e.g. "after-")
   --lan                 Bind preview server on 0.0.0.0
@@ -102,7 +109,7 @@ Options:
 `);
 }
 
-function parseArgs(argv: string[]): CliOptions {
+export function parseArgs(argv: string[]): CliOptions {
   let sceneArg = DEFAULT_SCENES.join(',');
   let sceneExplicit = false;
   let viewportsArg = 'quick';
@@ -116,6 +123,7 @@ function parseArgs(argv: string[]): CliOptions {
   let panels: string[] = [];
   let contactSheet = true;
   let pwaCheck = true;
+  let verifyRegressions = false;
   let compressPreviews = true;
   let maxPreviewBytes = DEFAULT_REMOTE_PREVIEW_MAX_BYTES;
 
@@ -164,6 +172,8 @@ function parseArgs(argv: string[]): CliOptions {
       maxPreviewBytes = Math.floor(parsedMax);
     } else if (arg === '--skip-pwa-check') {
       pwaCheck = false;
+    } else if (arg === '--verify-regressions') {
+      verifyRegressions = true;
     } else if (arg === '--lan') {
       lan = true;
     } else if (arg === '--skip-dist-check') {
@@ -191,9 +201,28 @@ function parseArgs(argv: string[]): CliOptions {
     panels,
     contactSheet,
     pwaCheck,
+    verifyRegressions,
     compressPreviews,
     maxPreviewBytes,
   };
+}
+
+async function dismissTransientOverlays(page: Page): Promise<void> {
+  const helpDialog = page.locator('dialog[data-testid="help-dialog"][open]');
+  if (await helpDialog.isVisible().catch(() => false)) {
+    await page.keyboard.press('Escape');
+    await helpDialog.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+  }
+  const overflowMenu = page.locator('[data-testid="overflow-menu"]');
+  if (await overflowMenu.isVisible().catch(() => false)) {
+    await page.keyboard.press('Escape');
+    await overflowMenu.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+  }
+  const openListbox = page.getByRole('listbox');
+  if (await openListbox.isVisible().catch(() => false)) {
+    await page.keyboard.press('Escape');
+    await openListbox.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+  }
 }
 
 async function applyScene(
@@ -201,11 +230,7 @@ async function applyScene(
   scene: string,
   options: { viewJson: Record<string, unknown> | null; panels: string[] },
 ): Promise<DebugBridgeState> {
-  const openListbox = page.getByRole('listbox');
-  if (await openListbox.isVisible().catch(() => false)) {
-    await page.keyboard.press('Escape');
-    await openListbox.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
-  }
+  await dismissTransientOverlays(page);
 
   // Always start from clean panels and hidden override stylesheet reset
   await setHudHidden(page, false);
@@ -330,8 +355,202 @@ async function applyScene(
     await page.getByRole('combobox').click();
     await page.getByRole('listbox').waitFor({ state: 'visible', timeout: 5000 });
     await page.waitForTimeout(180);
+  } else if (scene === 'overflow-open') {
+    await page.getByTestId('more-menu-button').click();
+    await page.getByTestId('overflow-menu').waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForTimeout(120);
+  } else if (scene === 'help-dialog') {
+    await page.getByTestId('help-button').click();
+    await page.locator('dialog[data-testid="help-dialog"][open]').waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForTimeout(120);
   }
   return settledState;
+}
+
+async function decodeHashPayload(page: Page): Promise<Record<string, unknown> | null> {
+  const hash = await page.evaluate(() => window.location.hash);
+  if (!hash.startsWith('#v=')) return null;
+  try {
+    return JSON.parse(Buffer.from(hash.slice(3), 'base64url').toString('utf8')) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+async function runRegressionChecks(page: Page): Promise<RegressionCheckResult> {
+  const checks: RegressionCheckResult['checks'] = [];
+
+  const runCheck = async (name: string, fn: () => Promise<string | void>) => {
+    try {
+      const detail = await fn();
+      checks.push({ name, passed: true, ...(detail ? { detail } : {}) });
+    } catch (err) {
+      checks.push({ name, passed: false, detail: (err as Error).message });
+    }
+  };
+
+  await dismissTransientOverlays(page);
+  await setHudHidden(page, false);
+  await setDebugPanels(page, { paramsEnabled: false, slicerExpanded: false, debugExpanded: false });
+  await resetDebugView(page, 0);
+  await waitForFractalSettled(page);
+
+  await runCheck('debug-panel-fresh-boot-and-auto-reset', async () => {
+    await setDebugPanels(page, { debugExpanded: true });
+    await page.getByTestId('debug-panel').waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForTimeout(80);
+    const initialMods = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('#dbg-int-eps, #dbg-set-eps, #dbg-int-iter, #dbg-set-iter, #dbg-int-steps, #dbg-set-steps')).map(
+        (el) => ({ id: el.id, mod: el.getAttribute('data-modified') }),
+      ),
+    );
+    if (initialMods.length !== 6) {
+      throw new Error(`Expected 6 #dbg-* inputs, found ${initialMods.length}`);
+    }
+    const dirtyBoot = initialMods.filter((m) => m.mod !== null);
+    if (dirtyBoot.length > 0) {
+      throw new Error(`Fresh-boot inputs unexpectedly marked modified: ${JSON.stringify(dirtyBoot)}`);
+    }
+
+    const intSteps = page.locator('#dbg-int-steps');
+    await intSteps.fill('123');
+    await intSteps.press('Enter');
+    const afterEdit = await intSteps.getAttribute('data-modified');
+    if (afterEdit !== 'true') {
+      throw new Error(`Expected #dbg-int-steps data-modified="true" after edit, got ${String(afterEdit)}`);
+    }
+
+    await page.getByRole('button', { name: 'Reset performance overrides' }).click();
+    await page.waitForFunction(
+      () =>
+        Array.from(
+          document.querySelectorAll('#dbg-int-eps, #dbg-set-eps, #dbg-int-iter, #dbg-set-iter, #dbg-int-steps, #dbg-set-steps'),
+        ).every((el) => el.getAttribute('data-modified') === null),
+      undefined,
+      { timeout: 5000 },
+    );
+    await setDebugPanels(page, { debugExpanded: false });
+  });
+
+  await runCheck('escape-topmost-and-slider-passthrough', async () => {
+    await dismissTransientOverlays(page);
+    await setDebugPanels(page, { paramsEnabled: false, slicerExpanded: false, debugExpanded: false });
+    await page.getByTestId('sculpt-toggle').click();
+    const paramsPanel = page.getByTestId('parameters-panel');
+    await paramsPanel.waitFor({ state: 'visible', timeout: 5000 });
+    await page.getByTestId('more-menu-button').click();
+    const overflowMenu = page.getByTestId('overflow-menu');
+    await overflowMenu.waitFor({ state: 'visible', timeout: 5000 });
+
+    await page.keyboard.press('Escape');
+    await overflowMenu.waitFor({ state: 'hidden', timeout: 3000 });
+    if (!(await paramsPanel.isVisible())) {
+      throw new Error('Escape closed parameters-panel instead of topmost overflow-menu');
+    }
+
+    const slider = paramsPanel.locator('input[type="range"]').first();
+    await slider.focus();
+    await page.keyboard.press('Escape');
+    await paramsPanel.waitFor({ state: 'hidden', timeout: 3000 });
+  });
+
+  await runCheck('fly-m1-hash-roundtrip', async () => {
+    await dismissTransientOverlays(page);
+    const flyBtn = page.getByTestId('fly-mode-btn');
+    const rail = page.getByTestId('camera-rail');
+    if ((await flyBtn.getAttribute('aria-pressed')) === 'true') {
+      await flyBtn.click();
+    }
+    await flyBtn.click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="fly-mode-btn"]')?.getAttribute('aria-pressed') === 'true',
+      undefined,
+      { timeout: 3000 },
+    );
+    if ((await rail.getAttribute('data-nav-mode')) !== 'fly') {
+      throw new Error('Expected camera-rail data-nav-mode="fly"');
+    }
+    await page.getByTestId('share-button').click();
+    await page.waitForFunction(() => window.location.hash.startsWith('#v='), undefined, { timeout: 3000 });
+    const flyPayload = await decodeHashPayload(page);
+    if (!flyPayload || flyPayload.v !== 2 || flyPayload.m !== 1) {
+      throw new Error(`Expected V2 hash with m: 1 in Fly mode, got ${JSON.stringify(flyPayload)}`);
+    }
+
+    await flyBtn.click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="fly-mode-btn"]')?.getAttribute('aria-pressed') === 'false',
+      undefined,
+      { timeout: 3000 },
+    );
+    await page.evaluate(() => {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    });
+    const waitForInspectHash = async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await page.getByTestId('share-button').click();
+        const updated = await page
+          .waitForFunction(() => window.location.hash.startsWith('#v='), undefined, { timeout: 1500 })
+          .then(() => true)
+          .catch(() => false);
+        if (updated) return;
+      }
+      throw new Error('Timed out waiting for share-button to encode Inspect-mode #v= hash');
+    };
+    await waitForInspectHash();
+    const inspectPayload = await decodeHashPayload(page);
+    if (!inspectPayload || inspectPayload.v !== 2 || 'm' in inspectPayload) {
+      throw new Error(`Expected stale m: 1 cleared in Inspect mode, got ${JSON.stringify(inspectPayload)}`);
+    }
+    await page.evaluate(() => {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    });
+  });
+
+  await runCheck('sculpt-reset-preserves-slicer-invert', async () => {
+    await dismissTransientOverlays(page);
+    await page.getByTestId('slicer-toggle').click();
+    await page.getByTestId('slicer-panel').waitFor({ state: 'visible', timeout: 5000 });
+    const powerSwitch = page.getByTestId('slicer-power-switch');
+    if ((await powerSwitch.getAttribute('aria-checked')) !== 'true') {
+      await powerSwitch.click();
+    }
+    const invertSwitch = page.getByTestId('slicer-invert-switch');
+    await invertSwitch.waitFor({ state: 'visible', timeout: 5000 });
+    if ((await invertSwitch.getAttribute('aria-checked')) !== 'true') {
+      await invertSwitch.click();
+    }
+    if ((await invertSwitch.getAttribute('aria-checked')) !== 'true') {
+      throw new Error('Failed to flip slicer-invert-switch to true');
+    }
+
+    await page.getByTestId('sculpt-toggle').click();
+    const paramsPanel = page.getByTestId('parameters-panel');
+    await paramsPanel.waitFor({ state: 'visible', timeout: 5000 });
+    await paramsPanel.locator('input[type="range"]').first().evaluate((el) => {
+      const input = el as HTMLInputElement;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      const nextVal = String(Number(input.min) + (Number(input.max) - Number(input.min)) * 0.75);
+      setter?.call(input, nextVal);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.getByRole('button', { name: 'Reset fractal parameters' }).click();
+
+    await page.getByTestId('slicer-toggle').click();
+    await page.getByTestId('slicer-invert-switch').waitFor({ state: 'visible', timeout: 5000 });
+    const preservedAria = await page.getByTestId('slicer-invert-switch').getAttribute('aria-checked');
+    if (preservedAria !== 'true') {
+      throw new Error(`Expected slicer-invert-switch aria-checked="true" after Sculpt Reset, got ${String(preservedAria)}`);
+    }
+    await setDebugPanels(page, { paramsEnabled: false, slicerExpanded: false, debugExpanded: false });
+    await resetDebugView(page, 0);
+  });
+
+  return {
+    passed: checks.every((c) => c.passed),
+    checks,
+  };
 }
 
 interface CapturedArtifact {
@@ -404,6 +623,7 @@ async function main(): Promise<void> {
 
   const captured: CapturedArtifact[] = [];
   let pwaOffline: PwaOfflineReport | null = null;
+  let regressions: RegressionCheckResult | null = null;
   let hasFailures = false;
 
   await withHarnessSession(
@@ -532,6 +752,46 @@ async function main(): Promise<void> {
         }
       }
 
+      if (opts.verifyRegressions) {
+        const regContext = await createViewportContext(
+          browser,
+          {
+            name: 'desktop',
+            width: 1440,
+            height: 900,
+            deviceScaleFactor: 1,
+            isMobile: false,
+            hasTouch: false,
+          },
+          server.url,
+        );
+        try {
+          regressions = await runRegressionChecks(regContext.page);
+          console.log(
+            `[ui-probe] regression checks: ${regressions.passed ? 'ok' : 'FAIL'} (${regressions.checks.filter((c) => c.passed).length}/${regressions.checks.length})`,
+          );
+          for (const check of regressions.checks) {
+            if (!check.passed) {
+              console.warn(`  [regression] FAIL ${check.name}: ${check.detail ?? 'unknown error'}`);
+            }
+          }
+          const regErrs =
+            regContext.errors.pageErrors.length +
+            regContext.errors.consoleErrors.length +
+            regContext.errors.failedRequests.length;
+          if (regErrs > 0 || (opts.strictAudit && !regressions.passed)) {
+            if (regErrs > 0) {
+              console.warn(
+                `  [regression] runtime errors=${regErrs} (${[...regContext.errors.pageErrors, ...regContext.errors.consoleErrors, ...regContext.errors.failedRequests].join(' | ')})`,
+              );
+            }
+            hasFailures = true;
+          }
+        } finally {
+          await regContext.context.close();
+        }
+      }
+
       if (opts.pwaCheck) {
         pwaOffline = await verifyPwaOfflineReadiness(browser, server.url);
         console.log(
@@ -553,7 +813,7 @@ async function main(): Promise<void> {
   const reportPath = path.join(opts.outDir, `${opts.prefix}probe-report.json`);
   fs.writeFileSync(
     reportPath,
-    JSON.stringify({ generatedAt: new Date().toISOString(), captures, pwaOffline }, null, 2),
+    JSON.stringify({ generatedAt: new Date().toISOString(), captures, pwaOffline, regressions }, null, 2),
   );
   console.log(`[ui-probe] wrote report -> ${reportPath}`);
 

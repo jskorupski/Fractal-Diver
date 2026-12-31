@@ -16,6 +16,8 @@ export const BUILTIN_SCENES = new Set([
   'slicer',
   'debug',
   'select-open',
+  'overflow-open',
+  'help-dialog',
   'hud-hidden',
   'deep',
   'view-peel',
@@ -237,4 +239,55 @@ export function isWebGpuValidationWarning(message: string): boolean {
   return /\b(?:WGSL|GPUValidationError|Invalid ShaderModule|Invalid RenderPipeline|Invalid BindGroup|WebGPU)\b|Error while parsing WGSL/i.test(
     message,
   );
+}
+
+export interface RectLike {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export interface NamedRect {
+  id: string;
+  label: string;
+  rect: RectLike;
+}
+
+/** Return true when two non-empty DOM rects overlap beyond `tolerancePx`. */
+export function rectsOverlap(a: RectLike, b: RectLike, tolerancePx = 1): boolean {
+  if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return false;
+  return !(
+    a.right <= b.left + tolerancePx ||
+    a.left >= b.right - tolerancePx ||
+    a.bottom <= b.top + tolerancePx ||
+    a.top >= b.bottom - tolerancePx
+  );
+}
+
+/** Return true when element text overflows its rendered box horizontally beyond `tolerancePx`. */
+export function isHorizontallyTruncated(
+  scrollWidth: number,
+  clientWidth: number,
+  tolerancePx = 1,
+): boolean {
+  return clientWidth > 0 && scrollWidth > clientWidth + tolerancePx;
+}
+
+/** Find all unique overlapping pairs among visible named DOM rects. */
+export function findPairwiseOverlaps(
+  items: readonly NamedRect[],
+  tolerancePx = 1,
+): Array<[NamedRect, NamedRect]> {
+  const hits: Array<[NamedRect, NamedRect]> = [];
+  for (let i = 0; i < items.length; i++) {
+    for (let j = i + 1; j < items.length; j++) {
+      if (rectsOverlap(items[i].rect, items[j].rect, tolerancePx)) {
+        hits.push([items[i], items[j]]);
+      }
+    }
+  }
+  return hits;
 }

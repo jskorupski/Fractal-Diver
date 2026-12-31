@@ -6,14 +6,18 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   checkDistFreshness,
   expandSceneSpec,
+  findPairwiseOverlaps,
+  isHorizontallyTruncated,
   isThirdPartyAnalyticsUrl,
   isWebGpuValidationWarning,
   parseViewportSpec,
+  rectsOverlap,
 } from '../scripts/lib/scene-spec';
 import {
   attachRuntimeErrorCollector,
   drainRuntimeErrorCount,
 } from '../scripts/lib/agent-harness';
+import { parseArgs as parseUiProbeArgs } from '../scripts/ui-probe';
 import { parseArgs as parsePreviewCompressArgs } from '../scripts/optimize-preview-images';
 import {
   DEFAULT_REMOTE_PREVIEW_MAX_BYTES,
@@ -296,11 +300,43 @@ describe('Playwright Verification Harness Helpers', () => {
       'mobile-landscape',
       'desktop',
     ]);
-    expect(expandSceneSpec('deep,view-peel,fly,share-restore')).toEqual([
+    expect(expandSceneSpec('deep,view-peel,fly,share-restore,overflow-open,help-dialog')).toEqual([
       'deep',
       'view-peel',
       'fly',
       'share-restore',
+      'overflow-open',
+      'help-dialog',
     ]);
+  });
+
+  it('detects rect overlaps, horizontal truncation, pairwise collisions, and parses --verify-regressions', () => {
+    const a = { left: 10, top: 10, right: 110, bottom: 50, width: 100, height: 40 };
+    const touching = { left: 110, top: 10, right: 200, bottom: 50, width: 90, height: 40 };
+    const overlapping = { left: 95, top: 30, right: 160, bottom: 70, width: 65, height: 40 };
+    const empty = { left: 20, top: 20, right: 20, bottom: 20, width: 0, height: 0 };
+
+    expect(rectsOverlap(a, touching, 1)).toBe(false);
+    expect(rectsOverlap(a, overlapping, 1)).toBe(true);
+    expect(rectsOverlap(a, empty, 1)).toBe(false);
+
+    expect(isHorizontallyTruncated(104, 104, 1)).toBe(false);
+    expect(isHorizontallyTruncated(105, 104, 1)).toBe(false);
+    expect(isHorizontallyTruncated(106, 104, 1)).toBe(true);
+    expect(isHorizontallyTruncated(10, 0, 1)).toBe(false);
+
+    const pairs = findPairwiseOverlaps(
+      [
+        { id: 'r1', label: 'Row 1', rect: a },
+        { id: 'r2', label: 'Row 2', rect: touching },
+        { id: 'r3', label: 'Row 3', rect: overlapping },
+      ],
+      1,
+    );
+    expect(pairs.map(([x, y]) => `${x.id}:${y.id}`)).toEqual(['r1:r3', 'r2:r3']);
+
+    expect(parseUiProbeArgs(['--scene', 'overflow-open,help-dialog']).verifyRegressions).toBe(false);
+    expect(parseUiProbeArgs(['--scene', 'default', '--verify-regressions']).verifyRegressions).toBe(true);
+    expect(() => parseUiProbeArgs(['--not-a-real-flag'])).toThrow(/Unknown CLI argument/i);
   });
 });

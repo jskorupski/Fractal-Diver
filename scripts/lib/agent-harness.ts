@@ -11,9 +11,14 @@ import {
   REPO_ROOT,
   VIEWPORT_PRESETS,
   checkDistFreshness,
+  findPairwiseOverlaps,
+  isHorizontallyTruncated,
   isThirdPartyAnalyticsUrl,
   isWebGpuValidationWarning,
   parseViewportSpec,
+  rectsOverlap,
+  type NamedRect,
+  type RectLike,
   type ViewportPreset,
 } from './scene-spec.js';
 
@@ -21,9 +26,14 @@ export {
   REPO_ROOT,
   VIEWPORT_PRESETS,
   checkDistFreshness,
+  findPairwiseOverlaps,
+  isHorizontallyTruncated,
   isThirdPartyAnalyticsUrl,
   isWebGpuValidationWarning,
   parseViewportSpec,
+  rectsOverlap,
+  type NamedRect,
+  type RectLike,
   type ViewportPreset,
 };
 
@@ -71,6 +81,13 @@ export interface DebugBridgeState {
       enabled: boolean;
       offset: number;
       axis: number;
+    };
+    renderConfig?: {
+      flags?: {
+        aoEnabled?: boolean;
+        fogEnabled?: boolean;
+        slicerInvert?: boolean;
+      };
     };
   } | null;
 }
@@ -589,56 +606,141 @@ export async function auditViewportGeometry(
       }
     }
 
-    const checkOverlap = (
-      selA: string,
-      nameA: string,
-      selB: string,
-      nameB: string,
-      severity: 'error' | 'warn' = 'error',
-    ) => {
-      const a = document.querySelector(selA)?.getBoundingClientRect();
-      const b = document.querySelector(selB)?.getBoundingClientRect();
-      if (!a || !b || a.width === 0 || a.height === 0 || b.width === 0 || b.height === 0) return;
-      const overlaps = !(
-        a.right <= b.left + 1 ||
-        a.left >= b.right - 1 ||
-        a.bottom <= b.top + 1 ||
-        a.top >= b.bottom - 1
-      );
-      if (overlaps) {
-        issues.push({
-          severity,
-          message: `${nameA} overlaps ${nameB} (${vw}x${vh}).`,
-        });
-      }
+    const toRect = (el: Element | null): RectLike | null => {
+      if (!el) return null;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return null;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return null;
+      return {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+      };
     };
 
-    checkOverlap('[data-testid="parameters-panel"]', 'Parameter panel', '[data-testid="slicer-panel"]', 'Slicer panel');
-    checkOverlap('[data-testid="parameters-panel"]', 'Parameter panel', '[data-testid="debug-panel"]', 'Debug panel');
-    checkOverlap('[data-testid="slicer-panel"]', 'Slicer panel', '[data-testid="debug-panel"]', 'Debug panel');
-    checkOverlap('[data-testid="overflow-menu"]', 'Overflow menu', '[data-testid="parameters-panel"]', 'Parameter panel');
-    checkOverlap('[data-testid="overflow-menu"]', 'Overflow menu', '[data-testid="slicer-panel"]', 'Slicer panel');
-    checkOverlap('[data-testid="overflow-menu"]', 'Overflow menu', '[data-testid="camera-rail"]', 'Camera rail');
-    checkOverlap('[data-testid="debug-panel"]', 'Debug panel', '[data-testid="camera-rail"]', 'Camera rail');
-    checkOverlap('[data-testid="studio-dock"]', 'Studio dock', 'header', 'Header');
-    checkOverlap('[data-testid="camera-rail"]', 'Camera rail', 'header', 'Header');
-    checkOverlap('[data-testid="studio-dock"]', 'Studio dock', '[data-testid="camera-rail"]', 'Camera rail');
+    const panelRects: Record<string, RectLike | null> = {
+      parameters: toRect(document.querySelector('[data-testid="parameters-panel"]')),
+      slicer: toRect(document.querySelector('[data-testid="slicer-panel"]')),
+      debug: toRect(document.querySelector('[data-testid="debug-panel"]')),
+      overflow: toRect(document.querySelector('[data-testid="overflow-menu"]')),
+      worldGallery: toRect(document.querySelector('[data-testid="world-gallery-panel"]')),
+      cameraRail: toRect(document.querySelector('[data-testid="camera-rail"]')),
+      mainDock: toRect(document.querySelector('[data-testid="main-controls-group"]')),
+      header: toRect(document.querySelector('header')),
+    };
+
+    const truncatedWorldTitles: Array<{ label: string; scrollWidth: number; clientWidth: number }> = [];
+    if (panelRects.worldGallery) {
+      const titleEls = document.querySelectorAll(
+        '[data-testid="world-gallery-panel"] [role="option"] span.truncate',
+      );
+      for (const el of Array.from(titleEls)) {
+        const optionLabel = el.closest('[role="option"]')?.getAttribute('aria-label') || el.textContent?.trim() || 'world';
+        truncatedWorldTitles.push({
+          label: optionLabel,
+          scrollWidth: Math.round(el.scrollWidth),
+          clientWidth: Math.round(el.clientWidth),
+        });
+      }
+    }
+
+    const helpDialogRect = toRect(document.querySelector('dialog[data-testid="help-dialog"][open]'));
+    const helpRows: NamedRect[] = [];
+    if (helpDialogRect) {
+      if (
+        helpDialogRect.left < -2 ||
+        helpDialogRect.top < -2 ||
+        helpDialogRect.right > vw + 2 ||
+        helpDialogRect.bottom > vh + 2
+      ) {
+        issues.push({
+          severity: 'error',
+          message: `Help dialog extends past viewport (${Math.round(helpDialogRect.left)},${Math.round(helpDialogRect.top)}..${Math.round(helpDialogRect.right)},${Math.round(helpDialogRect.bottom)} in ${vw}x${vh}).`,
+        });
+      }
+      const rowEls = document.querySelectorAll('dialog[data-testid="help-dialog"][open] dl > div');
+      for (let idx = 0; idx < rowEls.length; idx++) {
+        const rowEl = rowEls[idx];
+        const rowRect = toRect(rowEl);
+        if (!rowRect) continue;
+        const label = rowEl.querySelector('dt')?.textContent?.trim() || `row-${idx + 1}`;
+        helpRows.push({ id: `help-row-${idx}`, label, rect: rowRect });
+      }
+    }
 
     return {
+      vw,
+      vh,
       horizontalOverflowPx,
       canvasCoverageRatio,
       hasMainLandmark: Boolean(mainEl),
       hasHeaderLandmark: Boolean(headerEl),
       h1Count,
+      panelRects,
+      truncatedWorldTitles,
+      helpRows,
       issues,
     };
   });
+
+  const overlapChecks: ReadonlyArray<[string, string, string, string]> = [
+    ['parameters', 'Parameter panel', 'slicer', 'Slicer panel'],
+    ['parameters', 'Parameter panel', 'debug', 'Debug panel'],
+    ['slicer', 'Slicer panel', 'debug', 'Debug panel'],
+    ['overflow', 'Overflow menu', 'parameters', 'Parameter panel'],
+    ['overflow', 'Overflow menu', 'slicer', 'Slicer panel'],
+    ['overflow', 'Overflow menu', 'cameraRail', 'Camera rail'],
+    ['worldGallery', 'World gallery', 'mainDock', 'Bottom dock'],
+    ['worldGallery', 'World gallery', 'cameraRail', 'Camera rail'],
+    ['worldGallery', 'World gallery', 'header', 'Header'],
+    ['debug', 'Debug panel', 'cameraRail', 'Camera rail'],
+    ['debug', 'Debug panel', 'mainDock', 'Bottom dock'],
+    ['mainDock', 'Bottom dock', 'header', 'Header'],
+    ['cameraRail', 'Camera rail', 'header', 'Header'],
+    ['mainDock', 'Bottom dock', 'cameraRail', 'Camera rail'],
+  ];
+
+  for (const [keyA, nameA, keyB, nameB] of overlapChecks) {
+    const a = raw.panelRects[keyA];
+    const b = raw.panelRects[keyB];
+    if (a && b && rectsOverlap(a, b, 1)) {
+      raw.issues.push({
+        severity: 'error',
+        message: `${nameA} overlaps ${nameB} (${raw.vw}x${raw.vh}).`,
+      });
+    }
+  }
+
+  for (const title of raw.truncatedWorldTitles) {
+    if (isHorizontallyTruncated(title.scrollWidth, title.clientWidth, 1)) {
+      raw.issues.push({
+        severity: 'error',
+        message: `World card title "${title.label}" is horizontally truncated (${title.scrollWidth}px > ${title.clientWidth}px in ${raw.vw}x${raw.vh}).`,
+      });
+    }
+  }
+
+  for (const [rowA, rowB] of findPairwiseOverlaps(raw.helpRows, 1)) {
+    raw.issues.push({
+      severity: 'error',
+      message: `Help dialog row "${rowA.label}" overlaps "${rowB.label}" (${raw.vw}x${raw.vh}).`,
+    });
+  }
 
   const hasErrors = raw.issues.some((i) => i.severity === 'error');
   return {
     viewport: preset.name,
     passed: !hasErrors,
-    ...raw,
+    horizontalOverflowPx: raw.horizontalOverflowPx,
+    canvasCoverageRatio: raw.canvasCoverageRatio,
+    hasMainLandmark: raw.hasMainLandmark,
+    hasHeaderLandmark: raw.hasHeaderLandmark,
+    h1Count: raw.h1Count,
+    issues: raw.issues,
   };
 }
 
@@ -727,8 +829,10 @@ export async function verifyPwaOfflineReadiness(
       r: {
         baseColor: '#11ccaa',
         accentColor: '#ff4488',
+        flags: { slicerInvert: true },
       },
       s: [1, 1, -0.35],
+      m: 1,
     };
     const encodedHash = `#v=${Buffer.from(JSON.stringify(nonDefaultPayload), 'utf8').toString('base64url')}`;
     const baseOriginUrl = new URL('/', url).toString();
@@ -761,7 +865,13 @@ export async function verifyPwaOfflineReadiness(
           }
         }
       }
-      return { state, cacheEntryUrls };
+      const flyPressed = document
+        .querySelector('[data-testid="fly-mode-btn"]')
+        ?.getAttribute('aria-pressed');
+      const railNavMode = document
+        .querySelector('[data-testid="camera-rail"]')
+        ?.getAttribute('data-nav-mode');
+      return { state, cacheEntryUrls, flyPressed, railNavMode };
     });
 
     const restoredView = restoredCheck.state?.view;
@@ -775,10 +885,17 @@ export async function verifyPwaOfflineReadiness(
       restoredView.parameters.accentColor !== '#ff4488' ||
       restoredView.slicer.enabled !== true ||
       restoredView.slicer.axis !== 1 ||
-      Math.abs(restoredView.slicer.offset - -0.35) > 1e-6
+      Math.abs(restoredView.slicer.offset - -0.35) > 1e-6 ||
+      restoredView.renderConfig?.flags?.slicerInvert !== true ||
+      restoredCheck.flyPressed !== 'true' ||
+      restoredCheck.railNavMode !== 'fly'
     ) {
       issues.push(
-        `Offline #v= non-default restoration mismatch: ${JSON.stringify(restoredCheck.state)}`,
+        `Offline #v= non-default restoration mismatch: ${JSON.stringify({
+          state: restoredCheck.state,
+          flyPressed: restoredCheck.flyPressed,
+          railNavMode: restoredCheck.railNavMode,
+        })}`,
       );
     }
 
