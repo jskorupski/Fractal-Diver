@@ -91,6 +91,7 @@ export interface FractalRenderSessionProps {
 export interface FractalRenderSessionCallbacks {
   onReadyChange: (ready: boolean) => void;
   onStatusChange: (message: string, isError: boolean) => void;
+  onWebGpuUnavailableChange?: (unavailable: boolean) => void;
   onRetry: () => void;
   onDprChange?: (dpr: number) => void;
   onTierDetected?: (tier: GpuTierConfig) => void;
@@ -1549,6 +1550,7 @@ export class FractalRenderSession {
           if (isWebGLBackend(r)) {
             this.isReady = false;
             this.callbacks.onReadyChange(false);
+            this.callbacks.onWebGpuUnavailableChange?.(true);
             this.callbacks.onStatusChange(
               'WEBGPU IS NOT AVAILABLE IN THIS BROWSER OR CONTEXT.',
               true,
@@ -1562,6 +1564,7 @@ export class FractalRenderSession {
           finishChain();
 
           this.initFailureCount = 0;
+          this.callbacks.onWebGpuUnavailableChange?.(false);
           this.callbacks.onStatusChange('INITIALIZING WEBGPU...', false);
 
           let deviceLost = false;
@@ -1592,6 +1595,7 @@ export class FractalRenderSession {
               }
               this.deviceLostCount += 1;
               if (this.deviceLostCount > MAX_INIT_RETRIES) {
+                this.callbacks.onWebGpuUnavailableChange?.(true);
                 this.callbacks.onStatusChange(
                   'WEBGPU DEVICE LOST REPEATEDLY. PLEASE RELOAD OR CHECK BROWSER SETTINGS.',
                   true,
@@ -1797,7 +1801,14 @@ export class FractalRenderSession {
           console.error('WebGPU Initialization Failed:', err);
           const hasWebGpuApi =
             typeof navigator !== 'undefined' && Boolean((navigator as { gpu?: unknown }).gpu);
-          if (!hasWebGpuApi) {
+          const errMsg = err instanceof Error ? err.message : String(err ?? '');
+          const isPermanentUnavailable =
+            !hasWebGpuApi ||
+            /unable to create webgpu adapter|no webgpu adapter|requestadapter.*(?:null|failed|unavailable)|webgpu.*(?:not supported|disabled|unavailable)/i.test(
+              errMsg,
+            );
+          if (isPermanentUnavailable) {
+            this.callbacks.onWebGpuUnavailableChange?.(true);
             this.callbacks.onStatusChange(
               'WEBGPU IS NOT AVAILABLE IN THIS BROWSER OR CONTEXT.',
               true,
@@ -1814,6 +1825,7 @@ export class FractalRenderSession {
           }
           this.initFailureCount += 1;
           if (this.initFailureCount > MAX_INIT_RETRIES) {
+            this.callbacks.onWebGpuUnavailableChange?.(true);
             this.callbacks.onStatusChange(
               'WEBGPU INITIALIZATION FAILED. PLEASE RELOAD OR CHECK BROWSER SETTINGS.',
               true,

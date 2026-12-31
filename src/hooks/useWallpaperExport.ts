@@ -21,6 +21,7 @@ interface UseWallpaperExportOptions {
   targetFocalLength: number;
   navMode?: 'inspect' | 'fly';
   useFma?: boolean;
+  webGpuUnavailable?: boolean;
 }
 
 export interface PendingWallpaperSave {
@@ -44,6 +45,7 @@ export function useWallpaperExport({
   targetFocalLength,
   navMode,
   useFma,
+  webGpuUnavailable = false,
 }: UseWallpaperExportOptions) {
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
   const [captureDims, setCaptureDims] = useState<{ finalWidth: number; finalHeight: number } | null>(
@@ -61,10 +63,11 @@ export function useWallpaperExport({
   const captureErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef<boolean>(true);
 
-  const isWebGpuUnavailable =
+  const hasMissingWebGpuApi =
     (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE !== 'test' &&
     typeof navigator !== 'undefined' &&
-    !('gpu' in navigator);
+    !(navigator as { gpu?: unknown }).gpu;
+  const isWebGpuUnavailable = hasMissingWebGpuApi || webGpuUnavailable;
 
   useEffect(() => {
     isMountedRef.current = true;

@@ -113,6 +113,26 @@ function createSwHarness(
   );
   factory(selfMock, cachesApi, fetchMock, Response, Headers, URL);
 
+  const makeAssetResponse = (url: string, body = `content:${url}`, status = 200) => {
+    const contentType =
+      url === '/' || url === '/index.html'
+        ? 'text/html; charset=utf-8'
+        : /\.(m?js)$/i.test(url)
+          ? 'application/javascript; charset=utf-8'
+          : /\.css$/i.test(url)
+            ? 'text/css; charset=utf-8'
+            : url.endsWith('.webmanifest')
+              ? 'application/manifest+json; charset=utf-8'
+              : url.endsWith('.svg')
+                ? 'image/svg+xml'
+                : url.endsWith('.ico')
+                  ? 'image/x-icon'
+                  : 'image/png';
+    const res = new Response(body, { status, headers: { 'Content-Type': contentType } });
+    Object.defineProperty(res, 'type', { value: 'basic', configurable: true });
+    return res;
+  };
+
   const dispatchExtendable = async (type: 'install' | 'activate') => {
     const promises: Promise<unknown>[] = [];
     for (const cb of listeners.get(type) ?? []) {
@@ -153,6 +173,7 @@ function createSwHarness(
     skipWaiting,
     claim,
     fetchMock,
+    makeAssetResponse,
     dispatchExtendable,
     dispatchFetch,
   };
@@ -202,8 +223,7 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
 
     // Redirected root response should be sanitized before putting in cache
     h.fetchMock.mockImplementation(async (url: string) => {
-      const body = `content:${url}`;
-      const res = new Response(body, { status: 200, headers: { 'Content-Type': 'text/html' } });
+      const res = h.makeAssetResponse(url);
       Object.defineProperty(res, 'redirected', { value: url === '/', configurable: true });
       return res;
     });
@@ -224,9 +244,7 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
 
     // Online navigation fetches fresh network HTML (hitting Cloudflare edge) even when cached
     h.fetchMock.mockClear();
-    h.fetchMock.mockResolvedValueOnce(
-      new Response('<html>fresh-online</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
-    );
+    h.fetchMock.mockResolvedValueOnce(h.makeAssetResponse('/', '<html>fresh-online</html>'));
     const onlineNav = await h.dispatchFetch('https://fractal.skorupski.org/', {
       mode: 'navigate',
       destination: 'document',
@@ -284,12 +302,7 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
 
   it('keys navigation under "/" without per-hash cache bloat and resolves #v= URLs offline', async () => {
     const h = createSwHarness({ port: '443' });
-    h.fetchMock.mockImplementation(async (url: string) => {
-      return new Response(`asset:${url}`, {
-        status: 200,
-        headers: { 'Content-Type': 'text/html' },
-      });
-    });
+    h.fetchMock.mockImplementation(async (url: string) => h.makeAssetResponse(url, `asset:${url}`));
 
     await h.dispatchExtendable('install');
     await h.dispatchExtendable('activate');
@@ -297,12 +310,7 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
 
     const sharedA = 'https://fractal.skorupski.org/#v=eyJmIjo0fQ';
     const sharedB = 'https://fractal.skorupski.org/#v=eyJmIjoyfQ';
-    h.fetchMock.mockResolvedValueOnce(
-      new Response('<html>online-shared-shell</html>', {
-        status: 200,
-        headers: { 'Content-Type': 'text/html' },
-      }),
-    );
+    h.fetchMock.mockResolvedValueOnce(h.makeAssetResponse('/', '<html>online-shared-shell</html>'));
 
     const onlineRes = await h.dispatchFetch(sharedA, {
       mode: 'navigate',
@@ -333,8 +341,8 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
     // 1. Failing critical root "/" rejects install and never calls skipWaiting()
     const hCrit = createSwHarness({ port: '443' });
     hCrit.fetchMock.mockImplementation(async (url: string) => {
-      if (url === '/') return new Response('Server Error', { status: 503 });
-      return new Response(`ok:${url}`, { status: 200 });
+      if (url === '/') return hCrit.makeAssetResponse(url, 'Server Error', 503);
+      return hCrit.makeAssetResponse(url, `ok:${url}`);
     });
     await expect(hCrit.dispatchExtendable('install')).rejects.toThrow(/Critical precache failed/);
     expect(hCrit.skipWaiting).not.toHaveBeenCalled();
@@ -347,7 +355,7 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
       if (url === '/apple-touch-icon.png') {
         throw new Error('transient icon error');
       }
-      return new Response(`ok:${url}`, { status: 200 });
+      return hOpt.makeAssetResponse(url, `ok:${url}`);
     });
 
     await hOpt.dispatchExtendable('install');
@@ -363,13 +371,53 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
       extraAssets: ['/assets/index-deadbeef.js'],
     });
     hAssetCrit.fetchMock.mockImplementation(async (url: string) => {
-      if (url === '/assets/index-deadbeef.js') return new Response('Not Found', { status: 404 });
-      return new Response(`ok:${url}`, { status: 200 });
+      if (url === '/assets/index-deadbeef.js') {
+        return hAssetCrit.makeAssetResponse(url, 'Not Found', 404);
+      }
+      return hAssetCrit.makeAssetResponse(url, `ok:${url}`);
     });
     await expect(hAssetCrit.dispatchExtendable('install')).rejects.toThrow(
       /Critical precache failed.*index-deadbeef\.js/,
     );
     expect(hAssetCrit.skipWaiting).not.toHaveBeenCalled();
+
+    // 4. Mid-deploy 200 text/html SPA fallback for /assets/*.js rejects install (no cache poisoning)
+    const hAssetHtml = createSwHarness({
+      port: '443',
+      extraAssets: ['/assets/DebugPanel-deadbeef.js'],
+    });
+    hAssetHtml.fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/assets/DebugPanel-deadbeef.js') {
+        const res = new Response('<!doctype html><html>spa</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+        Object.defineProperty(res, 'type', { value: 'basic', configurable: true });
+        return res;
+      }
+      return hAssetHtml.makeAssetResponse(url, `ok:${url}`);
+    });
+    await expect(hAssetHtml.dispatchExtendable('install')).rejects.toThrow(
+      /Critical precache failed.*DebugPanel-deadbeef\.js/,
+    );
+    expect(hAssetHtml.skipWaiting).not.toHaveBeenCalled();
+    expect(hAssetHtml.ensureStore('fractal-diver-dev-shell').has('/assets/DebugPanel-deadbeef.js')).toBe(false);
+
+    // 5. Optional icon returning 200 text/html SPA fallback is skipped (not cached)
+    const hOptHtml = createSwHarness({ port: '443' });
+    hOptHtml.fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/icon-192.png') {
+        const res = new Response('<!doctype html><html>spa</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+        Object.defineProperty(res, 'type', { value: 'basic', configurable: true });
+        return res;
+      }
+      return hOptHtml.makeAssetResponse(url, `ok:${url}`);
+    });
+    await hOptHtml.dispatchExtendable('install');
+    expect(hOptHtml.ensureStore('fractal-diver-dev-shell').has('/icon-192.png')).toBe(false);
   });
 
   it('bypasses LAN HTTPS port 3443, non-GET/cross-origin requests, opaque/non-200 responses, and guards nav/asset caching', async () => {
@@ -385,12 +433,9 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
     const h = createSwHarness({ port: '443' });
     h.fetchMock.mockImplementation(async (url: string) => {
       if (url === '/') {
-        return new Response('<html>root-shell</html>', {
-          status: 200,
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
-        });
+        return h.makeAssetResponse(url, '<html>root-shell</html>');
       }
-      return new Response(`ok:${url}`, { status: 200 });
+      return h.makeAssetResponse(url, `ok:${url}`);
     });
     await h.dispatchExtendable('install');
     await h.dispatchExtendable('activate');
@@ -483,5 +528,50 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps cached "/" intact on online nav when newer HTML references uncached /assets/* chunks and keys APP_SHELL_URLS by pathname', async () => {
+    const h = createSwHarness({
+      port: '443',
+      extraAssets: ['/assets/index-V1.js'],
+    });
+    h.fetchMock.mockImplementation(async (url: string) =>
+      url === '/'
+        ? h.makeAssetResponse('/', '<html><script src="/assets/index-V1.js"></script></html>')
+        : h.makeAssetResponse(url, `ok:${url}`),
+    );
+    await h.dispatchExtendable('install');
+    await h.dispatchExtendable('activate');
+    h.fetchMock.mockClear();
+
+    // Online nav returns v2 HTML referencing an uncached chunk -> returned live, but SHELL_CACHE "/" stays v1
+    h.fetchMock.mockResolvedValueOnce(
+      h.makeAssetResponse('/', '<html><script src="/assets/index-V2.js"></script></html>'),
+    );
+    const liveRes = await h.dispatchFetch('https://fractal.skorupski.org/', {
+      mode: 'navigate',
+      destination: 'document',
+    });
+    expect(await liveRes!.text()).toContain('index-V2.js');
+    expect(await h.ensureStore('fractal-diver-dev-shell').get('/')!.clone().text()).toContain('index-V1.js');
+
+    // Query-stringed request for an APP_SHELL_URLS asset caches under canonical pathname key
+    h.fetchMock.mockResolvedValueOnce(h.makeAssetResponse('/manifest.webmanifest', '{"v":2}'));
+    await h.dispatchFetch('https://fractal.skorupski.org/manifest.webmanifest?v=2');
+    expect(
+      h.ensureStore('fractal-diver-dev-shell').has('https://fractal.skorupski.org/manifest.webmanifest?v=2'),
+    ).toBe(false);
+    expect(await h.ensureStore('fractal-diver-dev-shell').get('/manifest.webmanifest')!.clone().text()).toBe('{"v":2}');
+
+    // Redirected online navigation to "/" still validates basic type before stripRedirectFlag and updates cache
+    const redirHtml = h.makeAssetResponse('/', '<html><script src="/assets/index-V1.js"></script><!--r--></html>');
+    Object.defineProperty(redirHtml, 'redirected', { value: true, configurable: true });
+    h.fetchMock.mockResolvedValueOnce(redirHtml);
+    const redirRes = await h.dispatchFetch('https://fractal.skorupski.org/', {
+      mode: 'navigate',
+      destination: 'document',
+    });
+    expect(redirRes!.redirected).toBe(false);
+    expect(await h.ensureStore('fractal-diver-dev-shell').get('/')!.clone().text()).toContain('<!--r-->');
   });
 });

@@ -126,6 +126,41 @@ describe('FractalCanvas Component', () => {
     expect(screen.queryByText(/INITIALIZING WEBGPU/i)).not.toBeInTheDocument();
   });
 
+  it('fails fast without retrying on permanent WebGPU adapter errors, notifies onWebGpuUnavailableChange, and renders non-pulsing alert with Reload button', async () => {
+    const origGpu = Object.getOwnPropertyDescriptor(navigator, 'gpu');
+    Object.defineProperty(navigator, 'gpu', { value: {}, configurable: true });
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const onWebGpuUnavailableChange = vi.fn();
+    const { WebGPURenderer } = await import('three/webgpu');
+    (WebGPURenderer as any).mockImplementationOnce(function () {
+      return createMockRenderer({
+        init: () => Promise.reject(new Error('THREE.WebGPUBackend: Unable to create WebGPU adapter.')),
+      });
+    });
+
+    try {
+      render(
+        <FractalCanvas
+          {...defaultProps}
+          onWebGpuUnavailableChange={onWebGpuUnavailableChange}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(/WEBGPU IS NOT AVAILABLE/i);
+      expect(alert.className).not.toContain('animate-pulse');
+      expect(screen.getByRole('button', { name: /Reload Page/i })).toBeInTheDocument();
+      expect(onWebGpuUnavailableChange).toHaveBeenCalledWith(true);
+    } finally {
+      consoleErrorSpy.mockRestore();
+      if (origGpu) Object.defineProperty(navigator, 'gpu', origGpu);
+      else delete (navigator as any).gpu;
+    }
+  });
+
   it('handles WebGPU device loss and ignores intentional destroyed reasons on unmount', async () => {
     vi.useFakeTimers();
     let resolveDeviceLost: (val: any) => void;
@@ -185,7 +220,7 @@ describe('FractalCanvas Component', () => {
     (WebGPURenderer as any)
       .mockImplementationOnce(function () {
         return createMockRenderer({
-          init: () => Promise.reject(new Error('No WebGPU adapter')),
+          init: () => Promise.reject(new Error('Transient WebGPU init error')),
         });
       })
       .mockImplementation(function () {

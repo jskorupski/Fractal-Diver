@@ -56,6 +56,8 @@ const FractalCanvas = memo(function FractalCanvas(props: FractalCanvasProps) {
       setIsErrorStatus(isError);
     },
     onRetry: () => setRetryCount((c) => c + 1),
+    onWebGpuUnavailableChange: (unavailable: boolean) =>
+      propsRef.current.onWebGpuUnavailableChange?.(unavailable),
     onDprChange: (dpr: number) => propsRef.current.onDprChange?.(dpr),
     onTierDetected: (tier: GpuTierConfig) => propsRef.current.onTierDetected?.(tier),
     onPrecisionModeChange: (isDf64: boolean) =>
@@ -214,16 +216,45 @@ const FractalCanvas = memo(function FractalCanvas(props: FractalCanvasProps) {
         raymarching shaders: Mandelbulb, Menger Sponge, Julia Quaternion, Sierpinski Tetrahedron,
         Mandelbox, and Apollonian Gasket.
       </canvas>
-      {!isReady && (
-        <div
-          role={isErrorStatus ? 'alert' : 'status'}
-          aria-live={isErrorStatus ? 'assertive' : 'polite'}
-          data-nosnippet=""
-          className="absolute inset-0 flex items-center justify-center fd-canvas-status text-sm font-sans tracking-widest animate-pulse motion-reduce:animate-none text-center px-4"
-        >
-          {statusMessage}
-        </div>
-      )}
+      {!isReady && (() => {
+        const isTransientStatus =
+          !isErrorStatus || /RETRYING|RESTARTING|WILL RETRY|WILL RESTART/i.test(statusMessage);
+        const isInsecureContext =
+          isErrorStatus && typeof window !== 'undefined' && window.isSecureContext === false;
+        const hint = isTransientStatus
+          ? null
+          : isInsecureContext
+            ? 'WebGPU requires HTTPS or localhost. Open this app over a secure https:// URL.'
+            : /NOT AVAILABLE/i.test(statusMessage)
+              ? 'Use a current Chrome, Edge, or Safari browser with hardware acceleration enabled.'
+              : 'Reload the page or check browser GPU settings.';
+        return (
+          <div
+            role={isErrorStatus ? 'alert' : 'status'}
+            aria-live={isErrorStatus ? 'assertive' : 'polite'}
+            data-nosnippet=""
+            className={`absolute inset-0 flex flex-col items-center justify-center gap-3 fd-canvas-status text-sm font-sans tracking-widest text-center px-4 ${
+              isErrorStatus ? '' : 'animate-pulse motion-reduce:animate-none'
+            }`}
+          >
+            <span>{statusMessage}</span>
+            {hint && (
+              <span className="text-xs fd-muted tracking-normal max-w-sm">
+                {hint}
+              </span>
+            )}
+            {!isTransientStatus && (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="fd-focus fd-close-btn min-h-10 px-4 text-xs font-medium tracking-normal"
+              >
+                Reload Page
+              </button>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 });

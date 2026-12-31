@@ -224,6 +224,9 @@ describe('PWA silent Service Worker lifecycle (src/utils/pwa.ts)', () => {
     clock += IDLE_UPDATE_RELOAD_MS + 1000;
     swMock.dispatchEvent('controllerchange');
     expect(reloadPage).toHaveBeenCalledTimes(1);
+    // Second controllerchange before teardown must not double-invoke reloadPage / beforeReload
+    swMock.dispatchEvent('controllerchange');
+    expect(reloadPage).toHaveBeenCalledTimes(1);
     cleanup();
   });
 
@@ -366,7 +369,19 @@ describe('PWA silent Service Worker lifecycle (src/utils/pwa.ts)', () => {
         listeners.get(type)!.push(cb);
       },
     };
-    const fetchMock = vi.fn(async (url: string) => new Response(`ok:${url}`, { status: 200 }));
+    const fetchMock = vi.fn(async (url: string) => {
+      const contentType =
+        url === '/'
+          ? 'text/html; charset=utf-8'
+          : url.endsWith('.js')
+            ? 'application/javascript; charset=utf-8'
+            : url.endsWith('.webmanifest')
+              ? 'application/manifest+json; charset=utf-8'
+              : 'image/png';
+      const res = new Response(`ok:${url}`, { status: 200, headers: { 'Content-Type': contentType } });
+      Object.defineProperty(res, 'type', { value: 'basic', configurable: true });
+      return res;
+    });
 
     new Function('self', 'caches', 'fetch', 'Response', 'Headers', 'URL', stampedSw)(
       selfMock,

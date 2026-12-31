@@ -46,12 +46,23 @@ function isCriticalShellUrl(url) {
 function isCacheableAssetResponse(pathname, response) {
   if (!response?.ok || response.type !== 'basic') return false;
   const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
+  if (pathname === '/' || pathname === '/index.html') {
+    return contentType.includes('text/html');
+  }
+  if (contentType.includes('text/html')) return false;
   if (pathname.startsWith('/assets/')) {
-    if (contentType.includes('text/html')) return false;
     if (/\.(m?js)$/i.test(pathname) && !contentType.includes('javascript')) return false;
     if (/\.css$/i.test(pathname) && !contentType.includes('text/css')) return false;
   }
   return true;
+}
+
+function htmlMatchesShellAssets(html) {
+  const refs = html.match(/\/assets\/[^"'`\s>?#]+\.(?:m?js|css)/gi);
+  if (!refs || refs.length === 0) {
+    return !APP_SHELL_URLS.some((u) => u.startsWith('/assets/'));
+  }
+  return refs.every((ref) => APP_SHELL_URLS.includes(ref));
 }
 
 self.addEventListener('install', (event) => {
@@ -68,9 +79,12 @@ self.addEventListener('install', (event) => {
             const res = await fetch(url, {
               cache: url.startsWith('/assets/') ? 'default' : 'no-cache',
             });
-            if (!res?.ok) {
+            if (!isCacheableAssetResponse(url, res)) {
               if (isCriticalShellUrl(url)) {
-                throw new Error(`Critical precache failed (${res?.status ?? 'no-response'}): ${url}`);
+                const contentType = res?.headers?.get?.('content-type') || 'unknown';
+                throw new Error(
+                  `Critical precache failed (${res?.status ?? 'no-response'}, ${res?.type ?? 'no-type'}, ${contentType}): ${url}`,
+                );
               }
               return;
             }
@@ -139,13 +153,15 @@ self.addEventListener('fetch', (event) => {
             controller ? { signal: controller.signal } : undefined,
           );
           if (networkResponse?.ok) {
-            const cleanResponse = await stripRedirectFlag(networkResponse);
-            const contentType = (cleanResponse.headers?.get?.('content-type') || '').toLowerCase();
-            if (
+            const shouldCacheRoot =
               (url.pathname === '/' || url.pathname === '/index.html') &&
-              contentType.includes('text/html')
-            ) {
-              await shellCache.put('/', cleanResponse.clone());
+              isCacheableAssetResponse(url.pathname, networkResponse);
+            const cleanResponse = await stripRedirectFlag(networkResponse);
+            if (shouldCacheRoot) {
+              const html = await cleanResponse.clone().text();
+              if (htmlMatchesShellAssets(html)) {
+                await shellCache.put('/', cleanResponse.clone());
+              }
             }
             return cleanResponse;
           }
@@ -184,11 +200,10 @@ self.addEventListener('fetch', (event) => {
         const response = await fetch(request);
         if (isCacheableAssetResponse(url.pathname, response)) {
           const cleanResponse = await stripRedirectFlag(response);
-          const targetCacheName = APP_SHELL_URLS.includes(url.pathname)
-            ? SHELL_CACHE
-            : RUNTIME_CACHE;
+          const isAppShellAsset = APP_SHELL_URLS.includes(url.pathname);
+          const targetCacheName = isAppShellAsset ? SHELL_CACHE : RUNTIME_CACHE;
           const cache = await caches.open(targetCacheName);
-          await cache.put(request, cleanResponse.clone());
+          await cache.put(isAppShellAsset ? url.pathname : request, cleanResponse.clone());
           return cleanResponse;
         }
         return response;

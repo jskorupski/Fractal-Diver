@@ -84,6 +84,7 @@ export function registerPwaServiceWorker(options: PwaRegistrationOptions = {}): 
 
   let hadInitialController = Boolean(navigator.serviceWorker.controller);
   let pendingControllerUpdate = false;
+  let isReloading = false;
   let hiddenSince: number | null =
     document.visibilityState === 'hidden' ? now() : null;
   let lastUpdateCheck = 0;
@@ -92,6 +93,7 @@ export function registerPwaServiceWorker(options: PwaRegistrationOptions = {}): 
   let loadTimer: ReturnType<typeof setTimeout> | null = null;
 
   const attemptReload = (): boolean => {
+    if (isReloading) return false;
     const canReloadFn = options.canReload ?? activeReloadHooks?.canReload;
     if (canReloadFn && !canReloadFn()) {
       pendingControllerUpdate = true;
@@ -104,6 +106,7 @@ export function registerPwaServiceWorker(options: PwaRegistrationOptions = {}): 
       // Ignore storage/persistence errors before reload
     }
     pendingControllerUpdate = false;
+    isReloading = true;
     reloadPage();
     return true;
   };

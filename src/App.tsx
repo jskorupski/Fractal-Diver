@@ -53,6 +53,7 @@ export default function App() {
   const [tierInfo, setTierInfo] = useState<GpuTierConfig | null>(null);
   const [activeDf64, setActiveDf64] = useState<boolean>(false);
   const [df64Kernel, setDf64Kernel] = useState<Df64KernelMode | null>(null);
+  const [webGpuFatalUnavailable, setWebGpuFatalUnavailable] = useState<boolean>(false);
 
   const onDragEndRef = useRef<(() => void) | null>(null);
   const onBeforeCameraJumpRef = useRef<(() => void) | null>(null);
@@ -229,6 +230,7 @@ export default function App() {
     navMode: nav.navMode,
     // Avoid a competing export-device FMA probe while the live probe is still pending (`null`).
     useFma: df64Kernel === 'fma',
+    webGpuUnavailable: webGpuFatalUnavailable,
   });
 
   const handleBeforeHashRestore = useCallback(() => {
@@ -600,6 +602,7 @@ export default function App() {
         onTierDetected={setTierInfo}
         onPrecisionModeChange={setActiveDf64}
         onDf64KernelChange={setDf64Kernel}
+        onWebGpuUnavailableChange={setWebGpuFatalUnavailable}
         onAccumulationInvalidated={timing.handleAccumulationInvalidated}
         onSettledRenderActiveChange={timing.handleSettledRenderActiveChange}
         onFrameTime={timing.handleFrameTime}
