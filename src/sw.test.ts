@@ -40,12 +40,12 @@ function createSwHarness(
   const keyOf = (req: Request | string): string => (typeof req === 'string' ? req : req.url);
   const lookupInMap = (map: Map<string, Response>, req: Request | string): Response | undefined => {
     const exact = keyOf(req);
-    if (map.has(exact)) return map.get(exact);
+    if (map.has(exact)) return map.get(exact)!.clone();
     if (typeof req !== 'string') {
       try {
         const u = new URL(req.url);
         if (!u.hash && !u.search && map.has(u.pathname)) {
-          return map.get(u.pathname);
+          return map.get(u.pathname)!.clone();
         }
       } catch {
         // Ignore unparseable URL
@@ -192,6 +192,9 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
     fs.writeFileSync(path.join(distDir, 'manifest.webmanifest'), '{"name":"Fractal Diver"}');
     fs.writeFileSync(path.join(assetsDir, 'index-AAA111.js'), 'console.log("app");');
     fs.writeFileSync(path.join(assetsDir, 'index-BBB222.css'), 'body{background:#000}');
+    // Seed non-JS/CSS files to verify they are excluded from APP_SHELL_URLS and hash
+    fs.writeFileSync(path.join(assetsDir, 'og-image.jpg'), 'fake-jpeg');
+    fs.writeFileSync(path.join(assetsDir, 'index-AAA111.js.map'), '{"version":3}');
     fs.copyFileSync(SW_PATH, path.join(distDir, 'sw.js'));
 
     const plugin = pwaAutoVersionPlugin(distDir);
@@ -204,8 +207,21 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
     expect(stamped1).toContain("'/assets/index-AAA111.js'");
     expect(stamped1).toContain("'/assets/index-BBB222.css'");
     expect(stamped1).not.toContain('og-image.jpg');
+    expect(stamped1).not.toContain('index-AAA111.js.map');
 
-    // Mutate asset and confirm hash changes deterministically
+    // Re-running on identical inputs produces the exact same SHA-256 hash
+    fs.copyFileSync(SW_PATH, path.join(distDir, 'sw.js'));
+    closeBundle();
+    const stampedRepeat = fs.readFileSync(path.join(distDir, 'sw.js'), 'utf8');
+    expect(stampedRepeat).toBe(stamped1);
+
+    // Mutating non-JS/CSS asset does not change the hash
+    fs.copyFileSync(SW_PATH, path.join(distDir, 'sw.js'));
+    fs.writeFileSync(path.join(assetsDir, 'og-image.jpg'), 'fake-jpeg-v2');
+    closeBundle();
+    expect(fs.readFileSync(path.join(distDir, 'sw.js'), 'utf8')).toBe(stamped1);
+
+    // Mutating JS asset, index.html, or manifest.webmanifest each change the hash deterministically
     fs.copyFileSync(SW_PATH, path.join(distDir, 'sw.js'));
     fs.writeFileSync(path.join(assetsDir, 'index-AAA111.js'), 'console.log("app v2");');
     closeBundle();
@@ -213,6 +229,82 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
     const match2 = /const CACHE_VERSION = '(fractal-diver-v1\.2\.3-[0-9a-f]{8})';/.exec(stamped2);
     expect(match2).not.toBeNull();
     expect(match2![1]).not.toBe(match1![1]);
+
+    fs.copyFileSync(SW_PATH, path.join(distDir, 'sw.js'));
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><html><body>v2</body></html>');
+    closeBundle();
+    const matchHtml = /const CACHE_VERSION = '(fractal-diver-v1\.2\.3-[0-9a-f]{8})';/.exec(
+      fs.readFileSync(path.join(distDir, 'sw.js'), 'utf8'),
+    );
+    expect(matchHtml![1]).not.toBe(match2![1]);
+
+    fs.copyFileSync(SW_PATH, path.join(distDir, 'sw.js'));
+    fs.writeFileSync(path.join(distDir, 'manifest.webmanifest'), '{"name":"Fractal Diver v2"}');
+    closeBundle();
+    const matchManifest = /const CACHE_VERSION = '(fractal-diver-v1\.2\.3-[0-9a-f]{8})';/.exec(
+      fs.readFileSync(path.join(distDir, 'sw.js'), 'utf8'),
+    );
+    expect(matchManifest![1]).not.toBe(matchHtml![1]);
+  });
+
+  it('handles pwaAutoVersionPlugin edge cases (missing files, malformed package.json, CRLF, missing markers)', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fd-sw-plugin-edge-'));
+    tempDirs.push(tmpDir);
+    const distDir = path.join(tmpDir, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    const closeBundle = pwaAutoVersionPlugin(distDir).closeBundle as () => void;
+
+    // 1. Missing sw.js / index.html returns early without throwing
+    expect(() => closeBundle()).not.toThrow();
+
+    // 2. Malformed package.json falls back to 0.0.0; missing manifest/assetsDir still stamps
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{not-json');
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><html></html>');
+    const crlfSw = fs.readFileSync(SW_PATH, 'utf8').replace(/\n/g, '\r\n');
+    fs.writeFileSync(path.join(distDir, 'sw.js'), crlfSw);
+    closeBundle();
+    const stampedNoAssets = fs.readFileSync(path.join(distDir, 'sw.js'), 'utf8');
+    expect(stampedNoAssets).toMatch(/const CACHE_VERSION = 'fractal-diver-v0\.0\.0-[0-9a-f]{8}';/);
+
+    // 3. CRLF sw.js with bundled assets injects assets cleanly
+    const assetsDir = path.join(distDir, 'assets');
+    fs.mkdirSync(assetsDir, { recursive: true });
+    fs.writeFileSync(path.join(assetsDir, 'z-last.js'), 'export const z=1;');
+    fs.writeFileSync(path.join(assetsDir, 'a-first.css'), 'a{}');
+    fs.writeFileSync(path.join(distDir, 'sw.js'), crlfSw);
+    closeBundle();
+    const stampedCrlf = fs.readFileSync(path.join(distDir, 'sw.js'), 'utf8');
+    const firstIdx = stampedCrlf.indexOf("'/assets/a-first.css'");
+    const lastIdx = stampedCrlf.indexOf("'/assets/z-last.js'");
+    expect(firstIdx).toBeGreaterThan(-1);
+    expect(lastIdx).toBeGreaterThan(firstIdx);
+
+    // 4. Missing CACHE_VERSION marker throws explicitly
+    fs.writeFileSync(path.join(distDir, 'sw.js'), 'const APP_SHELL_URLS = [\n];\n');
+    expect(() => closeBundle()).toThrow(/missing CACHE_VERSION marker/);
+
+    // 5. Missing APP_SHELL_URLS marker throws explicitly when JS/CSS assets exist
+    fs.writeFileSync(path.join(distDir, 'sw.js'), "const CACHE_VERSION = 'fractal-diver-dev';\n");
+    expect(() => closeBundle()).toThrow(/missing APP_SHELL_URLS marker/);
+
+    // 6. Missing APP_SHELL_URLS marker is tolerated when assetsDir is empty
+    fs.rmSync(assetsDir, { recursive: true, force: true });
+    fs.mkdirSync(assetsDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'sw.js'), "const CACHE_VERSION = 'fractal-diver-dev';\n");
+    expect(() => closeBundle()).not.toThrow();
+  });
+
+  it('precaches hashed /assets/* URLs with cache: "default" and "/" & "/manifest.webmanifest" with cache: "no-cache"', async () => {
+    const h = createSwHarness({
+      port: '443',
+      extraAssets: ['/assets/index-HASH1234.js'],
+    });
+    h.fetchMock.mockImplementation(async (url: string) => h.makeAssetResponse(url, `ok:${url}`));
+
+    await h.dispatchExtendable('install');
+    expect(h.fetchMock).toHaveBeenCalledWith('/assets/index-HASH1234.js', { cache: 'default' });
+    expect(h.fetchMock).toHaveBeenCalledWith('/', { cache: 'no-cache' });
+    expect(h.fetchMock).toHaveBeenCalledWith('/manifest.webmanifest', { cache: 'no-cache' });
   });
 
   it('precaches APP_SHELL_URLS on install, strips redirect flag, prunes old caches on activate, and serves offline navigation & assets', async () => {
@@ -418,6 +510,44 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
     });
     await hOptHtml.dispatchExtendable('install');
     expect(hOptHtml.ensureStore('fractal-diver-dev-shell').has('/icon-192.png')).toBe(false);
+
+    // 6. Optional icon returning HTTP 404 is skipped without aborting install
+    const hOpt404 = createSwHarness({ port: '443' });
+    hOpt404.fetchMock.mockImplementation(async (url: string) =>
+      url === '/icon-512.png'
+        ? hOpt404.makeAssetResponse(url, 'Not Found', 404)
+        : hOpt404.makeAssetResponse(url, `ok:${url}`),
+    );
+    await hOpt404.dispatchExtendable('install');
+    expect(hOpt404.ensureStore('fractal-diver-dev-shell').has('/icon-512.png')).toBe(false);
+    expect(hOpt404.skipWaiting).toHaveBeenCalledTimes(1);
+
+    // 7. Critical "/" returning null/undefined fetch response rejects with no-response error
+    const hNull = createSwHarness({ port: '443' });
+    hNull.fetchMock.mockImplementation(async (url: string) =>
+      url === '/' ? undefined : hNull.makeAssetResponse(url, `ok:${url}`),
+    );
+    await expect(hNull.dispatchExtendable('install')).rejects.toThrow(/no-response/);
+
+    // 8. Critical "/index.html" injected in APP_SHELL_URLS rejects install on non-HTML 200
+    const hIndexHtml = createSwHarness({
+      port: '443',
+      extraAssets: ['/index.html'],
+    });
+    hIndexHtml.fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/index.html') {
+        const res = new Response('not html', {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+        Object.defineProperty(res, 'type', { value: 'basic', configurable: true });
+        return res;
+      }
+      return hIndexHtml.makeAssetResponse(url, `ok:${url}`);
+    });
+    await expect(hIndexHtml.dispatchExtendable('install')).rejects.toThrow(
+      /Critical precache failed.*\/index\.html/,
+    );
   });
 
   it('bypasses LAN HTTPS port 3443, non-GET/cross-origin requests, opaque/non-200 responses, and guards nav/asset caching', async () => {
@@ -455,7 +585,7 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
     await h.dispatchFetch('https://fractal.skorupski.org/assets/old-chunk.js');
     expect(h.ensureStore('fractal-diver-dev-runtime').size).toBe(0);
 
-    // Valid JS bundle IS cached in runtime cache
+    // Valid JS bundle IS cached in runtime cache and subsequent fetch is served from cache
     const validJs = new Response('export default 1;', {
       status: 200,
       headers: { 'Content-Type': 'application/javascript; charset=utf-8' },
@@ -466,8 +596,35 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
     expect(
       h.ensureStore('fractal-diver-dev-runtime').has('https://fractal.skorupski.org/assets/fresh-chunk.js'),
     ).toBe(true);
+    h.fetchMock.mockClear();
+    const cachedJs = await h.dispatchFetch('https://fractal.skorupski.org/assets/fresh-chunk.js');
+    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(await cachedJs!.text()).toBe('export default 1;');
+
+    // Wrong MIME for .mjs is NOT cached
+    const badMjs = new Response('not js', {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+    });
+    Object.defineProperty(badMjs, 'type', { value: 'basic' });
+    h.fetchMock.mockResolvedValueOnce(badMjs);
+    await h.dispatchFetch('https://fractal.skorupski.org/assets/bad.mjs');
+    expect(
+      h.ensureStore('fractal-diver-dev-runtime').has('https://fractal.skorupski.org/assets/bad.mjs'),
+    ).toBe(false);
 
     // Valid CSS IS cached; wrong MIME (text/plain) for .css is NOT cached
+    const validCss = new Response('body{color:#fff}', {
+      status: 200,
+      headers: { 'Content-Type': 'text/css; charset=utf-8' },
+    });
+    Object.defineProperty(validCss, 'type', { value: 'basic' });
+    h.fetchMock.mockResolvedValueOnce(validCss);
+    await h.dispatchFetch('https://fractal.skorupski.org/assets/good.css');
+    expect(
+      h.ensureStore('fractal-diver-dev-runtime').has('https://fractal.skorupski.org/assets/good.css'),
+    ).toBe(true);
+
     const badCss = new Response('not css', {
       status: 200,
       headers: { 'Content-Type': 'text/plain' },
@@ -479,13 +636,21 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
       h.ensureStore('fractal-diver-dev-runtime').has('https://fractal.skorupski.org/assets/bad.css'),
     ).toBe(false);
 
-    // Opaque & non-200 responses are NOT cached
+    // Opaque, cors, & non-200 responses are NOT cached
     const opaqueRes = new Response('', { status: 200 });
     Object.defineProperty(opaqueRes, 'type', { value: 'opaque' });
     h.fetchMock.mockResolvedValueOnce(opaqueRes);
     await h.dispatchFetch('https://fractal.skorupski.org/assets/opaque.png');
     expect(
       h.ensureStore('fractal-diver-dev-runtime').has('https://fractal.skorupski.org/assets/opaque.png'),
+    ).toBe(false);
+
+    const corsRes = new Response('x', { status: 200, headers: { 'Content-Type': 'image/png' } });
+    Object.defineProperty(corsRes, 'type', { value: 'cors' });
+    h.fetchMock.mockResolvedValueOnce(corsRes);
+    await h.dispatchFetch('https://fractal.skorupski.org/assets/cors.png');
+    expect(
+      h.ensureStore('fractal-diver-dev-runtime').has('https://fractal.skorupski.org/assets/cors.png'),
     ).toBe(false);
 
     const errRes = new Response('err', { status: 500 });
@@ -495,6 +660,58 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
     expect(
       h.ensureStore('fractal-diver-dev-runtime').has('https://fractal.skorupski.org/assets/fail.png'),
     ).toBe(false);
+
+    // Vite dev internal prefixes (/src/, /@, /node_modules/) pass through untouched
+    expect(await h.dispatchFetch('https://fractal.skorupski.org/src/main.tsx')).toBeUndefined();
+    expect(await h.dispatchFetch('https://fractal.skorupski.org/@vite/client')).toBeUndefined();
+    expect(await h.dispatchFetch('https://fractal.skorupski.org/node_modules/three/index.js')).toBeUndefined();
+
+    // Offline asset fetch falls back to pathname match for cached shell asset; uncached returns 504
+    h.fetchMock.mockRejectedValueOnce(new Error('offline'));
+    const fallbackManifest = await h.dispatchFetch('https://fractal.skorupski.org/manifest.webmanifest?offline=1');
+    expect(fallbackManifest!.status).toBe(200);
+    expect(await fallbackManifest!.text()).toBe('ok:/manifest.webmanifest');
+
+    h.fetchMock.mockRejectedValueOnce(new Error('offline'));
+    const offlineMiss = await h.dispatchFetch('https://fractal.skorupski.org/assets/missing.js');
+    expect(offlineMiss!.status).toBe(504);
+
+    // Non-ok navigation falls back to cached "/"
+    h.fetchMock.mockResolvedValueOnce(h.makeAssetResponse('/', 'bad gateway', 502));
+    const nav502Fallback = await h.dispatchFetch('https://fractal.skorupski.org/', {
+      mode: 'navigate',
+      destination: 'document',
+    });
+    expect(nav502Fallback!.status).toBe(200);
+    expect(await nav502Fallback!.text()).toBe('<html>root-shell</html>');
+
+    // Non-HTML 200 on "/" must NOT overwrite cached "/"
+    const textRoot = new Response('plain-text', { status: 200, headers: { 'Content-Type': 'text/plain' } });
+    Object.defineProperty(textRoot, 'type', { value: 'basic' });
+    h.fetchMock.mockResolvedValueOnce(textRoot);
+    await h.dispatchFetch('https://fractal.skorupski.org/', {
+      mode: 'navigate',
+      destination: 'document',
+    });
+    expect(await h.ensureStore('fractal-diver-dev-shell').get('/')!.clone().text()).toBe('<html>root-shell</html>');
+
+    // Navigating to /index.html updates cached "/"
+    h.fetchMock.mockResolvedValueOnce(h.makeAssetResponse('/index.html', '<html>via-index-html</html>'));
+    await h.dispatchFetch('https://fractal.skorupski.org/index.html', {
+      mode: 'navigate',
+      destination: 'document',
+    });
+    expect(await h.ensureStore('fractal-diver-dev-shell').get('/')!.clone().text()).toBe('<html>via-index-html</html>');
+
+    // Empty-cache offline navigation returns 503 plain text shell message
+    const hEmpty = createSwHarness({ port: '443' });
+    hEmpty.fetchMock.mockRejectedValueOnce(new Error('offline'));
+    const emptyNav = await hEmpty.dispatchFetch('https://fractal.skorupski.org/', {
+      mode: 'navigate',
+      destination: 'document',
+    });
+    expect(emptyNav!.status).toBe(503);
+    expect(await emptyNav!.text()).toContain('Offline - Fractal Diver App Shell');
 
     // Navigating to /404 (SPA 200 text/html) must NOT overwrite cached "/"
     h.fetchMock.mockResolvedValueOnce(
@@ -507,7 +724,7 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
       mode: 'navigate',
       destination: 'document',
     });
-    expect(await h.ensureStore('fractal-diver-dev-shell').get('/')!.clone().text()).toBe('<html>root-shell</html>');
+    expect(await h.ensureStore('fractal-diver-dev-shell').get('/')!.clone().text()).toBe('<html>via-index-html</html>');
 
     // 3s navigation abort falls back cleanly to cached "/"
     vi.useFakeTimers();
@@ -524,7 +741,7 @@ describe('Build SW auto-versioning plugin & Service Worker runtime (src/sw.test.
       });
       await vi.advanceTimersByTimeAsync(3005);
       const timeoutRes = await navPromise;
-      expect(await timeoutRes!.text()).toBe('<html>root-shell</html>');
+      expect(await timeoutRes!.text()).toBe('<html>via-index-html</html>');
     } finally {
       vi.useRealTimers();
     }

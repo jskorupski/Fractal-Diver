@@ -57,15 +57,32 @@ function walkTextFiles(dirPath: string, extensions: Set<string>, out: string[] =
   return out;
 }
 
+function parseHeadersBlocks(raw: string): Map<string, string[]> {
+  const blocks = new Map<string, string[]>();
+  let currentPath: string | null = null;
+  for (const rawLine of raw.split(/\r?\n/)) {
+    if (!rawLine.trim()) continue;
+    if (!/^\s/.test(rawLine)) {
+      currentPath = rawLine.trim();
+      if (!blocks.has(currentPath)) blocks.set(currentPath, []);
+    } else if (currentPath) {
+      blocks.get(currentPath)!.push(rawLine.trim());
+    }
+  }
+  return blocks;
+}
+
 describe('SEO, Social Metadata, Icons & Repo Portability', () => {
   it('configures complete SEO, Open Graph, Twitter, JSON-LD, noscript, and GA4 tags in index.html', () => {
     const html = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
 
     expect(html).toContain('<title>Fractal Diver — Real-Time 3D WebGPU Fractal Explorer</title>');
+    expect(html).toContain('<meta name="viewport" content="width=device-width, initial-scale=1.0" />');
     expect(html).toContain('<link rel="canonical" href="https://fractal.skorupski.org/" />');
     expect(html).toContain('max-image-preview:large');
     expect(html).toContain('<meta name="theme-color" content="#000000" />');
     expect(html).not.toContain('viewport-fit=cover');
+    expect(html).not.toMatch(/<script[^>]*src=["']\/sw\.js["']/i);
 
     // Icons & Manifest links
     expect(html).toContain('<link rel="icon" href="/favicon.ico" sizes="48x48" />');
@@ -77,15 +94,21 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     // Open Graph
     expect(html).toContain('property="og:type" content="website"');
     expect(html).toContain('property="og:url" content="https://fractal.skorupski.org/"');
+    expect(html).toContain('property="og:title"');
+    expect(html).toContain('property="og:description"');
     expect(html).toContain('property="og:image" content="https://fractal.skorupski.org/og-image.jpg"');
     expect(html).toContain('property="og:image:type" content="image/jpeg"');
     expect(html).toContain('property="og:image:width" content="1200"');
     expect(html).toContain('property="og:image:height" content="630"');
-    expect(html).toContain('property="og:image:alt"');
+    expect(html).toMatch(/property="og:image:alt"\s+content="[^"]{10,}"/);
 
     // Twitter
     expect(html).toContain('name="twitter:card" content="summary_large_image"');
+    expect(html).toContain('name="twitter:url" content="https://fractal.skorupski.org/"');
+    expect(html).toContain('name="twitter:title"');
+    expect(html).toContain('name="twitter:description"');
     expect(html).toContain('name="twitter:image" content="https://fractal.skorupski.org/og-image.jpg"');
+    expect(html).toMatch(/name="twitter:image:alt"\s+content="[^"]{10,}"/);
 
     // Meta description length & fractal coverage (clean non-truncated Google SERP snippet)
     const descMatch = /<meta\s+name="description"\s+content="([^"]*)"/i.exec(html);
@@ -124,26 +147,51 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     expect(siteSchema.name).toBe('Fractal Diver');
     expect(siteSchema.url).toBe('https://fractal.skorupski.org/');
 
-    // Preserved analytics & noscript fallback
+    // Preserved analytics, noscript fallback, and single <h1>
     expect(html).toContain('G-6DV4H4P9ZF');
     expect(html).toContain('<noscript>');
     expect(html).toContain('<h1>Fractal Diver');
+    expect(html.match(/<h1[\s>]/gi)?.length).toBe(1);
   });
 
   it('validates manifest.webmanifest, robots.txt, sitemap.xml, and Cloudflare _headers', () => {
     const manifest = JSON.parse(
       fs.readFileSync(path.join(PUBLIC_DIR, 'manifest.webmanifest'), 'utf8'),
     );
+    expect(manifest.id).toBe('/');
+    expect(typeof manifest.name).toBe('string');
     expect(manifest.short_name).toBe('Fractal Diver');
     expect(manifest.start_url).toBe('/');
+    expect(manifest.scope).toBe('/');
+    expect(manifest.display).toBe('standalone');
+    expect(manifest.background_color).toBe('#000000');
+    expect(manifest.theme_color).toBe('#000000');
     expect(Array.isArray(manifest.icons)).toBe(true);
     expect(manifest.icons.some((i: { purpose: string }) => i.purpose === 'any')).toBe(true);
     expect(manifest.icons.some((i: { purpose: string }) => i.purpose === 'maskable')).toBe(true);
     expect(manifest.icons.every((i: { purpose: string }) => i.purpose !== 'any maskable')).toBe(true);
 
-    for (const asset of [...manifest.icons, ...(manifest.screenshots ?? [])]) {
-      const rel = String(asset.src).replace(/^\//, '');
-      expect(fs.existsSync(path.join(PUBLIC_DIR, rel))).toBe(true);
+    for (const icon of manifest.icons as Array<{ src: string; sizes: string; type: string }>) {
+      const rel = icon.src.replace(/^\//, '');
+      const fullPath = path.join(PUBLIC_DIR, rel);
+      expect(fs.existsSync(fullPath)).toBe(true);
+      expect(icon.type).toBe('image/png');
+      const [w, h] = icon.sizes.split('x').map(Number);
+      expect(readPngDimensions(fs.readFileSync(fullPath))).toEqual({ width: w, height: h });
+    }
+    for (const shot of (manifest.screenshots ?? []) as Array<{
+      src: string;
+      sizes: string;
+      type: string;
+      form_factor: string;
+    }>) {
+      const rel = shot.src.replace(/^\//, '');
+      const fullPath = path.join(PUBLIC_DIR, rel);
+      expect(fs.existsSync(fullPath)).toBe(true);
+      expect(shot.type).toBe('image/jpeg');
+      expect(shot.form_factor).toBe('wide');
+      const [w, h] = shot.sizes.split('x').map(Number);
+      expect(readJpegDimensions(fs.readFileSync(fullPath))).toEqual({ width: w, height: h });
     }
 
     const robots = fs.readFileSync(path.join(PUBLIC_DIR, 'robots.txt'), 'utf8');
@@ -153,13 +201,59 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     const sitemap = fs.readFileSync(path.join(PUBLIC_DIR, 'sitemap.xml'), 'utf8');
     expect(sitemap).toContain('<loc>https://fractal.skorupski.org/</loc>');
     expect(sitemap).toContain('<image:loc>https://fractal.skorupski.org/og-image.jpg</image:loc>');
-    expect(sitemap).toContain('Warm-gold 3D Julia');
+    expect(sitemap).toContain('<image:title>');
+    expect(sitemap).toContain('<image:caption>');
 
     const headers = fs.readFileSync(path.join(PUBLIC_DIR, '_headers'), 'utf8');
-    expect(headers).toContain('Strict-Transport-Security: max-age=31536000; includeSubDomains');
-    expect(headers).toContain('X-Content-Type-Options: nosniff');
-    expect(headers).toContain('/\n  Cache-Control: no-cache, no-store, must-revalidate');
+    const blocks = parseHeadersBlocks(headers);
+    const globalHeaders = blocks.get('/*') ?? [];
+    expect(globalHeaders).toContain('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+    expect(globalHeaders).toContain('X-Content-Type-Options: nosniff');
+    expect(globalHeaders).toContain('X-Frame-Options: SAMEORIGIN');
+    expect(globalHeaders).toContain('Referrer-Policy: strict-origin-when-cross-origin');
+    expect(globalHeaders).toContain('Permissions-Policy: camera=(), microphone=(), geolocation=()');
+
+    expect(blocks.get('/')).toContain('Cache-Control: no-cache, no-store, must-revalidate');
+    expect(blocks.get('/index.html')).toContain('Cache-Control: no-cache, no-store, must-revalidate');
+    expect(blocks.get('/sw.js')).toEqual(
+      expect.arrayContaining([
+        'Content-Type: application/javascript; charset=utf-8',
+        'Cache-Control: no-cache, no-store, must-revalidate',
+        'Service-Worker-Allowed: /',
+      ]),
+    );
+    expect(blocks.get('/manifest.webmanifest')).toEqual(
+      expect.arrayContaining([
+        'Content-Type: application/manifest+json; charset=utf-8',
+        'Cache-Control: public, max-age=3600',
+      ]),
+    );
+    expect(blocks.get('/robots.txt')).toEqual(
+      expect.arrayContaining([
+        'Content-Type: text/plain; charset=utf-8',
+        'Cache-Control: public, max-age=3600',
+      ]),
+    );
+    expect(blocks.get('/sitemap.xml')).toEqual(
+      expect.arrayContaining([
+        'Content-Type: application/xml; charset=utf-8',
+        'Cache-Control: public, max-age=3600',
+      ]),
+    );
+    expect(blocks.get('/og-image.jpg')).toEqual(
+      expect.arrayContaining([
+        'Cache-Control: public, max-age=86400',
+        'Access-Control-Allow-Origin: *',
+      ]),
+    );
+    expect(blocks.get('/favicon.ico')).toEqual(
+      expect.arrayContaining([
+        'Content-Type: image/x-icon',
+        'Cache-Control: public, max-age=604800',
+      ]),
+    );
     for (const iconPath of [
+      '/favicon.svg',
       '/favicon-32x32.png',
       '/favicon-48x48.png',
       '/icon-maskable.svg',
@@ -169,21 +263,19 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
       '/icon-maskable-512.png',
       '/apple-touch-icon.png',
     ]) {
-      expect(headers).toContain(`${iconPath}\n  Cache-Control: public, max-age=604800`);
+      expect(blocks.get(iconPath), `Missing max-age=604800 for ${iconPath}`).toContain(
+        'Cache-Control: public, max-age=604800',
+      );
     }
-    expect(headers).toContain('/index.html\n  Cache-Control: no-cache, no-store, must-revalidate');
-    expect(headers).toContain('/sw.js');
-    expect(headers).toContain('Service-Worker-Allowed: /');
-    expect(headers).toContain('no-cache, no-store, must-revalidate');
+    expect(blocks.get('/assets/*')).toContain('Cache-Control: public, max-age=31536000, immutable');
     expect(headers).not.toContain('script-src');
     expect(headers).not.toContain('connect-src');
-    expect(headers).toContain('/og-image.jpg');
-    expect(headers).toContain('/assets/*');
 
     const wrangler = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, 'wrangler.jsonc'), 'utf8'),
     );
     expect(wrangler.observability?.enabled).toBe(true);
+    expect(wrangler.assets?.not_found_handling).toBe('single-page-application');
 
     expect(fs.existsSync(path.join(PUBLIC_DIR, 'sw.js'))).toBe(true);
   });
@@ -237,17 +329,21 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
       path.join(REPO_ROOT, 'index.html'),
       path.join(REPO_ROOT, 'AGENTS.md'),
       path.join(REPO_ROOT, 'README.md'),
-      ...walkTextFiles(path.join(REPO_ROOT, 'src'), new Set(['.ts', '.tsx'])),
-      ...walkTextFiles(path.join(REPO_ROOT, 'scripts'), new Set(['.ts'])),
+      path.join(REPO_ROOT, 'vite.config.ts'),
+      path.join(REPO_ROOT, 'wrangler.jsonc'),
+      path.join(REPO_ROOT, 'package.json'),
+      path.join(REPO_ROOT, 'tsconfig.json'),
+      ...walkTextFiles(path.join(REPO_ROOT, 'src'), new Set(['.ts', '.tsx', '.css'])),
+      ...walkTextFiles(path.join(REPO_ROOT, 'scripts'), new Set(['.ts', '.mjs', '.js'])),
       ...walkTextFiles(
         PUBLIC_DIR,
-        new Set(['.html', '.xml', '.txt', '.webmanifest', '.svg', '_headers']),
+        new Set(['.html', '.xml', '.txt', '.webmanifest', '.svg', '.js', '_headers']),
       ),
       ...walkTextFiles(path.join(REPO_ROOT, 'docs'), new Set(['.md'])),
       ...walkTextFiles(path.join(REPO_ROOT, '.agents'), new Set(['.md', '.mjs', '.js'])),
     ];
 
-    const siblingRepoDir = 'krista' + '-game';
+    const forbiddenSiblings = ['krista' + '-game', 'Shred' + 'Blocks', 'personal' + '-site'];
     for (const filePath of filesToCheck) {
       const content = fs.readFileSync(filePath, 'utf8');
       for (const prefix of forbiddenPrefixes) {
@@ -256,11 +352,14 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
           `Found non-portable machine path "${prefix}" in ${path.relative(REPO_ROOT, filePath)}`,
         ).toBe(false);
       }
-      if (path.basename(filePath) !== 'AGENTS.md') {
-        expect(
-          content.includes(siblingRepoDir),
-          `Found external sibling repo path "${siblingRepoDir}" in ${path.relative(REPO_ROOT, filePath)}`,
-        ).toBe(false);
+      const baseName = path.basename(filePath);
+      if (baseName !== 'AGENTS.md' && baseName !== 'seo.test.ts') {
+        for (const sibling of forbiddenSiblings) {
+          expect(
+            content.includes(sibling),
+            `Found external sibling repo ref "${sibling}" in ${path.relative(REPO_ROOT, filePath)}`,
+          ).toBe(false);
+        }
       }
     }
   });
@@ -274,26 +373,23 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     expect(agentsMd).toContain('/var/' + 'folders');
     expect(agentsMd).toContain('ShredBlocks');
 
-    const forbiddenTempDirs = [
-      '/' + 'tmp/',
-      '/private/' + 'tmp',
-      '/var/' + 'tmp',
-      '/var/' + 'folders',
-    ];
+    const forbiddenTempRe = new RegExp(
+      `(?:^|[\`'\"\\s=:])(?:/${'tmp'}(?:/|$|[\`'\"\\s])|/private/${'tmp'}|/var/${'tmp'}|/var/${'folders'})`,
+    );
     const automationScripts = [
-      ...walkTextFiles(path.join(REPO_ROOT, 'scripts'), new Set(['.ts'])),
+      path.join(REPO_ROOT, 'vite.config.ts'),
+      path.join(PUBLIC_DIR, 'sw.js'),
+      ...walkTextFiles(path.join(REPO_ROOT, 'scripts'), new Set(['.ts', '.mjs', '.js'])),
       ...walkTextFiles(path.join(REPO_ROOT, '.agents'), new Set(['.mjs', '.js'])),
     ];
     expect(automationScripts.length).toBeGreaterThan(0);
 
     for (const scriptPath of automationScripts) {
       const content = fs.readFileSync(scriptPath, 'utf8');
-      for (const dir of forbiddenTempDirs) {
-        expect(
-          content.includes(dir),
-          `Found hardcoded OS temp path "${dir}" in ${path.relative(REPO_ROOT, scriptPath)}`,
-        ).toBe(false);
-      }
+      expect(
+        forbiddenTempRe.test(content),
+        `Found hardcoded OS temp path in ${path.relative(REPO_ROOT, scriptPath)}`,
+      ).toBe(false);
     }
   });
 
@@ -315,7 +411,10 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     const filesToCheck = [
       path.join(REPO_ROOT, 'README.md'),
       path.join(REPO_ROOT, 'index.html'),
+      path.join(REPO_ROOT, 'vite.config.ts'),
+      path.join(PUBLIC_DIR, 'sw.js'),
       ...walkTextFiles(path.join(REPO_ROOT, 'src'), new Set(['.ts', '.tsx'])),
+      ...walkTextFiles(path.join(REPO_ROOT, 'scripts'), new Set(['.ts'])),
     ];
     for (const filePath of filesToCheck) {
       const content = fs.readFileSync(filePath, 'utf8');
@@ -358,16 +457,30 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     } else {
       let totalJsBytes = 0;
       let totalCssBytes = 0;
+      const hashedAssets: string[] = [];
       for (const name of fs.readdirSync(distAssetsDir)) {
         const size = fs.statSync(path.join(distAssetsDir, name)).size;
-        if (name.endsWith('.js')) totalJsBytes += size;
-        if (name.endsWith('.css')) totalCssBytes += size;
+        if (name.endsWith('.js')) {
+          totalJsBytes += size;
+          hashedAssets.push(`/assets/${name}`);
+        }
+        if (name.endsWith('.css')) {
+          totalCssBytes += size;
+          hashedAssets.push(`/assets/${name}`);
+        }
       }
       // Generous sanity ceiling against accidental dependency bloat (target JS guidance ~1200 KiB; synced with scripts/perf-probe.ts)
       expect(totalJsBytes).toBeGreaterThan(0);
       expect(totalJsBytes).toBeLessThan(1500 * 1024);
       expect(totalCssBytes).toBeGreaterThan(0);
       expect(totalCssBytes).toBeLessThan(48 * 1024);
+
+      const distSw = fs.readFileSync(path.join(REPO_ROOT, 'dist', 'sw.js'), 'utf8');
+      expect(distSw).not.toContain("const CACHE_VERSION = 'fractal-diver-dev';");
+      expect(distSw).toMatch(/const CACHE_VERSION = 'fractal-diver-v\d+\.\d+\.\d+-[0-9a-f]{8}';/);
+      for (const assetUrl of hashedAssets) {
+        expect(distSw, `dist/sw.js missing precache entry ${assetUrl}`).toContain(`'${assetUrl}'`);
+      }
     }
   });
 
@@ -400,6 +513,11 @@ describe('SEO, Social Metadata, Icons & Repo Portability', () => {
     // Every occurrence must stay strictly inside `dialog::backdrop`
     // (live HUD dock/bar/panel blur adds ~10ms mobile drag-start compositor overhead).
     assertOnlyDialogBlur(css, 'src/index.css', propRe);
+    assertOnlyDialogBlur(css, 'src/index.css', propBlurRe);
+    expect(
+      [...css.matchAll(twBlurRe)],
+      'Found leaked Tailwind blur utility in src/index.css',
+    ).toHaveLength(0);
 
     const distAssetsDir = path.join(REPO_ROOT, 'dist', 'assets');
     const distFreshness = fs.existsSync(distAssetsDir)

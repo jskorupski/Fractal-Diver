@@ -3,13 +3,13 @@
  * SPDX-License-Identifier: MIT
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+  isStandaloneDisplayMode,
   registerPwaServiceWorker,
   setPwaReloadHooks,
   IDLE_UPDATE_RELOAD_MS,
+  PWA_RELOAD_VIEW_STORAGE_KEY,
   UPDATE_CHECK_THROTTLE_MS,
 } from './pwa';
 
@@ -73,6 +73,7 @@ describe('PWA silent Service Worker lifecycle (src/utils/pwa.ts)', () => {
   });
 
   afterEach(() => {
+    setPwaReloadHooks(null);
     vi.useRealTimers();
     if (originalReadyState) Object.defineProperty(document, 'readyState', originalReadyState);
     if (originalVisibility) Object.defineProperty(document, 'visibilityState', originalVisibility);
@@ -83,6 +84,53 @@ describe('PWA silent Service Worker lifecycle (src/utils/pwa.ts)', () => {
       delete (globalThis as Record<string, unknown>).caches;
     } else {
       (globalThis as Record<string, unknown>).caches = originalCaches;
+    }
+  });
+
+  it('exposes PWA_RELOAD_VIEW_STORAGE_KEY and detects standalone display mode safely', () => {
+    expect(PWA_RELOAD_VIEW_STORAGE_KEY).toBe('fractal-diver:pwa-reload-view');
+
+    const origMatchMedia = window.matchMedia;
+    const origStandalone = Object.getOwnPropertyDescriptor(navigator, 'standalone');
+    try {
+      Object.defineProperty(window, 'matchMedia', {
+        value: vi.fn().mockReturnValue({ matches: false }),
+        configurable: true,
+        writable: true,
+      });
+      expect(isStandaloneDisplayMode()).toBe(false);
+
+      Object.defineProperty(window, 'matchMedia', {
+        value: vi.fn().mockReturnValue({ matches: true }),
+        configurable: true,
+        writable: true,
+      });
+      expect(isStandaloneDisplayMode()).toBe(true);
+
+      Object.defineProperty(window, 'matchMedia', {
+        value: vi.fn().mockReturnValue({ matches: false }),
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(navigator, 'standalone', { value: true, configurable: true });
+      expect(isStandaloneDisplayMode()).toBe(true);
+
+      // SSR safety when window is undefined
+      const savedWindow = globalThis.window;
+      vi.stubGlobal('window', undefined);
+      try {
+        expect(isStandaloneDisplayMode()).toBe(false);
+      } finally {
+        vi.stubGlobal('window', savedWindow);
+      }
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        value: origMatchMedia,
+        configurable: true,
+        writable: true,
+      });
+      if (origStandalone) Object.defineProperty(navigator, 'standalone', origStandalone);
+      else delete (navigator as unknown as Record<string, unknown>).standalone;
     }
   });
 
@@ -152,6 +200,102 @@ describe('PWA silent Service Worker lifecycle (src/utils/pwa.ts)', () => {
     await vi.runAllTicks();
     expect(register).not.toHaveBeenCalled();
     cleanupLan();
+
+    const cleanupPort3000 = registerPwaServiceWorker({ isDev: false, port: '3000' });
+    await vi.runAllTicks();
+    expect(register).not.toHaveBeenCalled();
+    cleanupPort3000();
+
+    // Swallows rejected getRegistrations() / caches.keys() in dev bypass
+    const { getRegistrations: rejectRegs } = setupMockSw({ readyState: 'complete' });
+    rejectRegs.mockRejectedValueOnce(new Error('denied'));
+    cacheKeys.mockRejectedValueOnce(new Error('cache error'));
+    const cleanupErr = registerPwaServiceWorker({ isDev: true, port: '3000' });
+    await vi.runAllTicks();
+    cleanupErr();
+  });
+
+  it('ignores the first controllerchange when no initial controller existed and clears loadTimer on cleanup', async () => {
+    let clock = 5_000_000;
+    const reloadPage = vi.fn();
+    const { swMock, register } = setupMockSw({
+      controller: null,
+      readyState: 'loading',
+    });
+
+    const cleanup = registerPwaServiceWorker({
+      isDev: false,
+      port: '443',
+      reloadPage,
+      now: () => clock,
+    });
+
+    // First-ever controller claim should NOT queue a reload even after >= 5m hidden
+    swMock.dispatchEvent('controllerchange');
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    clock += IDLE_UPDATE_RELOAD_MS + 1000;
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(reloadPage).not.toHaveBeenCalled();
+
+    // Cleanup before 1200ms loadTimer fires cancels registration
+    cleanup();
+    vi.advanceTimersByTime(2000);
+    await vi.runAllTicks();
+    expect(register).not.toHaveBeenCalled();
+
+    // Second controllerchange after cleanup is ignored (disposed guard)
+    swMock.dispatchEvent('controllerchange');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(reloadPage).not.toHaveBeenCalled();
+  });
+
+  it('swallows beforeReload errors, respects option hook precedence, and swallows rejected update()', async () => {
+    let clock = 6_000_000;
+    const reloadPage = vi.fn();
+    const globalBefore = vi.fn();
+    const optBefore = vi.fn(() => {
+      throw new Error('storage quota');
+    });
+    const { swMock, update } = setupMockSw({
+      controller: {},
+      readyState: 'complete',
+    });
+    update.mockRejectedValueOnce(new Error('network down'));
+
+    setPwaReloadHooks({
+      canReload: () => false,
+      beforeReload: globalBefore,
+    });
+
+    const cleanup = registerPwaServiceWorker({
+      isDev: false,
+      port: '443',
+      reloadPage,
+      canReload: () => true,
+      beforeReload: optBefore,
+      now: () => clock,
+    });
+    await vi.runAllTicks();
+
+    // Trigger rejected registration.update() after throttle window
+    clock += UPDATE_CHECK_THROTTLE_MS;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.runAllTicks();
+    expect(update).toHaveBeenCalledTimes(1);
+
+    // Options override global hooks; thrown beforeReload still reloads
+    swMock.dispatchEvent('controllerchange');
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    clock += IDLE_UPDATE_RELOAD_MS;
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(optBefore).toHaveBeenCalledTimes(1);
+    expect(globalBefore).not.toHaveBeenCalled();
+    expect(reloadPage).toHaveBeenCalledTimes(1);
+    cleanup();
   });
 
   it('never reloads mid-session on controllerchange, reloads silently only after >= 5m idle, and throttles visibility update checks', async () => {
@@ -332,74 +476,5 @@ describe('PWA silent Service Worker lifecycle (src/utils/pwa.ts)', () => {
       delete (window as unknown as Record<string, unknown>).requestIdleCallback;
       delete (window as unknown as Record<string, unknown>).cancelIdleCallback;
     }
-  });
-
-  it('precaches hashed /assets/* URLs with cache: "default" and "/" & "/manifest.webmanifest" with cache: "no-cache" in public/sw.js', async () => {
-    const swPath = path.resolve(__dirname, '../../public/sw.js');
-    const rawSw = fs.readFileSync(swPath, 'utf8');
-    // Inject a hashed /assets/* bundle URL just as pwaAutoVersionPlugin does during production builds
-    const stampedSw = rawSw.replace(
-      /const APP_SHELL_URLS = \[\r?\n/,
-      "const APP_SHELL_URLS = [\n  '/assets/index-HASH1234.js',\n",
-    );
-
-    const stores = new Map<string, Map<string, Response>>();
-    const cachesMock = {
-      open: vi.fn(async (name: string) => {
-        if (!stores.has(name)) stores.set(name, new Map());
-        const map = stores.get(name)!;
-        return {
-          match: async (req: string) => map.get(req),
-          put: async (req: string, res: Response) => {
-            map.set(req, res);
-          },
-        };
-      }),
-      keys: vi.fn(async () => Array.from(stores.keys())),
-      delete: vi.fn(async (name: string) => stores.delete(name)),
-    };
-
-    const listeners = new Map<string, Array<(event: unknown) => void>>();
-    const selfMock = {
-      location: { origin: 'https://fractal.skorupski.org', port: '443' },
-      skipWaiting: vi.fn().mockResolvedValue(undefined),
-      clients: { claim: vi.fn().mockResolvedValue(undefined) },
-      addEventListener: (type: string, cb: (event: unknown) => void) => {
-        if (!listeners.has(type)) listeners.set(type, []);
-        listeners.get(type)!.push(cb);
-      },
-    };
-    const fetchMock = vi.fn(async (url: string) => {
-      const contentType =
-        url === '/'
-          ? 'text/html; charset=utf-8'
-          : url.endsWith('.js')
-            ? 'application/javascript; charset=utf-8'
-            : url.endsWith('.webmanifest')
-              ? 'application/manifest+json; charset=utf-8'
-              : 'image/png';
-      const res = new Response(`ok:${url}`, { status: 200, headers: { 'Content-Type': contentType } });
-      Object.defineProperty(res, 'type', { value: 'basic', configurable: true });
-      return res;
-    });
-
-    new Function('self', 'caches', 'fetch', 'Response', 'Headers', 'URL', stampedSw)(
-      selfMock,
-      cachesMock,
-      fetchMock,
-      Response,
-      Headers,
-      URL,
-    );
-
-    const promises: Promise<unknown>[] = [];
-    for (const cb of listeners.get('install') ?? []) {
-      cb({ waitUntil: (p: Promise<unknown>) => promises.push(p) });
-    }
-    await Promise.all(promises);
-
-    expect(fetchMock).toHaveBeenCalledWith('/assets/index-HASH1234.js', { cache: 'default' });
-    expect(fetchMock).toHaveBeenCalledWith('/', { cache: 'no-cache' });
-    expect(fetchMock).toHaveBeenCalledWith('/manifest.webmanifest', { cache: 'no-cache' });
   });
 });
