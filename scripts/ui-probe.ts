@@ -434,20 +434,27 @@ async function runRegressionChecks(page: Page): Promise<RegressionCheckResult> {
 
   await runCheck('escape-topmost-and-slider-passthrough', async () => {
     await dismissTransientOverlays(page);
-    await setDebugPanels(page, { paramsEnabled: false, slicerExpanded: false, debugExpanded: false });
-    await page.getByTestId('sculpt-toggle').click();
+    await setDebugPanels(page, { paramsEnabled: false, slicerExpanded: false, debugExpanded: true });
+    const debugPanel = page.getByTestId('debug-panel');
+    await debugPanel.waitFor({ state: 'visible', timeout: 5000 });
+    await page.keyboard.press('p');
     const paramsPanel = page.getByTestId('parameters-panel');
     await paramsPanel.waitFor({ state: 'visible', timeout: 5000 });
-    await page.getByTestId('more-menu-button').click();
-    const overflowMenu = page.getByTestId('overflow-menu');
-    await overflowMenu.waitFor({ state: 'visible', timeout: 5000 });
-
-    await page.keyboard.press('Escape');
-    await overflowMenu.waitFor({ state: 'hidden', timeout: 3000 });
-    if (!(await paramsPanel.isVisible())) {
-      throw new Error('Escape closed parameters-panel instead of topmost overflow-menu');
+    if (!(await debugPanel.isVisible())) {
+      throw new Error('Opening parameters-panel unexpectedly closed debug-panel on desktop');
     }
 
+    await page.keyboard.press('Escape');
+    await paramsPanel.waitFor({ state: 'hidden', timeout: 3000 });
+    if (!(await debugPanel.isVisible())) {
+      throw new Error('Escape closed debug-panel instead of topmost parameters-panel');
+    }
+
+    await page.keyboard.press('Escape');
+    await debugPanel.waitFor({ state: 'hidden', timeout: 3000 });
+
+    await page.keyboard.press('p');
+    await paramsPanel.waitFor({ state: 'visible', timeout: 5000 });
     const slider = paramsPanel.locator('input[type="range"]').first();
     await slider.focus();
     await page.keyboard.press('Escape');
